@@ -76,10 +76,13 @@ def _profile(ws: Path) -> str:
     sub = " ".join(f'(subpath "{os.path.realpath(r)}")' for r in reads)
     w = os.path.realpath(ws)
     py = os.path.realpath(sys.executable)
+    # A framework build (python.org, Homebrew) re-executes itself as Resources/Python.app; allow that one binary.
+    app = os.path.realpath(os.path.join(sys.base_prefix, "Resources", "Python.app", "Contents", "MacOS", "Python"))
+    app_rule = f' (literal "{app}")' if os.path.isfile(app) else ""
     return f"""(version 1)
 (deny default)
 (allow process-fork signal sysctl-read ipc-posix-shm)
-(allow process-exec (literal "{py}") (subpath "/bin") (literal "/usr/bin/env"))
+(allow process-exec (literal "{py}"){app_rule} (subpath "/bin") (literal "/usr/bin/env"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.logger"))
 (allow file-read-metadata)
 (allow file-read* (literal "/") {sub})
