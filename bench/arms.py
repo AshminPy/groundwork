@@ -18,7 +18,7 @@ from ._adapter import ISOLATION_FLAGS, READ_FENCE, claude_bin, terminate
 
 BENCH = Path(__file__).resolve().parent
 REPO_ROOT = BENCH.parent
-ARMS = ("V", "E", "G")
+ARMS = ("V", "E", "G", "T")   # T = the Groundwork version under test (3.x): no ECC, same OpenSpec
 READ_TOOLS = "Read,Grep,Glob"
 WRITE_TOOLS = "Read,Grep,Glob,Edit,Write,Bash,Agent,Skill"
 TIMEOUT_S = 1200   # the same wall-clock limit for every arm

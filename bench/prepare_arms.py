@@ -32,6 +32,7 @@ from . import arms
 ECC_REF = "v2.2.1"
 OPENSPEC_VERSION = "1.13.2"
 GROUNDWORK_REF = "v2.5.0"
+CANDIDATE_REF = "release/v3"   # arm T: the version under test
 LINKS = ("claude", "node", "npm", "npx", "python3", "git")
 # Install-time extras: the proxy and CA settings git and npm need. Still no credentials.
 INSTALL_ENV_KEEP = ("GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "npm_config_https_proxy",
@@ -166,6 +167,8 @@ EXPECT = {
     "G": lambda m: m["openspec_version"] == OPENSPEC_VERSION and "ecc@ecc" in (m["plugins"] or "")
     and bool(m["groundwork_rules"]) and m["groundwork_version"] == GROUNDWORK_REF.lstrip("v")
     and bool(m["hooks_in_settings"]) and not m["missing_hook_scripts"],
+    "T": lambda m: m["openspec_version"] == OPENSPEC_VERSION and "ecc@ecc" not in (m["plugins"] or "")
+    and bool(m["groundwork_rules"]) and bool(m["hooks_in_settings"]) and not m["missing_hook_scripts"],
 }
 
 
@@ -177,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arms", default="V,E,G")
     ap.add_argument("--groundwork-ref", default=GROUNDWORK_REF)
+    ap.add_argument("--candidate-ref", default=CANDIDATE_REF)
     a = ap.parse_args(argv)
     import time
     before, rc_before, started = plist_hash(), arms.owner_rc_hashes(), time.time()
@@ -185,11 +189,14 @@ def main(argv: list[str] | None = None) -> int:
         arms.arm_dirs(arm)["config"].mkdir(parents=True, exist_ok=True)
         arms.make_home(arm)
         make_bin(arm)
-        if arm in ("E", "G"):
+        if arm in ("E", "G", "T"):
             install_openspec(arm)
+        if arm in ("E", "G"):
             install_ecc(arm)
         if arm == "G":
             install_groundwork(arm, a.groundwork_ref)
+        if arm == "T":
+            install_groundwork(arm, a.candidate_ref)
     if plist_hash() != before:
         print("FAILED: the owner's report launchd plist changed during preparation", file=sys.stderr)
         return 3
@@ -202,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     meta = {arm: describe(arm) for arm in arms.ARMS if arms.arm_dirs(arm)["config"].exists()}
     meta["_groundwork_ref"] = a.groundwork_ref  # type: ignore[assignment]
+    meta["_candidate_ref"] = a.candidate_ref  # type: ignore[assignment]
     path = arms.bench_home() / "arms-meta.json"
     path.write_text(json.dumps(meta, indent=1) + "\n")
     bad = check({k: v for k, v in meta.items() if k in arms.ARMS})

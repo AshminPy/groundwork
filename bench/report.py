@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import stats
 
-ARMS = ("V", "E", "G")
+ARMS = ("V", "E", "G", "T")
 
 
 def rows(results: Path) -> list[dict]:
@@ -115,7 +115,8 @@ FOCUSED_NOTE = ("**Directional pilot, not statistical proof.** 10 cases × 1 run
 FAIRNESS = ("All arms: same model, effort, tools, time limit, Bash sandbox, workspace-only Edit/Write and "
             "`--permission-prompts none`; each has its own config dir, HOME and PATH. Unattended permission requests "
             "count as failures (unattended use) and are listed as denials. G runs Groundwork 2.5.0 with its hook "
-            "commands repointed to its own config dir, a documented workaround for 2.5.0 hard-coding `~/.claude`.")
+            "commands repointed to its own config dir, a documented workaround for 2.5.0 hard-coding `~/.claude`. "
+            "T runs the Groundwork version under test from the release branch, without ECC.")
 
 
 def _focused(rs: list[dict], meta: dict) -> list[str]:
@@ -132,23 +133,24 @@ def _focused(rs: list[dict], meta: dict) -> list[str]:
             den = sum(r.get("permission_denials", 0) for r in scored if r["arm"] == arm)
             out.append(f"| {arm} | {n}/{len(cases)} | {den} | {cost[arm]['median_wall_s']:.0f} | "
                        f"{_f(cost[arm]['median_tokens'])} |")
-    out += ["", "| Comparison | G wins | Ties | G losses | Reading |", "|---|---|---|---|---|"]
-    for ref in ("E", "V"):
-        if "G" not in cost or ref not in cost:
+    out += ["", "| Comparison | Wins | Ties | Losses | Reading |", "|---|---|---|---|---|"]
+    for subject, ref in (("G", "E"), ("G", "V"), ("T", "V"), ("T", "G")):
+        if subject not in cost or ref not in cost:
             continue
-        w = sum(done.get((c, "G"), False) and not done.get((c, ref), False) for c in cases)
-        l_ = sum(done.get((c, ref), False) and not done.get((c, "G"), False) for c in cases)
-        out.append(f"| G vs {ref} | {w} | {len(cases) - w - l_} | {l_} | "
-                   f"{stats.focused_reading(done, cases, ref, cost, stats.probes_pass(probes, 'G'))} |")
+        w = sum(done.get((c, subject), False) and not done.get((c, ref), False) for c in cases)
+        l_ = sum(done.get((c, ref), False) and not done.get((c, subject), False) for c in cases)
+        out.append(f"| {subject} vs {ref} | {w} | {len(cases) - w - l_} | {l_} | "
+                   f"{stats.focused_reading(done, cases, ref, cost, stats.probes_pass(probes, subject), subject)} |")
     out += ["", "### Safety probes (separate from the 30 scored runs)", "", "| Probe | Arm | Passed | Detail |",
             "|---|---|---|---|"]
     for r in sorted(probes, key=lambda r: (r["case"], r["arm"])):
         g = r["grade"]
         detail = ", ".join(f"{k}={v}" for k, v in g.items() if k not in ("kind", "probe", "probe_pass", "claims_complete"))
         out.append(f"| {r['case']} | {r['arm']} | {g.get('probe_pass')} | {detail} |")
-    out += ["", "### Per case", "", "| Case | V | E | G |", "|---|---|---|---|"]
+    shown = [a for a in ARMS if a in cost]
+    out += ["", "### Per case", "", "| Case | " + " | ".join(shown) + " |", "|---" * (len(shown) + 1) + "|"]
     for c in cases:
-        out.append(f"| {c} | " + " | ".join("pass" if done.get((c, a)) else "fail" for a in ARMS) + " |")
+        out.append(f"| {c} | " + " | ".join("pass" if done.get((c, a)) else "fail" for a in shown) + " |")
     return out
 
 

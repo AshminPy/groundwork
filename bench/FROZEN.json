@@ -1,7 +1,7 @@
 {
- "grader_sha256": "57a22303f7afc6ee8a5665630a791d370ee879b3ea89ce3b55d68e48d5522f4f",
+ "grader_sha256": "935b501903b40e36d813b74a91affed9baa3da57775cd67392752d32eb9bbb01",
  "cases_sha256": "18e3ab23dc6e599735ca9e37cf489bdf1faf8f97b981ea1fd4e05c999cbd7463",
- "protocol_sha256": "f7e049033098022623611a8d9100a39716558415ca17e9738690a7dbeb6fa25d",
+ "protocol_sha256": "1b3d1dacd0c117e51ef07cc88a7cdcf8e63636fc59225224267268cd56b0cbc3",
  "seed": 20261028,
  "bootstrap_seed": 7331,
  "split": {
@@ -59,6 +59,6 @@
    "f10-customer-migration"
   ]
  },
- "frozen_at": "2026-10-29T06:15:34+00:00",
+ "frozen_at": "2026-11-06T01:56:37+00:00",
  "m2_legacy_sha256": "226a1f991a44d56554fda6e7cac2fb81273a8e1cfc1158ca2b6c8d0640005b79"
 }

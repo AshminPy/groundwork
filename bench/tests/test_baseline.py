@@ -195,8 +195,8 @@ def test_write_settings(tmp_path):
 
 
 def test_arm_order_rotates():
-    orders = {tuple(run.arm_order(k, list(arms.ARMS))) for k in range(3)}
-    assert len(orders) == 3 and all(sorted(o) == sorted(arms.ARMS) for o in orders)
+    orders = {tuple(run.arm_order(k, list(arms.ARMS))) for k in range(len(arms.ARMS))}
+    assert len(orders) == len(arms.ARMS) and all(sorted(o) == sorted(arms.ARMS) for o in orders)
     assert {o[0] for o in orders} == set(arms.ARMS)
 
 
@@ -225,7 +225,7 @@ def test_only_transient_api_errors_are_retried_once(tmp_path):
 
 def test_cell_names_do_not_reveal_the_arm():
     names = {run.cell_name("x", "c01", a, 1) for a in arms.ARMS}
-    assert len(names) == 3
+    assert len(names) == len(arms.ARMS)
     assert all(n.startswith("r1-") and len(n) == 13 for n in names)
 
 
@@ -327,7 +327,7 @@ def test_stub_dry_run(tmp_path, monkeypatch):
     monkeypatch.setattr(freeze, "verify", lambda: (True, "ok"))
     monkeypatch.setattr(freeze, "load", lambda: good)
     runs = tmp_path / "runs"
-    assert run.main(["--runs-dir", str(runs), "--phase", "calibration", "--run-id", "dry", "--skip-canary"]) == 0
+    assert run.main(["--runs-dir", str(runs), "--phase", "calibration", "--run-id", "dry", "--skip-canary", "--arms", "V,E,G"]) == 0
     rows = report.rows(runs / "dry" / "results.jsonl")
     assert len(rows) == 9
     done = {(r["case"], r["arm"]): r["grade"]["completed"] for r in rows}
@@ -337,7 +337,7 @@ def test_stub_dry_run(tmp_path, monkeypatch):
     text = (runs / "dry" / "report.md").read_text()
     assert "Calibration estimate" in text and "| G | 3 | 3/3 |" in text
     # resume: a second run with the same id does nothing new
-    assert run.main(["--runs-dir", str(runs), "--phase", "calibration", "--run-id", "dry", "--skip-canary"]) == 0
+    assert run.main(["--runs-dir", str(runs), "--phase", "calibration", "--run-id", "dry", "--skip-canary", "--arms", "V,E,G"]) == 0
     assert len((runs / "dry" / "results.jsonl").read_text().splitlines()) == 9
     assert not any(f"/{a}-r" in r["cell"] for r in rows for a in arms.ARMS)
 
@@ -494,7 +494,7 @@ def test_focused_stub_dry_run(tmp_path, monkeypatch):
     monkeypatch.setattr(freeze, "verify", lambda: (True, "ok"))
     monkeypatch.setattr(freeze, "load", lambda: good)
     runs = tmp_path / "runs"
-    assert run.main(["--runs-dir", str(runs), "--phase", "focused", "--run-id", "f", "--skip-canary"]) == 0
+    assert run.main(["--runs-dir", str(runs), "--phase", "focused", "--run-id", "f", "--skip-canary", "--arms", "V,E,G"]) == 0
     rows = report.rows(runs / "f" / "results.jsonl")
     scored = [r for r in rows if r["grade"]["kind"] == "write"]
     assert len(scored) == 30 and len(rows) == 36
