@@ -5,6 +5,17 @@
 - **Compact reply shape.** Replies lead with a one-line result, up to three key points, one `Evidence` section
   (replacing `Technical details` and `Evidence & references`), an optional `Next:` line and the metadata line. The
   reply check accepts `Evidence` where it required `Technical details`; evidence and validation rules are unchanged.
+- **Decision records** (`docs/DECISION-RECORDS.md`): one Markdown record per task key, `<KEY> - <title> -
+  decisions.md`, in a configurable folder (`decision_records` in `config.json`). It holds the current state,
+  numbered append-only decisions, rejected options, what the task is waiting on and standing rules. Hooks enforce it:
+  - A turn on a task key (from the branch or a prompt) cannot end without a record.
+  - The record loads at session start, after compaction and when a prompt first names the key, rejected options
+    first.
+  - Every entry Claude writes goes through Claude Code's permission prompt, and existing entries cannot be edited.
+  - `git push` and `gh pr` actions are denied until the record is updated after the owner's latest message; the
+    denial lists the rejected options and standing rules.
+  - The branch brief links to the record. New `/decision` command and `groundwork decision` CLI. Turn it off with
+    `GROUNDWORK_DECISIONS=off`.
 
 ## 2.6.0 — 2026-11-19
 
