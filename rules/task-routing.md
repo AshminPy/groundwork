@@ -37,4 +37,4 @@ COMPARE → DESIGN (approaches) or RESEARCH (technologies); AUTOMATE → IMPLEME
 - **Tool** — an execution/access mechanism (Bash, MCP, CLI, browser) — see `engineering-workflow.md` §6a for how one is chosen.
 
 ## 5. Universal output contract
-Every response follows `output-contract.md`: a plain-language main response (result first, only material findings, validation stated honestly, one next action when needed), then `Technical details` when useful evidence exists, then `Evidence & references` when the conclusion depends on sources. The playbook names the main-response headings for its category; the contract supplies the other two layers and the rules (omit empty sections, no narration, conciseness never hides risk or failed validation).
+Every response follows `output-contract.md`: its Compact shape: a one-line result (validation stated honestly), at most three key points, one `Evidence` section when tools ran or the conclusion depends on sources, and one next action when needed. Playbook headings collapse into that shape; the contract supplies the rules (omit empty sections, no narration, conciseness never hides risk or failed validation).

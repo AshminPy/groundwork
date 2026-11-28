@@ -12,7 +12,7 @@ reminder only, and a slash command gets nothing.
 Stop: when the turn used a real tool (bookkeeping tools such as ToolSearch do not count), the
 final reply (`last_assistant_message`) must have:
   - a plain-language result first (not a Technical details / Evidence / metadata heading);
-  - a `Technical details` section when Bash ran;
+  - a `Technical details` or `Evidence` section when Bash ran;
   - when the turn changed files (Edit / Write / MultiEdit / NotebookEdit), an `Evidence & references`
     section (or `Evidence`) with at least one URL, file:line or file path inside it: a reference
     anywhere else is not enough (34 of 40 saved benchmark answers cited file:line only inline). Other
@@ -77,7 +77,7 @@ REMINDER = (
 MISSING_TEXT = {
     "explanation": "a plain-language result first (the reply opens with a section heading instead)",
     "technical_details": "an `Evidence` section (commands ran this turn)",
-    "evidence": "an `Evidence & references` section listing at least one link or file:line for what changed (files changed this turn)",
+    "evidence": "an `Evidence` section listing at least one link or file:line for what changed (files changed this turn)",
     "metadata": "the one-line `Harness metadata · Groundwork <version> · <PLAYBOOK> · …` at the end",
 }
 
