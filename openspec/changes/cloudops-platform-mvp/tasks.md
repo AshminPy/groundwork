@@ -34,7 +34,7 @@ Integration branch: `feat/cloudops-platform` (worktree `~/cybertls/groundwork-pl
 Owns: `gateway/**`, `hooks/groundwork_gateway_guard.py`, `tests/test_gateway*.py`.
 - [ ] 2.1 `gateway/registry.json`: operations (`k8s.get`, `k8s.describe`, `k8s.logs`, `k8s.events`, `k8s.rollout_status`, read-only; `k8s.rollout_restart`, `k8s.scale`, decision `approval`; anything else denied), allowed contexts (`^kind-`), namespace denylist (`kube-system` writes).
 - [ ] 2.2 `gateway/server.py`: MCP stdio server (initialize, tools/list, tools/call). Tools: `k8s_get`, `k8s_describe`, `k8s_logs`, `k8s_events`, `k8s_rollout_status`, `k8s_request_change`. Each validates input (resource kinds allowlist, name regex, no flags injection), pins `--context`, runs `kubectl` with an argv list (no shell) and a timeout, and redacts Secret data and token-like strings.
-- [ ] 2.3 Decisions are allow / deny / approval. Approval returns the exact command and never executes. Every call appends to `~/.claude/groundwork/gateway/audit.jsonl` (ts, decision, operation, context, namespace, args hash, task key, session id, exit code, duration).
+- [ ] 2.3 Decisions are allow / deny / approval. Approval returns the exact command and never executes. Every call appends to `~/.claude/groundwork/telemetry/gateway-audit.jsonl` (ts, decision, operation, context, namespace, args hash, task key, session id, exit code, duration).
 - [ ] 2.4 Guard hook: PreToolUse(Bash) denies direct `kubectl`, `helm` and `flux` write commands and points to the gateway. Read-only `kubectl config get-contexts` stays allowed.
 - [ ] 2.5 Tests: denied ops never spawn `kubectl` (spy), context pinning, redaction, audit lines, malformed input. A live test runs against kind when available, else skips with a stated reason.
 Acceptance: allow / deny / approval each proven by a test and by a live call in Claude Code.
@@ -58,7 +58,7 @@ Owns: `plugins/groundwork-workflows/**`, `.claude-plugin/marketplace.json`.
 - [ ] 5.2 `/dev-ops`: ticket → pattern → plan → Terraform → `terraform fmt -check`, `validate`, `tflint` → independent review → PR body with REVIEW RESULT. Demo runs on `demo/devops-factory`.
 - [ ] 5.3 `/sre-agent`: read-only investigation via gateway tools only → evidence table → hypotheses (accepted or rejected with evidence) → RCA report. No remediation; it can only request changes through `k8s_request_change`.
 - [ ] 5.4 `/solution-design`, `/agent-team`, `/aws-readonly`: entry points over existing playbooks and Agent Teams; aws-readonly is limited to read-only `aws` CLI verbs.
-- [ ] 5.5 Install: `setup.sh` registers the marketplace, plugin and gateway MCP server; uninstall removes them.
+- [x] 5.5 Install: `setup.sh` registers the marketplace, plugin and gateway MCP server; uninstall removes them.
 
 ## 6. Architecture, inventory, dashboard — workstream ARCH (branch `feat/architecture`)
 Owns: `scripts/groundwork_inventory.py`, `docs/PLATFORM-ARCHITECTURE.md`, `docs/inventory.json`, `tests/test_inventory.py`, dashboard sections in `scripts/groundwork_report.py`.

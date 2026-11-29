@@ -43,7 +43,7 @@ DECISION: The inventory is generated, not hand-written. `scripts/groundwork_inve
 - New environment, cluster or provider: add a registry entry plus an adapter function in `gateway/adapters/`. The Kubernetes adapter is the pattern to copy.
 - Automation: install wires the gateway MCP server and guard hook; the demo cluster comes from one script.
 - Dependency down (cluster or Docker unavailable): the gateway returns a clear `unavailable` result, the audit records it, and the workflow reports BLOCKED, never success.
-- Observability: `~/.claude/groundwork/gateway/audit.jsonl` (decision, operation, context, task, session, timing), shown on the dashboard.
+- Observability: `~/.claude/groundwork/telemetry/gateway-audit.jsonl` (decision, operation, context, task, session, timing), shown on the dashboard.
 - Testing: unit tests (registry, authorization, redaction) → integration (live kind) → runtime (a real Claude Code session calls the tools).
 - Deploy and rollback: `setup.sh` / `uninstall.sh` and `groundwork rollback`, unchanged mechanics.
 - Security boundary: the engineer's own kubeconfig. The gateway runs as the engineer and adds deny, pin and audit. It does not create a new credential.

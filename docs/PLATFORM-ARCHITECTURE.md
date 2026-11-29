@@ -94,7 +94,7 @@ OpenSpec plan progress (checkboxes in `openspec/changes/cloudops-platform-mvp/ta
 | 2. Gateway — workstream GW (branch `feat/gateway`) | 0 | 5 |
 | 3. Demo infrastructure — workstream DEMO (branch `feat/demo`) | 0 | 3 |
 | 4. Intelligence — workstream INTEL | 0 | 4 |
-| 5. Workflows plugin — workstream WF (branch `feat/workflows`) | 0 | 5 |
+| 5. Workflows plugin — workstream WF (branch `feat/workflows`) | 1 | 5 |
 | 6. Architecture, inventory, dashboard — workstream ARCH (branch `feat/architecture`) | 0 | 4 |
 | 7. Capability registry — workstream CAP (read-only research) | 0 | 1 |
 | 8. Integration and acceptance (main session) | 0 | 5 |
@@ -361,7 +361,6 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `~/.claude/groundwork/briefs` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
 | `~/.claude/groundwork/briefs/.asked` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
 | `~/.claude/groundwork/config.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_engine.py` |
-| `~/.claude/groundwork/gateway/audit.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `gateway/audit.py` |
 | `~/.claude/groundwork/integrations/cache.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_integrations.py` |
 | `~/.claude/groundwork/inventory.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
 | `~/.claude/groundwork/investigations` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_session_snapshot.py` |
@@ -375,6 +374,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `~/.claude/groundwork/statusline-config.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_statusline.py` |
 | `~/.claude/groundwork/tasks` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_tasks.py` |
 | `~/.claude/groundwork/telemetry/events.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
+| `~/.claude/groundwork/telemetry/gateway-audit.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `gateway/audit.py` |
 | `~/.claude/groundwork/telemetry/routines.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_routines.py` |
 | `~/.claude/groundwork/telemetry/tool_events.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_shared.py` |
 | `~/.claude/groundwork/telemetry/usage.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_telemetry.py` |

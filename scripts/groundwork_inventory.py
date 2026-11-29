@@ -387,7 +387,7 @@ def scan_plugins_mcp(root: Path) -> list:
                                  purpose=clip(op.get("description") or f"{name} through the gateway ({decision})"),
                                  source="gateway/registry.json", trigger=f"MCP tool {op.get('tool', '?')}",
                                  permissions=[f"decision: {decision}"], dependencies=["kubectl"] if name.startswith("k8s.") else [],
-                                 outputs=["~/.claude/groundwork/gateway/audit.jsonl"],
+                                 outputs=["~/.claude/groundwork/telemetry/gateway-audit.jsonl"],
                                  evidence="gateway/registry.json operations"))
         out.append(entry("policy", "gateway default decision", purpose=f"unknown operations get '{reg.get('default_decision', 'deny')}'",
                          source="gateway/registry.json", trigger="every gateway call",
@@ -525,7 +525,7 @@ def scan_telemetry(root: Path) -> list:
             writers.setdefault(p, set()).add(rel(root, f))
     for f in sorted((root / "gateway").rglob("*.py")) if (root / "gateway").is_dir() else []:
         if "audit.jsonl" in read(f):
-            writers.setdefault("~/.claude/groundwork/gateway/audit.jsonl", set()).add(rel(root, f))
+            writers.setdefault("~/.claude/groundwork/telemetry/gateway-audit.jsonl", set()).add(rel(root, f))
     out = []
     for p, srcs in sorted(writers.items()):
         out.append(entry("telemetry_output", p, purpose="runtime state on the engineer's machine (never in the repo)",

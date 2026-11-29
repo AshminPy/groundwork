@@ -152,7 +152,7 @@ def test_inventory() -> None:
         check("pattern consumers linked from command text", "/sre" in pat["consumers"])
         guard = next(c for c in after["components"] if c["name"] == "guard")
         check("plugin hook script found with its command", guard["kind"] == "hook" and "/sre" in guard["trigger"], guard["trigger"])
-        check("gateway audit log listed as runtime state", "~/.claude/groundwork/gateway/audit.jsonl" in {c["name"] for c in after["components"] if c["kind"] == "telemetry_output"})
+        check("gateway audit log listed as runtime state", "~/.claude/groundwork/telemetry/gateway-audit.jsonl" in {c["name"] for c in after["components"] if c["kind"] == "telemetry_output"})
         check("approval decision recorded as a permission", "decision: approval" in next(c for c in after["components"] if c["name"] == "k8s.scale")["permissions"])
         run([str(root / "scripts" / "groundwork_inventory.py"), "--root", str(root)])
         doc = (root / "docs" / "PLATFORM-ARCHITECTURE.md").read_text()

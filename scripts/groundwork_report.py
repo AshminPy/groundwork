@@ -792,7 +792,7 @@ def inventory_default_path() -> Path:
 
 
 def gateway_audit_path() -> Path:
-    return Path(os.path.expanduser(os.environ.get("GROUNDWORK_GATEWAY_AUDIT_PATH") or str(config_dir() / "groundwork" / "gateway" / "audit.jsonl")))
+    return Path(os.path.expanduser(os.environ.get("GROUNDWORK_GATEWAY_AUDIT_PATH") or str(config_dir() / "groundwork" / "telemetry" / "gateway-audit.jsonl")))
 
 
 def load_inventory(path: Path):
@@ -1086,7 +1086,7 @@ function show(id){document.querySelectorAll("section").forEach(s=>s.classList.to
 (function(){const g=A.observed.gateway;const ops=C.filter(c=>c.kind==="gateway_operation"),pol=C.filter(c=>c.kind==="policy");
  $("#sec-ops").innerHTML=tbl(ops,[["name","Operation"],["permissions","Decision",r=>esc((r.permissions||[]).join(", "))],["trigger","Tool"],["status","Status",r=>tag(r.status)]],"click");
  $("#sec-pol").innerHTML=tbl(pol,[["name","Policy"],["trigger","Applies to"],["source","Source"]],"click");bindRows($("#security"));
- $("#gw-sum").innerHTML=g.present?`${g.lines} audit lines (${g.malformed} malformed skipped)`:'No gateway audit log on this machine yet (~/.claude/groundwork/gateway/audit.jsonl).';
+ $("#gw-sum").innerHTML=g.present?`${g.lines} audit lines (${g.malformed} malformed skipped)`:'No gateway audit log on this machine yet (~/.claude/groundwork/telemetry/gateway-audit.jsonl).';
  $("#gw-dec").innerHTML=kv(g.by_decision);$("#gw-op").innerHTML=kv(g.by_operation);$("#gw-ctx").innerHTML=kv(g.by_context);
  $("#gw-recent").innerHTML=tbl(g.recent,[["ts","Time"],["decision","Decision"],["operation","Operation"],["context","Context"],["namespace","Namespace"],["exit_code","Exit"],["task","Task"]])})();
 // agents
@@ -1259,11 +1259,11 @@ def main(argv=None) -> int:
     g.add_argument("--architecture-html", action="store_true", help="also write architecture.html (platform view from docs/inventory.json)")
     g.add_argument("--inventory", help="inventory file (default: docs/inventory.json of this checkout)")
     g.add_argument("--tasks", help="task ledger root (default ~/.claude/groundwork/tasks)")
-    g.add_argument("--audit", help="gateway audit log (default ~/.claude/groundwork/gateway/audit.jsonl)")
+    g.add_argument("--audit", help="gateway audit log (default ~/.claude/groundwork/telemetry/gateway-audit.jsonl)")
     arch = sub.add_parser("architecture", help="write architecture.html only: components, workflows, gateway, tasks, readiness")
     for flag, text in (("--inventory", "inventory file (default: docs/inventory.json of this checkout)"),
                        ("--tasks", "task ledger root (default ~/.claude/groundwork/tasks)"),
-                       ("--audit", "gateway audit log (default ~/.claude/groundwork/gateway/audit.jsonl)"),
+                       ("--audit", "gateway audit log (default ~/.claude/groundwork/telemetry/gateway-audit.jsonl)"),
                        ("--events", "telemetry file"), ("--tool-events", "per-tool-call telemetry file"),
                        ("--out", "output directory (default ~/.claude/groundwork/reports)"), ("--now", "reference date YYYY-MM-DD")):
         arch.add_argument(flag, help=text)

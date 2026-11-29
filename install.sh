@@ -11,6 +11,8 @@
 #      scripts/merge_settings.py for exactly what it touches). A pre-Groundwork
 #      copy of the rules under ~/.claude/rules/harness/ is moved to a backup so
 #      nothing is loaded twice (scripts/migrate_legacy_rules.py).
+#   4. The groundwork-workflows plugin (from this clone's marketplace) and the groundwork-gateway
+#      MCP server (user scope, run from ~/.claude/groundwork/gateway/).
 #
 # Options:
 #   --agent-teams   also set CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 in settings.json
@@ -29,7 +31,7 @@ MERGE_ARGS=()
 for arg in "$@"; do
   case "$arg" in
     --agent-teams) MERGE_ARGS+=("--agent-teams") ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)"; exit 1 ;;
   esac
 done
@@ -202,6 +204,29 @@ chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py"
 
 # Installed version (top CHANGELOG entry) — shown in the session snapshot and stamped on telemetry.
 grep -m1 -oE '^## [0-9]+\.[0-9]+\.[0-9]+' "$HERE/CHANGELOG.md" | sed 's/^## //' > "$CLAUDE_DIR/groundwork/VERSION"
+
+# ---- 4. Workflows plugin and gateway ----------------------------------------
+# The groundwork-workflows plugin comes from this clone's own marketplace (.claude-plugin/marketplace.json,
+# relative plugin source). The gateway runs from an installed copy as a user-scope MCP server named
+# groundwork-gateway, the name the plugin commands pre-approve (mcp__groundwork-gateway__*).
+echo ""
+echo "-- Installing groundwork-workflows plugin and groundwork-gateway MCP server --"
+if ! claude plugin marketplace list --json 2>/dev/null | grep -qE '"name": *"groundwork"'; then
+  claude plugin marketplace add "$HERE" --scope user
+fi
+if claude plugin list --json 2>/dev/null | grep -qE '"id": *"groundwork-workflows@groundwork"'; then
+  echo "groundwork-workflows already installed — skipping (local marketplace: edits apply on the next session)."
+else
+  claude plugin install groundwork-workflows@groundwork --scope user
+fi
+rm -rf "$CLAUDE_DIR/groundwork/gateway"
+cp -R "$HERE/gateway" "$CLAUDE_DIR/groundwork/gateway"
+find "$CLAUDE_DIR/groundwork/gateway" -name __pycache__ -type d -prune -exec rm -rf {} +
+claude mcp remove groundwork-gateway --scope user >/dev/null 2>&1 || true
+# Started by absolute script path (not -m), so a gateway/ package in the project directory is never imported.
+claude mcp add groundwork-gateway --scope user -e "PYTHONPATH=$CLAUDE_DIR/groundwork" \
+  -e "GROUNDWORK_GATEWAY_AUDIT=$CLAUDE_DIR/groundwork/telemetry/gateway-audit.jsonl" \
+  -- python3 "$CLAUDE_DIR/groundwork/gateway/server.py"
 
 python3 "$HERE/scripts/merge_settings.py" "${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"}" "$CLAUDE_DIR/settings.json"
 # Stage (never install) the managed-settings file holding the policy deny list; installing it needs sudo, so the

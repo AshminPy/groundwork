@@ -1954,7 +1954,7 @@
       "name": "k8s.describe",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl"
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
       ],
       "permissions": [
         "decision: allow"
@@ -1980,7 +1980,7 @@
       "name": "k8s.events",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl"
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
       ],
       "permissions": [
         "decision: allow"
@@ -2006,7 +2006,7 @@
       "name": "k8s.get",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl"
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
       ],
       "permissions": [
         "decision: allow"
@@ -2032,7 +2032,7 @@
       "name": "k8s.logs",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl"
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
       ],
       "permissions": [
         "decision: allow"
@@ -2059,7 +2059,7 @@
       "name": "k8s.rollout_restart",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl"
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
       ],
       "permissions": [
         "decision: approval"
@@ -2085,7 +2085,7 @@
       "name": "k8s.rollout_status",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl"
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
       ],
       "permissions": [
         "decision: allow"
@@ -2112,7 +2112,7 @@
       "name": "k8s.scale",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl"
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
       ],
       "permissions": [
         "decision: approval"
@@ -3362,12 +3362,12 @@
       "name": "groundwork_report",
       "origin": "Groundwork",
       "outputs": [
-        "~/.claude/groundwork/gateway/audit.jsonl",
         "~/.claude/groundwork/inventory.json",
         "~/.claude/groundwork/report.json",
         "~/.claude/groundwork/reports",
         "~/.claude/groundwork/tasks",
         "~/.claude/groundwork/telemetry/events.jsonl",
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl",
         "~/.claude/groundwork/telemetry/tool_events.jsonl",
         "~/.claude/groundwork/telemetry/usage.jsonl"
       ],
@@ -3582,27 +3582,6 @@
       "permissions": [],
       "purpose": "runtime state on the engineer's machine (never in the repo)",
       "source": "hooks/groundwork_engine.py",
-      "status": "implemented",
-      "trigger": "written or read at runtime"
-    },
-    {
-      "consumers": [],
-      "dependencies": [
-        "gateway/audit.py",
-        "scripts/groundwork_report.py"
-      ],
-      "evidence": "gateway/audit.py; scripts/groundwork_report.py",
-      "id": "telemetry_output:~/.claude/groundwork/gateway/audit.jsonl",
-      "inputs": [],
-      "installed_scope": "runtime state (per engineer)",
-      "kind": "telemetry_output",
-      "layer": 6,
-      "name": "~/.claude/groundwork/gateway/audit.jsonl",
-      "origin": "Groundwork",
-      "outputs": [],
-      "permissions": [],
-      "purpose": "runtime state on the engineer's machine (never in the repo)",
-      "source": "gateway/audit.py",
       "status": "implemented",
       "trigger": "written or read at runtime"
     },
@@ -3876,6 +3855,27 @@
     {
       "consumers": [],
       "dependencies": [
+        "gateway/audit.py",
+        "scripts/groundwork_report.py"
+      ],
+      "evidence": "gateway/audit.py; scripts/groundwork_report.py",
+      "id": "telemetry_output:~/.claude/groundwork/telemetry/gateway-audit.jsonl",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/telemetry/gateway-audit.jsonl",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "gateway/audit.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
         "scripts/groundwork_routines.py"
       ],
       "evidence": "scripts/groundwork_routines.py",
@@ -4068,7 +4068,7 @@
       "total": 4
     },
     {
-      "done": 0,
+      "done": 1,
       "section": 5,
       "title": "Workflows plugin — workstream WF (branch `feat/workflows`)",
       "total": 5
