@@ -33,5 +33,6 @@ Steps, in the order the engine returns them:
 | `hypotheses` | First line up timings and dependencies (config, secret references, images, probes, rollouts), marking each link FACT or INFERENCE. Then list plausible causes. For each: the check that could disprove it, the result, and ACCEPTED or REJECTED with the evidence row. A symptom (CrashLoopBackOff, 502, OOMKilled) is never a cause. | correlation notes + hypothesis table |
 | `rca` | Run the `groundwork-workflows:write-docs` skill, kind `rca`, output `rca/<task key>.md`. Root cause only with a full evidence chain; otherwise LIKELY ROOT CAUSE and the gap. | report path |
 | `review` | Run the `groundwork-workflows:independent-review` skill on the RCA report (evidence chain, not code). | REVIEW RESULT `Reviewed:` fingerprint |
+| `knowledge-note` | Run the `groundwork-workflows:write-docs` skill, kind `knowledge-note`: update the incident's existing note or create it, with the evidence table, accepted and rejected hypotheses and the RCA path. | absolute note path |
 
 Finish with `groundwork workflow status` and a compact reply: the cause (with its confidence word), the evidence that proves it, the recommended fix as text, and what is still unverified.

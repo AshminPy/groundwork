@@ -2338,7 +2338,13 @@
       "trigger": "engineer types /opsx:sync"
     },
     {
-      "consumers": [],
+      "consumers": [
+        "/agent-team",
+        "/aws-readonly",
+        "/dev-ops",
+        "/solution-design",
+        "/sre-agent"
+      ],
       "dependencies": [],
       "evidence": ".claude/commands/opsx/update.md",
       "id": "command:/opsx:update",
@@ -2758,6 +2764,8 @@
     },
     {
       "consumers": [
+        "/agent-team",
+        "/aws-readonly",
         "/dev-ops",
         "/solution-design",
         "/sre-agent"
@@ -2773,7 +2781,7 @@
       "origin": "Groundwork",
       "outputs": [],
       "permissions": [],
-      "purpose": "Write the closing document of a workflow (PR body, RCA report, design record or summary) in the Groundwork output contract shape, with evidence references and no secrets.",
+      "purpose": "Write the closing document of a workflow (PR body, RCA report, design record, summary or knowledge note) in the Groundwork output contract shape, with evidence references and no secrets.",
       "source": "plugins/groundwork-workflows/skills/write-docs/SKILL.md",
       "status": "implemented",
       "trigger": "model-invoked when the description matches, or by name"

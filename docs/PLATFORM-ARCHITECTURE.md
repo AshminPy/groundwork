@@ -269,7 +269,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `openspec-update-change` | implemented | model-invoked when the description matches, or by name | Update an OpenSpec change by revising its existing planning artifacts and keeping them coherent with one another. Use when the user wants t… | `.claude/skills/openspec-update-change/SKILL.md` |
 | `run-workflow` | implemented | model-invoked when the description matches, or by name | Drive a Groundwork workflow run through the deterministic state engine (start, next, claim, submit, fail, status). Used by every groundwork… | `plugins/groundwork-workflows/skills/run-workflow/SKILL.md` |
 | `validate-infra` | implemented | model-invoked when the description matches, or by name | Validate infrastructure code in a directory - terraform fmt -check, terraform validate, tflint, and kubeconform for Kubernetes manifests wh… | `plugins/groundwork-workflows/skills/validate-infra/SKILL.md` |
-| `write-docs` | implemented | model-invoked when the description matches, or by name | Write the closing document of a workflow (PR body, RCA report, design record or summary) in the Groundwork output contract shape, with evid… | `plugins/groundwork-workflows/skills/write-docs/SKILL.md` |
+| `write-docs` | implemented | model-invoked when the description matches, or by name | Write the closing document of a workflow (PR body, RCA report, design record, summary or knowledge note) in the Groundwork output contract … | `plugins/groundwork-workflows/skills/write-docs/SKILL.md` |
 | `workflows/schema.json` | planned | not built yet | planned in: 9. State engine — workstream ENGINE (branch `feat/engine`) | `workflows/schema.json` |
 <!-- inventory:end:skills-commands -->
 

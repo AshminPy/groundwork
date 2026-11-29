@@ -20,11 +20,20 @@ Shared skills: `run-workflow` (state engine protocol), `validate-infra`, `indepe
 - `sre-agent` and `aws-readonly` register a PreToolUse(Bash) hook from their frontmatter (`scripts/workflow_guard.py`). Skill hooks stay active for the rest of the session after the command runs.
 - `sre-agent` pre-approves the gateway read tools `mcp__groundwork-gateway__k8s_{get,describe,logs,events,rollout_status}`. `k8s_request_change` is not pre-approved, so it always prompts. These names assume the gateway is registered as a user MCP server named `groundwork-gateway`; if it is bundled in a plugin instead, the names become `mcp__plugin_<plugin>_groundwork-gateway__<tool>`.
 - The Bash guard is a best-effort deny-list for the supported workflow, not a security boundary: indirection such as `k=kubectl; $k ...` or encoded scripts is not caught. Hard enforcement needs `permissions.deny` rules, IAM and RBAC. `aws-readonly` fails closed: a command segment that mentions `aws` anywhere other than as a checked `aws` call is refused.
-- Approval steps are human-only: the engine denies `groundwork workflow approve` from Claude's Bash.
+- Approval steps: the engine refuses `groundwork workflow approve` inside a Claude Code session. This is a local deterrent, not a guarantee.
+- Every workflow ends with a `knowledge-note` step. It completes only on a note inside a configured folder that mentions the task key and the run id and was written during the run, so a later session can resume the task from that note.
 
 ## Requirements
 
 Groundwork installed (`groundwork` on PATH, playbooks in `~/.claude/groundwork/playbooks/`), the state engine (`groundwork workflow`), the ECC plugin (`ecc@ecc`), and for `sre-agent` the `groundwork-gateway` MCP server.
+
+At least one knowledge-note folder, in `~/.claude/groundwork/config.json` (absolute paths, for example an Obsidian vault folder):
+
+```json
+{"knowledge_notes": {"roots": ["/Users/you/Notes/Engineering"]}}
+```
+
+`groundwork config validate` checks the setting. `GROUNDWORK_KNOWLEDGE_NOTE_ROOTS` (folders separated by `:`) overrides it.
 
 ## Install
 

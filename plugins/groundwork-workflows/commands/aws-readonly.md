@@ -24,4 +24,6 @@ Access rules (enforced by a Bash hook for the rest of the session):
 - Never print secret values. If an output contains one, describe it by name only.
 - A refused call is reported as refused, with the hook's reason. Do not try another route to the same change. A change is written as a recommendation with the exact command for a human to run.
 
+The last step, `knowledge-note`: `groundwork-workflows:write-docs` skill, kind `knowledge-note`; update the task's existing note or create it, with the question, the commands, account, region and results, and what was not checked. Never put secret values in it.
+
 Finish with `groundwork workflow status` and a compact reply: the answer, the evidence (command, account, region, result), and what was not checked.

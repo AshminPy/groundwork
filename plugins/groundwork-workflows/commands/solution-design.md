@@ -17,5 +17,6 @@ Governance: category DESIGN - read `~/.claude/groundwork/playbooks/design.md` on
    - Options and the recommendation: delegate the architecture analysis to `ecc:architect` (Agent tool, `model: opus`). Check vendor behaviour against current official docs and cite them.
    - The design document: `groundwork-workflows:write-docs` skill, kind `design`.
    - Review: `groundwork-workflows:independent-review` skill on the design document.
-   - Any approval step is human-only: show the user the exact `groundwork workflow approve <step>` command for their own terminal and wait.
+   - Any approval step is human-only: show the user the exact `groundwork workflow approve <RUN> <step>` command for their own terminal and wait.
+   - The last step, `knowledge-note`: `groundwork-workflows:write-docs` skill, kind `knowledge-note`; update the task's existing note or create it, with the requirements, options, decision and open items.
 3. Finish with `groundwork workflow status` and the compact reply: recommendation, the deciding evidence, open decisions.

@@ -21,8 +21,8 @@ SKILLS = ["run-workflow", "validate-infra", "independent-review", "write-docs"]
 ENGINE_WORKFLOW = {"dev-ops": "dev-ops", "sre-agent": "sre-agent", "solution-design": "solution-design",
                    "agent-team": "agent-team", "aws-readonly": "aws-readonly"}
 STEP_IDS = {
-    "dev-ops": ["ticket", "plan", "implement", "validate", "review", "approval", "pr"],
-    "sre-agent": ["scope", "evidence", "hypotheses", "rca", "review"],
+    "dev-ops": ["ticket", "plan", "implement", "validate", "review", "approval", "pr", "knowledge-note"],
+    "sre-agent": ["scope", "evidence", "hypotheses", "rca", "review", "knowledge-note"],
 }
 WORKFLOWS_DIR = REPO_ROOT / "workflows"
 GATEWAY_READ_TOOLS = [f"mcp__groundwork-gateway__{t}" for t in

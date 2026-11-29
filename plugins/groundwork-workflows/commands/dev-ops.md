@@ -21,5 +21,6 @@ Start: run the `groundwork-workflows:run-workflow` skill with workflow `dev-ops`
 | `review` | Run the `groundwork-workflows:independent-review` skill. Add `ecc:security-reviewer` when IAM, network or secrets are touched. | REVIEW RESULT `Reviewed:` fingerprint |
 | `approval` | Human-only. Stop and show the user the exact `groundwork workflow approve <RUN> approval` command to run in their own terminal. Wait. | (set by the engine) |
 | `pr` | Run the `groundwork-workflows:write-docs` skill, kind `pr-body`, output `<infra dir>/PR_BODY.md`, ending with the reviewer's REVIEW RESULT block verbatim. Commit locally only if the user asked. Never push or open a PR. | PR body path |
+| `knowledge-note` | Run the `groundwork-workflows:write-docs` skill, kind `knowledge-note`: update the task's existing note or create it, with the full context of this run. | absolute note path |
 
 Finish with `groundwork workflow status` and a compact report: result, the three key facts, evidence, and the one next action (normally: owner reviews the PR body and pushes).
