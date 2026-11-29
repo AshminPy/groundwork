@@ -25,6 +25,6 @@ Find the real cause of a failure with evidence, apply or recommend the smallest 
 - Failure reproduced → cause demonstrated → minimal fix applied or recommended → original path re-run and passing → regressions checked; or an honest NOT VERIFIED / BLOCKED with the missing piece named.
 
 ## Output Format
-Main response headings: **Status** (fixed / root cause found / not verified / blocked) · **Root cause** (plain language; "hypothesis" if not proven) · **Fix** · **Validation** · **Remaining risk / next action** (only when needed).
-Technical details carries the exact error, the proving log lines or path, the fix command, and the validation command with its result.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Status** (fixed / root cause found / not verified / blocked) · **Root cause** (plain language; "hypothesis" if not proven) · **Fix** · **Validation** · **Remaining risk / next action** (only when needed).
+`Evidence` carries the exact error, the proving log lines or path, the fix command, and the validation command with its result.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.

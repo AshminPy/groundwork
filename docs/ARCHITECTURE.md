@@ -27,19 +27,21 @@ Groundwork → the governance layer. Rule files loaded into every session's
              context (five — engineering-workflow, architecture-quality,
              evidence-policy, task-routing, output-contract; unchanged count
              since 1.5.1); hooks that enforce or inject what the rules can
-             only ask for (four — push guard, review gate, session snapshot,
-             telemetry; also unchanged in count since 1.5.1).
+             only ask for (seven — push guard, review gate, session snapshot,
+             telemetry, task gate, reply check, task brief).
 ```
 
 Groundwork does not replace any upstream project's job. It exists because, tested plainly, neither ECC nor OpenSpec on its own reliably makes an agent plan, design for change, test against the real runtime, review, and honestly report completion for a request that doesn't spell every step out. See [VALIDATION.md](VALIDATION.md) for the actual tests that established this.
 
 **Upstream versions, verified 2026-09-28**: ECC installs via `claude plugin marketplace add affaan-m/ECC#$ECC_REF` + `claude plugin install ecc@ecc` (`install.sh`) — a `git clone` of ECC's GitHub repository through Claude Code's own plugin mechanism, **not npm**. Through Groundwork 2.0, this floated ECC's `main` branch unpinned: each fresh install or `claude plugin update ecc@ecc` resolved to whatever commit was HEAD on `main` at that moment, which at 2.0's verification time resolved to `2.2.2` (68 agents, 386 skills per `claude plugin details ecc@ecc`). **As of Groundwork 2.1, ECC installs pinned to a specific, previously-tested ref** (`v2.2.1` by default; override per-machine with `GROUNDWORK_ECC_REF`) — see the `dependency-pinning` OpenSpec capability and `docs/VALIDATION.md`'s 2.1.0 entry for the live-verification evidence. A published npm package `ecc-universal@2.2.1` (286 skills) also exists, but Groundwork does not install it or depend on it in any way — an earlier draft of this document conflated the two; see `openspec/changes/groundwork-2-enterprise-sre/design.md` §A.6 for that correction and evidence. OpenSpec, by contrast, genuinely installs from npm (`npm install -g @fission-ai/openspec@latest`) and was `1.13.2` as of the same date (Groundwork's own compatibility testing was last done against `1.12.0`); `openspec list --json`/`openspec status --all --json`, which Groundwork's continuation design depends on, are confirmed present and current through `1.13.2`. `setup.sh --verify`/`--doctor` reports the installed OpenSpec version next to the version last verified here, and the installed ECC plugin version against the `#ref` pin (no live network call in either case, so drift is visible without adding a network dependency to every install run).
 
-## The three rules
+## Workflow, architecture and evidence rules
+
+Three of the five rules; `task-routing.md` and `output-contract.md` are described under Task routing below.
 
 | File | Owns |
 |---|---|
-| `rules/engineering-workflow.md` | Tier classification (TRIVIAL / STANDARD / MATERIAL); the execution order UNDERSTAND → DESIGN → IMPLEMENT → TEST → INDEPENDENT REVIEW → FIX MUST FIX → VERIFY → RUNTIME VALIDATE → REPORT; the state table for existing projects; the completion status block; the six owner-decision triggers (autonomy); §6 execution model (main session / subagents / Agent Teams); §7 continuation procedure |
+| `rules/engineering-workflow.md` | Tier classification (TRIVIAL / STANDARD / MATERIAL); the execution order UNDERSTAND → DESIGN → IMPLEMENT → TEST → INDEPENDENT REVIEW → FIX MUST FIX → VERIFY → RUNTIME VALIDATE → REPORT; the state table for existing projects; the completion facts (reported in prose; the STATUS layout only on request); the six owner-decision triggers (autonomy); §6 execution model (main session / subagents / Agent Teams); §7 continuation procedure |
 | `rules/architecture-quality.md` | The governing design principle; quality dimensions as decision criteria; the pre-MATERIAL questions; the variation-point rule; no abstraction without a reason |
 | `rules/evidence-policy.md` | Evidence priority; VERIFIED / UNVERIFIED / ASSUMPTION / INFERENCE / CONFLICTING EVIDENCE / UNKNOWN / RUNTIME VALIDATION REQUIRED (extended 2.0 — see CHANGELOG); the six-field DECISION record; source rules; the validation ladder; the completion-evidence table; the RCA rule (now requires UNKNOWN/CONFLICTING EVIDENCE rather than a softened guess when the chain doesn't support a cause); repository-wins-over-memory |
 
@@ -47,7 +49,7 @@ Every line in these files is paid in every session (Claude Code loads `~/.claude
 
 ## Task routing (additive layer, 1.2.0)
 
-`rules/task-routing.md` is a fourth always-loaded rule (~45 lines). It classifies each substantive request into one of ten categories, applies the material-ambiguity test, and tells Claude to read exactly one playbook from `~/.claude/groundwork/playbooks/` — a directory deliberately outside `~/.claude/rules/`, so Claude Code never auto-loads playbooks and each task pays for one ~40–60-line file only. The engineering categories still run inside the request lifecycle below (tiers, OpenSpec, review gate, completion block); the router only decides which workflow shape and answer shape apply. `rules/output-contract.md` is the fifth always-loaded rule (~25 lines): the three-layer answer shape every playbook inherits — plain main response, `Technical details`, `Evidence & references` — with the omit-empty, honest-validation and no-debug-lines rules stated once. On any conflict the pre-existing rule wins. Routing and output shape are advisory (rule text); it is validated structurally by `tests/test_playbooks.py` and behaviourally by `scripts/check_routing.py`.
+`rules/task-routing.md` is a fourth always-loaded rule (~40 lines). It classifies each substantive request into one of ten categories, applies the material-ambiguity test, and tells Claude to read exactly one playbook from `~/.claude/groundwork/playbooks/` — a directory deliberately outside `~/.claude/rules/`, so Claude Code never auto-loads playbooks and each task pays for one ~40–60-line file only. The engineering categories still run inside the request lifecycle below (tiers, OpenSpec, review gate, completion block); the router only decides which workflow shape and answer shape apply. `rules/output-contract.md` is the fifth always-loaded rule (~60 lines): the compact answer shape every playbook inherits — a one-line result, at most three key points, one `Evidence` section, an optional `Next:` line and the `Harness metadata` line — with the omit-empty, honest-validation and no-debug-lines rules stated once. On any conflict the pre-existing rule wins. Routing and output shape are advisory (rule text); it is validated structurally by `tests/test_playbooks.py` and behaviourally by `scripts/check_routing.py`.
 
 ## Harness metadata and telemetry (1.3.x)
 
@@ -100,7 +102,7 @@ Every line in these files is paid in every session (Claude Code loads `~/.claude
         │              → deploy / live-validate if in scope
         └────────────────┬─────────┘
                           ▼
-              COMPLETION STATUS block
+              completion facts, in prose
    Code / Tests / Reviewed / Merged / Deployed / Live validated
       → COMPLETE / PARTIAL / BLOCKED / PLANNED / FAILED
 ```
@@ -191,7 +193,7 @@ Every Groundwork capability has exactly one owner. No two components define the 
 | Telemetry | Groundwork (`hooks/groundwork_telemetry.py`) | Unchanged |
 | Health dashboard | Groundwork (`scripts/groundwork_report.py`) | Unchanged |
 | Installer/upgrade/rollback | Groundwork (`install.sh`/`setup.sh`) | Strengthened 2.0: corrected Node floor, enforced in `install.sh` itself |
-| ECC install/curation policy | Groundwork (`install.sh`, documented in `ecc-capability-policy`) | Corrected 2.0: ECC installs unpinned from GitHub `main` (pinned since 2.1, see below); no upstream curation mechanism exists on this install path, so the full catalog ships, governed only by `hook_profile` and whole-plugin disable |
+| ECC install/curation policy | Groundwork (`install.sh`, documented in `ecc-capability-policy`) | ECC installs pinned to a tested ref (`v2.2.1` by default, `GROUNDWORK_ECC_REF` overrides; unpinned through 2.0); no upstream curation mechanism exists on this install path, so the full catalog ships, governed only by `hook_profile` and whole-plugin disable |
 | Repository-understanding discovery | Groundwork (`playbooks/implement.md`/`deploy.md`/`design.md`) | New 2.0: one shared, proportional discovery checklist referenced by all three, not restated |
 | Builder execution roles | Groundwork (`rules/engineering-workflow.md` §6) | New 2.0: four dynamic personas (Infrastructure/Platform/Delivery/Application Engineer) — never a permanent `.claude/agents/*.md` file |
 | Presentation/output-style truth | Groundwork (`rules/output-contract.md`'s truth/style invariant + `playbooks/document.md`) | New 2.0: a native output style may change tone/format, never Groundwork's evidence or completion rules |

@@ -21,6 +21,6 @@ Judge whether an implementation, configuration, policy or design safely meets a 
 - A verdict with every MUST FIX finding evidenced and located; NICE TO HAVE items listed without blocking; sections with nothing material are omitted, not padded.
 
 ## Output Format
-Main response headings: **Result** (pass / pass with issues / fail / not verified) · **MUST FIX** (omit if none) · **NICE TO HAVE** (only when valuable) · **Evidence summary**.
-Technical details carries locations (file:line / resource) and reproduction output per finding.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Result** (pass / pass with issues / fail / not verified) · **MUST FIX** (omit if none) · **NICE TO HAVE** (only when valuable) · **Evidence summary**.
+`Evidence` carries locations (file:line / resource) and reproduction output per finding.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.

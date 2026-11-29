@@ -23,6 +23,6 @@ Change a running system (cloud, Kubernetes, Docker, local) safely, prove it is h
 - Target confirmed, change applied through the project's mechanism, runtime health observed, rollback known. Anything unobserved is PARTIAL, not DEPLOYED.
 
 ## Output Format
-Main response headings: **Status** (deployed / partial / failed / blocked) · **What was deployed** (target, version) · **Validation** (the runtime health check in plain words) · **Issues / rollback** (only when relevant).
-Technical details carries the preview/apply output, the health-check command → result, the rollback command, and, for MATERIAL deploys, the completion facts in prose (the aligned STATUS layout only when the user asks for a release checklist).
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Status** (deployed / partial / failed / blocked) · **What was deployed** (target, version) · **Validation** (the runtime health check in plain words) · **Issues / rollback** (only when relevant).
+`Evidence` carries the preview/apply output, the health-check command → result, the rollback command, and, for MATERIAL deploys, the completion facts in prose (the aligned STATUS layout only when the user asks for a release checklist).
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.

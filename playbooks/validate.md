@@ -21,6 +21,6 @@ Prove whether something behaves as required, using the strongest evidence availa
 - Every requirement has a classification backed by an observation, and the overall result follows the rule in step 6.
 
 ## Output Format
-Main response headings: **Result** (pass / fail / partial / not verified) · **What was verified** · **Failures** (only if any) · **Next action** (only if required).
-Technical details carries the command → observed result per requirement.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Result** (pass / fail / partial / not verified) · **What was verified** · **Failures** (only if any) · **Next action** (only if required).
+`Evidence` carries the command → observed result per requirement.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.
