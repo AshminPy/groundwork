@@ -21,5 +21,5 @@ Produce a document that its intended audience can use, grounded in the actual co
 - The document exists at the agreed location, matches the audience and format, contains no unverified claim presented as fact, and its links/commands work.
 
 ## Output Format
-Main response headings: **Deliverable** (path or artifact) · **Important gaps or assumptions** (only when relevant). The document itself follows the requested audience and format — do not force status fields into it.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Deliverable** (path or artifact) · **Important gaps or assumptions** (only when relevant). The document itself follows the requested audience and format — do not force status fields into it.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.
