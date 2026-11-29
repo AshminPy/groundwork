@@ -12,7 +12,8 @@ decides what may happen next:
     FAILED, CANCELLED or BLOCKED need moves its dependents to BLOCKED
   - gates: validate and review steps complete only on evidence for the current code fingerprint (the ledger's
     evidence_state); approval steps only through `approve`, run by a person outside Claude Code; a code change
-    moves completed gate steps back (stale invalidation)
+    moves completed gate steps back (stale invalidation); every workflow ends with a knowledge-note step that
+    completes only on a note in a configured folder that mentions the task key and run id and was updated in the run
   - recovery: expired leases become INTERRUPTED; `resume` makes them READY within the retry policy; replaying the
     same `submit` is a no-op
   - completion: a run is COMPLETED only when every step is COMPLETED and completion_problems() is empty, and then
@@ -176,7 +177,8 @@ def topo_order(steps: list[dict]) -> list[str] | None:
 
 
 REQUIRED_CRITERIA = {"validate": {"verification", "command"}, "review": {"review"}, "approval": {"approval"}}
-KIND_ONLY = {"review": "review", "approval": "approval"}  # criterion type -> the only kind that may use it
+KIND_ONLY = {"review": "review", "approval": "approval",  # criterion type -> the only kind that may use it
+             "knowledge_note": "work"}
 
 
 def validate_definition(defn, schema: dict | None = None) -> list[str]:
@@ -213,6 +215,21 @@ def validate_definition(defn, schema: dict | None = None) -> list[str]:
                 errors.append(f"step {s['id']}: only a command criterion takes `run`")
     if not errors and topo_order(defn["steps"]) is None:
         errors.append("the needs graph has a cycle")
+    if not errors:
+        notes = [s["id"] for s in defn["steps"] if any(c["type"] == "knowledge_note" for c in s["acceptance"])]
+        if len(notes) != 1:
+            errors.append("every workflow ends with exactly one knowledge-note step (a work step with a "
+                          f"knowledge_note criterion); found {len(notes)}")
+        else:
+            needs = {s["id"]: s["needs"] for s in defn["steps"]}
+            ancestors, todo = set(), list(needs[notes[0]])
+            while todo:
+                sid = todo.pop()
+                if sid not in ancestors:
+                    ancestors.add(sid)
+                    todo.extend(needs[sid])
+            if ancestors != set(needs) - {notes[0]}:
+                errors.append("the knowledge-note step must be last: it must come after every other step")
     return errors
 
 
@@ -443,7 +460,74 @@ def _criterion_problems(ctx: Ctx, sid: str, c: dict) -> tuple[list[str], list[st
         if ap.get("fp") != ctx.fp:
             return [f"approval by {ap.get('by')} was for code {ap.get('fp')}; the code is now {ctx.fp}"], []
         return [], [f"approval: {ap.get('by')} @ {ctx.fp}"]
+    if kind == "knowledge_note":
+        return _note_problems(ctx, st)
     return [f"unknown criterion {kind}"], []
+
+
+NOTE_READ_LIMIT = 1024 * 1024  # bytes of a note read while the ledger lock is held
+
+
+def knowledge_note_roots() -> list[Path]:
+    """Folders a knowledge note may live in: $GROUNDWORK_KNOWLEDGE_NOTE_ROOTS (os.pathsep-separated), else
+    `knowledge_notes.roots` in ~/.claude/groundwork/config.json. Only absolute, existing folders count."""
+    env = os.environ.get("GROUNDWORK_KNOWLEDGE_NOTE_ROOTS")
+    if env is not None:
+        raw = env.split(os.pathsep)
+    else:
+        try:
+            cfg = json.loads((gt.claude_dir() / "groundwork" / "config.json").read_text())
+            raw = (cfg.get("knowledge_notes") or {}).get("roots") or []
+        except Exception:
+            raw = []
+    roots = []
+    for r in raw if isinstance(raw, list) else []:
+        p = Path(os.path.expanduser(str(r))) if r else None
+        if p is not None and p.is_absolute() and p.is_dir():
+            roots.append(p.resolve())
+    return roots
+
+
+def _note_problems(ctx: Ctx, st: dict) -> tuple[list[str], list[str]]:
+    """A note under a configured folder, named in the submission evidence, that mentions the task key and the
+    run id and was written or updated after the run started."""
+    roots = knowledge_note_roots()
+    if not roots:
+        return ["no knowledge-note folder configured (knowledge_notes.roots in ~/.claude/groundwork/config.json, "
+                "or GROUNDWORK_KNOWLEDGE_NOTE_ROOTS)"], []
+    refs = [r for r in (st.get("submission") or {}).get("evidence", []) if str(r).endswith(".md")]
+    if not refs:
+        return ["no note path in the submission evidence (--evidence /absolute/path/to/note.md)"], []
+    problems = []
+    key, rid = ctx.run["task_key"], ctx.run["run_id"]
+    for raw in refs:
+        p = Path(os.path.expanduser(raw))
+        if not p.is_absolute():
+            problems.append(f"{raw}: the note path must be absolute")
+            continue
+        try:
+            p = p.resolve()
+            if not any(p.is_relative_to(r) for r in roots):
+                problems.append(f"{raw}: not inside a configured knowledge-note folder")
+                continue
+            if not p.is_file():
+                problems.append(f"{raw}: no such note")
+                continue
+            mtime = p.stat().st_mtime
+            with open(p, "rb") as fh:
+                text = fh.read(NOTE_READ_LIMIT).decode("utf-8", errors="replace")
+        except OSError as exc:
+            problems.append(f"{raw}: cannot read note ({exc.strerror or exc})")
+            continue
+        missing = [x for x in (key, rid) if x not in text]
+        if missing:
+            problems.append(f"{raw}: does not mention {' and '.join(missing)} in its first {NOTE_READ_LIMIT // 1024 // 1024} MB")
+            continue
+        if mtime < float(ctx.run.get("created_at") or 0):
+            problems.append(f"{raw}: not written or updated during this run")
+            continue
+        return [], [f"knowledge note: {p}"]
+    return problems, []
 
 
 def gate_problems(ctx: Ctx, sid: str) -> tuple[list[str], list[str]]:

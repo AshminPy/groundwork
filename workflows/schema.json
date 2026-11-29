@@ -45,7 +45,7 @@
       "required": ["type"],
       "additionalProperties": false,
       "properties": {
-        "type": {"enum": ["submission", "openspec_tasks", "verification", "command", "review", "approval"]},
+        "type": {"enum": ["submission", "openspec_tasks", "verification", "command", "review", "approval", "knowledge_note"]},
         "run": {"type": "string", "minLength": 3},
         "description": {"type": "string"}
       }
