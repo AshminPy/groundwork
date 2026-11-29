@@ -14,11 +14,11 @@
 #     groundwork_task_gate.py, groundwork_tasks.py, groundwork_reply_check.py, groundwork_brief.py,
 #     groundwork_decisions.py, the /decision command (~/.claude/commands/decision.md), and the retired
 #     owner commands ~/.claude/commands/gw-approve.md and gw-cancel.md that earlier builds installed
-#     (the task ledger under ~/.claude/groundwork/tasks/ and decision records in your notes folders are
+#     (the task ledger under ~/.claude/groundwork/tasks/ and decision records are
 #     kept — they are your data)
 #   - the hook entries (eight hook scripts; groundwork_telemetry.py registers three — Stop,
 #     PostToolUse, PostToolUseFailure — groundwork_task_gate.py four, groundwork_reply_check.py
-#     two, groundwork_brief.py three, and groundwork_decisions.py four), the deny rules,
+#     two, groundwork_brief.py three, and groundwork_decisions.py three), the deny rules,
 #     and the env defaults this repo's install.sh added to settings.json (via
 #     scripts/unmerge_settings.py)
 #   - with --agent-teams: also env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS when it is "1"

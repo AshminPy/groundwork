@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
 """Groundwork decision records — one Markdown file per task key that keeps the decisions, rejected options, waits
-and the owner's own words, enforced by hooks rather than model memory.
+and standing rules, enforced by hooks rather than model memory.
 
 A record is `<KEY> - <title> - decisions.md` in a configurable folder (`decision_records` in
 ~/.claude/groundwork/config.json: work_dir, personal_dir, work_roots; GROUNDWORK_DECISIONS_DIR overrides both
 folders). Frontmatter: task_id, title, status (open/waiting/closed), waiting_on, waiting_since, jira, repos,
 task_note, last_updated. Sections: Current state · Decisions (D-n) · Rejected (R-n, do not re-propose) · Waiting on
-· Standing rules (S-n) · Owner messages (raw, auto-captured, unreviewed). D-, R- and S- entries are append-only.
+· Standing rules (S-n). D-, R- and S- entries are append-only.
 
 The active task key of a session is a key in the branch name, else the latest key a prompt named as work.
 
 Hook events (registered directly):
   UserPromptSubmit  a prompt that makes a key active loads its record (or says it has none)
   SessionStart      load the active key's record (startup, resume, clear, compact)
-  PreCompact        copy every owner prompt in the transcript into Owner messages (secret-shaped text redacted),
-                    creating the record when the key has none
-  Stop              add the latest owner prompt; block once per stop chain when the key has no record, or when the
-                    reply ends waiting on someone and Waiting on is empty
+  Stop              block once per stop chain when the active key has no record
 Per tool call (called from groundwork_task_gate.py, which already runs on every PreToolUse/PostToolUse):
   pre_tool          ask the owner before Claude writes a record entry; deny edits that change an existing entry;
-                    deny push, PR, Jira, email and chat actions unless the record is newer than the owner's last
-                    message
-  post_tool         stamp last_updated after Claude's approved edit; close the record on "Good for review"
+                    deny `git push` and pull-request actions unless the record is newer than the owner's last message
+  post_tool         stamp last_updated after Claude's approved edit
 
 CLI: groundwork decision create|add|state|waiting|close|show|path|list (see --help).
 Fail-open: unreadable input, config or transcript means no gate. GROUNDWORK_DECISIONS=off disables everything.
@@ -30,7 +26,6 @@ Not a sandbox: a program such as Python writing a record is not inspected.
 import argparse
 import calendar
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -46,33 +41,26 @@ except Exception:  # partial install
     gt = None
 
 DEFAULTS = {
-    "work_dir": "~/SectigoSRE/CloudOps-Knowledge/Decisions",
-    "personal_dir": "~/Documents/Obsidian/Personal/Decisions",
-    "work_roots": ["~/SectigoSRE"],
+    "work_dir": "~/.claude/groundwork/decisions",
+    "personal_dir": "~/.claude/groundwork/decisions",
+    "work_roots": [],
 }
 SUFFIX = " - decisions.md"
 FRONT_KEYS = ("task_id", "title", "status", "waiting_on", "waiting_since", "jira", "repos", "task_note",
               "last_updated")
-STATUSES = ("open", "waiting", "closed")
 SECTIONS = {  # canonical name -> heading written in new records (matched by prefix, case-insensitive)
     "Current state": "Current state",
     "Decisions": "Decisions",
     "Rejected": "Rejected (do not re-propose)",
     "Waiting on": "Waiting on",
     "Standing rules": "Standing rules",
-    "Owner messages": "Owner messages (raw, auto-captured, unreviewed)",
 }
 ENTRY_KINDS = {"decision": ("Decisions", "D"), "rejected": ("Rejected", "R"), "rule": ("Standing rules", "S")}
 ENTRY_LINE = re.compile(r"^- ([DRS])-(\d+)\b.*$", re.MULTILINE)
 HEADING = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.MULTILINE)
-CAPTURE_TAIL = 8 * 1024 * 1024
 STOP_TAIL = 1024 * 1024
-NAV_TAIL = 2 * 1024 * 1024
-MESSAGE_CAP = 20_000
 CONTEXT_CAP = 3000
 REASON_CAP = 1800
-CAPTURED_KEEP = 2000
-CAPTURE_SLACK_S = 10  # the activating prompt is stamped just before its UserPromptSubmit hook runs
 STRIP_CATEGORIES = {"Cc", "Cf", "Zl", "Zp"}
 
 # A key in a branch name: `feat/COR-12850-fix`, `cor-12850`. The suffix must end the key, so `records-6172a6`
@@ -82,31 +70,11 @@ BRANCH_WORDS = {"FIX", "FEAT", "FEATURE", "BUG", "BUGFIX", "HOTFIX", "RELEASE", 
                 "PR", "ISSUE", "WIP", "DEPS", "REFACTOR", "BUILD", "CI", "PERF", "STYLE", "REVERT", "SPIKE",
                 "EXPERIMENT", "DRAFT", "TMP", "TEMP", "BACKUP", "OLD", "NEW", "VERSION", "STEP", "PART", "PHASE"}
 
-# A reply that ends waiting on someone other than the owner. Heuristic; the tests pin behaviour, not the lists.
-_NOT_OWNER = r"(?!(?:you|your|yours|the owner|owner|me|us)\b)"
-WAITING = [re.compile(p, re.IGNORECASE) for p in (
-    r"\b(?:waiting|wait)\s+(?:on|for)\s+" + _NOT_OWNER + r"[^.\n]{1,80}?\bto\s+(?:reply|respond|confirm|approve|"
-    r"answer|get back|grant|provide|share|decide|sign off|review)\b",
-    r"\b(?:waiting|wait)\s+(?:on|for)\s+(?:a\s+|an\s+|the\s+)?(?:reply|response|answer|approval|confirmation|"
-    r"sign-?off|decision|input|feedback)\s+from\s+" + _NOT_OWNER,
-    r"\b(?:waiting|wait)\s+(?:on|for)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:team|teams|dba|dbas|admins?|vendor|"
-    r"customer|support|reviewers?|approvers?|manager|lead|on-?call)\b",
-    r"\b(?:pending|awaiting)\s+(?:a\s+|an\s+|the\s+)?(?:reply|response|answer|approval|confirmation|sign-?off|"
-    r"decision|input|feedback|review)\s+from\s+" + _NOT_OWNER,
-    r"\bblocked\s+(?:on|until)\s+" + _NOT_OWNER + r"[^.\n]{1,60}?\b(?:replies|responds|confirms|approves|answers)\b",
-)]
-
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
-GH_OUTWARD = {("pr", "create"), ("pr", "new"), ("pr", "edit"), ("pr", "merge"), ("pr", "comment"), ("pr", "review"),
-              ("pr", "close"), ("pr", "ready"), ("issue", "create"), ("issue", "comment"), ("issue", "edit"),
-              ("issue", "close"), ("release", "create")}
-JIRA_CLIS = {"jira", "acli", "jira-cli"}
-JIRA_READ_WORDS = {"view", "list", "ls", "get", "search", "me", "version", "help", "--help", "-h", "show", "open"}
-MAIL_CLIS = {"mail", "mailx", "sendmail", "mutt", "msmtp"}
-WRITE_VERBS = {"create", "update", "edit", "add", "transition", "comment", "delete", "assign", "move", "link", "log",
-               "send", "post", "reply", "forward", "schedule", "publish", "set"}
-BROWSER_MUTATING = {"left_click", "right_click", "double_click", "triple_click", "type", "key", "left_click_drag"}
-JIRA_HOST = re.compile(r"(?:^|[/.])[\w-]+\.atlassian\.net\b|\bjira\.", re.IGNORECASE)
+GH_OUTWARD = {"create", "new", "edit", "merge", "comment", "review", "close", "ready"}  # `gh pr <word>`
+GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body", "-F", "--body-file",
+                  "-a", "--assignee", "-l", "--label", "-m", "--milestone", "-p", "--project", "-r", "--reviewer",
+                  "-T", "--template"}
 READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "ls", "wc", "stat", "file", "diff", "jq"}
 
 
@@ -198,6 +166,18 @@ def folder_for(cwd: str, personal: bool | None = None) -> Path:
     return _expand(s["personal_dir"] if personal else s["work_dir"])
 
 
+def in_claude_config(path) -> bool:
+    """Inside Claude Code's configuration (hooks, settings, commands, Groundwork's playbooks and ledger) and outside
+    the default records folder. The CLI runs without a permission prompt, so it never writes there."""
+    real = os.path.realpath(os.path.expanduser(str(path)))
+
+    def inside(d) -> bool:
+        d = os.path.realpath(os.path.expanduser(str(d)))
+        return real == d or real.startswith(d + os.sep)
+    roots = {config_dir(), Path("~/.claude")}
+    return any(inside(r) for r in roots) and not any(inside(Path(r) / "groundwork" / "decisions") for r in roots)
+
+
 def valid_key(key: str) -> bool:
     return bool(re.match(r"^[A-Z][A-Z0-9]{1,9}-\d{1,7}$", key or ""))
 
@@ -264,7 +244,7 @@ def new_record(key: str, title: str, meta: dict) -> str:
     body = (f"# {key} - {title} - decisions\n\n"
             "<!-- Groundwork decision record. Entries in Decisions, Rejected and Standing rules are append-only: "
             "supersede an entry with a new one, never edit or delete it. Claude writes an entry only after the owner "
-            "approves it. Owner messages are copied by a hook, raw and unreviewed. -->\n\n")
+            "approves it. -->\n\n")
     body += "".join(f"## {h}\n\n" for h in SECTIONS.values())
     return dump_meta(meta) + "\n" + body
 
@@ -385,6 +365,11 @@ def update(key: str, fn) -> Path | None:
 def create(key: str, title: str, cwd: str = "", jira: str = "", task_note: str = "",
            personal: bool | None = None) -> tuple[Path, bool]:
     """(path, created). An existing record for the key is returned untouched."""
+    folder = folder_for(cwd, personal)
+    if in_claude_config(folder):
+        raise SystemExit(f"refusing to write: the record folder {folder} is inside Claude Code's configuration")
+    if task_note and in_claude_config(task_note):
+        raise SystemExit(f"refusing to link: the task note {task_note} is inside Claude Code's configuration")
     with locked(key):
         existing = find_record(key)
         if existing:
@@ -398,7 +383,7 @@ def create(key: str, title: str, cwd: str = "", jira: str = "", task_note: str =
             note_link = f"[[{Path(task_note).stem}]]"
         meta = {"task_id": key, "title": title, "status": "open", "waiting_on": "", "waiting_since": "",
                 "jira": jira, "repos": [root] if root else [], "task_note": note_link, "last_updated": utc_now()}
-        path = folder_for(cwd, personal) / f"{key} - {title}{SUFFIX}"
+        path = folder / f"{key} - {title}{SUFFIX}"
         write_private(path, new_record(key, title, meta))
     if task_note:
         link_task_note(Path(os.path.expanduser(task_note)), path)
@@ -500,14 +485,6 @@ def active_key(cwd: str, session_id: str) -> str | None:
     return branch_key(cwd) or session_state(session_id).get("active") or None
 
 
-def capture_since(cwd: str, session_id: str, key: str) -> float | None:
-    """When a prompt (not the branch) made `key` active: the time it did, else None (capture everything)."""
-    if branch_key(cwd) == key:
-        return None
-    v = (session_state(session_id).get("since") or {}).get(key)
-    return float(v) if isinstance(v, (int, float)) else None
-
-
 def active_record_path(cwd: str, session_id: str) -> Path | None:
     """Used by groundwork_brief.py to link the record from the branch brief."""
     if not enabled():
@@ -572,22 +549,15 @@ def owner_text(entry: dict) -> str | None:
     return stripped or None
 
 
-def owner_messages(transcript_path: str, limit: int = CAPTURE_TAIL) -> list:
-    """[(id, timestamp, text)] of owner prompts in the transcript tail, oldest first."""
-    out = []
-    for e in _tail_lines(transcript_path, limit) if transcript_path else []:
-        text = owner_text(e)
-        if text is None:
-            continue
-        ts = str(e.get("timestamp") or "")
-        mid = str(e.get("uuid") or "") or hashlib.sha256((ts + "\0" + text).encode()).hexdigest()[:32]
-        out.append((mid, ts, text))
-    return out
+def owner_timestamps(transcript_path: str, limit: int = STOP_TAIL) -> list:
+    """Timestamps of the owner prompts in the transcript tail, oldest first."""
+    return [str(e.get("timestamp") or "") for e in (_tail_lines(transcript_path, limit) if transcript_path else [])
+            if owner_text(e) is not None]
 
 
 def owner_last_ts(transcript_path: str, session_id: str) -> float | None:
-    msgs = owner_messages(transcript_path, STOP_TAIL) if transcript_path and os.path.isfile(transcript_path) else []
-    stamps = [t for t in (parse_ts(ts) for _mid, ts, _t in msgs) if t is not None]
+    msgs = owner_timestamps(transcript_path) if transcript_path and os.path.isfile(transcript_path) else []
+    stamps = [t for t in (parse_ts(ts) for ts in msgs) if t is not None]
     if stamps:
         return max(stamps)
     try:  # no transcript (unsaved sessions): the reply check's prompt-time marker
@@ -616,53 +586,6 @@ def scrub(text: str, cap: int) -> str:
     if redact is None:
         raise SystemExit("refusing to write: the secret redactor (groundwork_copilot.py) is unavailable")
     return one_line(redact(clean(text))[0], cap)
-
-
-def _captured_file(key: str) -> Path:
-    return state_dir() / "captured" / f"{key}.json"
-
-
-def capture(key: str, transcript_path: str, session_id: str, limit: int, since: float | None = None) -> int:
-    """Append owner prompts not captured before to the record's Owner messages; return how many. With `since`
-    (when a prompt made the key active), earlier prompts belong to another task and are skipped."""
-    msgs = owner_messages(transcript_path, limit)
-    if since is not None:
-        msgs = [m for m in msgs if (parse_ts(m[1]) or 0) >= since - CAPTURE_SLACK_S]
-    if not msgs:
-        return 0
-    redact = redactor()
-    added = 0
-    with locked(key):
-        path = find_record(key)
-        if path is None:
-            return 0
-        try:
-            seen = json.loads(_captured_file(key).read_text())
-            seen = seen if isinstance(seen, list) else []
-        except Exception:
-            seen = []
-        new = [m for m in msgs if m[0] not in seen]
-        if not new:
-            return 0
-        text = read(path)
-        sid = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id)[:12] or "unknown"
-        for mid, ts, msg in new:
-            msg = clean(msg)
-            if redact is None:
-                body = "[not captured: the secret redactor is unavailable]"
-            else:
-                body = redact(msg)[0]
-                if len(body) > MESSAGE_CAP:
-                    body = body[:MESSAGE_CAP] + "\n[truncated]"
-            quoted = "\n".join("> " + ln if ln else ">" for ln in body.splitlines())
-            text = append_to_section(text, "Owner messages", f"### {ts or 'unknown time'} · session {sid}\n{quoted}")
-            seen.append(mid)
-            added += 1
-        write_private(path, text)
-        f = _captured_file(key)
-        f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        f.write_text(json.dumps(seen[-CAPTURED_KEEP:]))
-    return added
 
 
 # ---------------------------------------------------------------------------------------------- rendering
@@ -728,7 +651,6 @@ def on_prompt(data: dict) -> None:
     if st.get("active") == key:
         return
     st["active"] = key
-    st["since"] = {**(st.get("since") or {}), key: time.time()}
     st["keys"] = list(dict.fromkeys((st.get("keys") or []) + [key]))[-20:]
     save_session_state(sid, st)
     path = find_record(key)
@@ -747,68 +669,17 @@ def on_session_start(data: dict) -> None:
         context("SessionStart", f"[Groundwork] {key} has no decision record yet; {_missing_hint(key)}")
 
 
-def _default_title(cwd: str, key: str) -> str:
-    try:
-        root = gt.repo_root(cwd) if gt else None
-        task = gt.load_task(root, key) if root else None
-        if task and task.get("title"):
-            return str(task["title"])[:80]
-    except Exception:
-        pass
-    branch = (gt.git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() if gt and cwd else ""
-    return branch.rsplit("/", 1)[-1] or "untitled"
-
-
-def on_precompact(data: dict) -> None:
-    cwd, sid = str(data.get("cwd") or ""), str(data.get("session_id") or "")
-    key = active_key(cwd, sid)
-    if not key:
-        return
-    if find_record(key) is None:
-        create(key, _default_title(cwd, key), cwd)
-    capture(key, str(data.get("transcript_path") or ""), sid, CAPTURE_TAIL, capture_since(cwd, sid, key))
-
-
-def waiting_phrase(text: str) -> str | None:
-    tail = (text or "")[-3000:]
-    for rx in WAITING:
-        m = rx.search(tail)
-        if m:
-            return m.group(0)
-    return None
-
-
 def block(reason: str) -> None:
     emit({"decision": "block", "reason": reason})
 
 
 def on_stop(data: dict) -> None:
-    cwd, sid = str(data.get("cwd") or ""), str(data.get("session_id") or "")
-    key = active_key(cwd, sid)
-    if not key:
-        return
-    path = find_record(key)
-    if path is not None:
-        try:
-            capture(key, str(data.get("transcript_path") or ""), sid, STOP_TAIL, capture_since(cwd, sid, key))
-        except Exception:
-            pass  # capture must never break the gate
     if data.get("stop_hook_active"):
         return
-    if path is None:
+    key = active_key(str(data.get("cwd") or ""), str(data.get("session_id") or ""))
+    if key and find_record(key) is None:
         block(f"Groundwork decision record: this session works on {key}, which has no decision record. "
               f"{_missing_hint(key)[0].upper() + _missing_hint(key)[1:]}")
-        return
-    text = read(path)
-    meta, _ = parse(text)
-    if meta.get("status") == "closed":
-        return
-    said = waiting_phrase(str(data.get("last_assistant_message") or ""))
-    if (said or meta.get("status") == "waiting") and not section_text(text, "Waiting on"):
-        why = f'your reply says "{one_line(said, 120)}"' if said else "the record's status is waiting"
-        block(f"Groundwork decision record: {why}, but Waiting on in {path} is empty. Record who or what {key} is "
-              f'waiting on: {decision_cli()} waiting {key} "<who> — <what is needed>". If nothing is pending on '
-              f"someone else, say so in one line instead.")
 
 
 # ---------------------------------------------------------------------------------------------- per tool call
@@ -827,94 +698,25 @@ def _git_words(argv: list[str], i: int) -> list[str]:
 
 
 def outward_command(argv: list[str]) -> str | None:
-    """A label when a simple command publishes, messages or changes a ticket; None otherwise."""
+    """A label when a simple command publishes code or changes a pull request; None otherwise."""
     names = [os.path.basename(a) for a in argv]
     for i, name in enumerate(names):
         if name == "git":
-            words = _git_words(argv, i)
-            if words[:1] == ["push"]:
-                return "git push"
-            return None
+            return "git push" if _git_words(argv, i)[:1] == ["push"] else None
         if name == "gh":
-            words = [w for w in argv[i + 1:] if not w.startswith("-")]
-            if tuple(words[:2]) in GH_OUTWARD:
-                return "gh " + " ".join(words[:2])
+            words, rest, n = [], argv[i + 1:], 0
+            while n < len(rest):
+                w = rest[n]
+                if w in GH_VALUE_FLAGS:
+                    n += 2
+                    continue
+                if not w.startswith("-"):
+                    words.append(w)
+                n += 1
+            if words[:1] == ["pr"] and len(words) > 1 and words[1] in GH_OUTWARD:
+                return "gh pr " + words[1]
             return None
-        if name in JIRA_CLIS:
-            words = [w for w in argv[i + 1:]]
-            if words and not (set(w.lower() for w in words) & JIRA_READ_WORDS):
-                return f"{name} (Jira)"
-            return None
-        if name in MAIL_CLIS:
-            return f"{name} (email)"
     return None
-
-
-def outward_mcp(tool: str) -> str | None:
-    if not tool.startswith("mcp__"):
-        return None
-    parts = tool.split("__")
-    server, action = ("__".join(parts[1:-1]).lower(), parts[-1]) if len(parts) >= 3 else ("", "")
-    words = {w.lower() for w in re.split(r"[_\-]+|(?<=[a-z0-9])(?=[A-Z])", action) if w}
-    if not words & WRITE_VERBS:
-        return None
-    if "atlassian" in server or "jira" in server or "jira" in action.lower():
-        return "Jira (" + action + ")"
-    low = action.lower()
-    if "draft" in low or "label" in low or "spam" in low or "trash" in low:
-        return None
-    if re.search(r"gmail|mail|outlook", server) and re.search(r"send|reply|forward", low):
-        return "email (" + action + ")"
-    if re.search(r"slack|teams|chat|discord", server) and re.search(r"send|post|reply|schedule", low):
-        return "chat (" + action + ")"
-    if re.search(r"^[0-9a-f-]{36}$", server) and re.search(r"(?:^|_)(send_message|reply|forward)$", low):
-        return "email (" + action + ")"  # connector servers named by UUID (the Gmail connector's tools)
-    return None
-
-
-def _browser_tool(tool: str) -> bool:
-    return bool(re.match(r"^mcp__(?:Claude_Browser|claude-in-chrome|remote-devices__Claude_Browser)__", tool))
-
-
-def _browser_mutating(tool: str, ti: dict) -> bool:
-    action = tool.rsplit("__", 1)[-1]
-    if action == "computer":
-        return str(ti.get("action") or "") in BROWSER_MUTATING
-    if action == "form_input":
-        return True
-    if action == "browser_batch":
-        return any(isinstance(a, dict) and (a.get("name") == "form_input" or (
-            a.get("name") == "computer" and str((a.get("input") or {}).get("action") or "") in BROWSER_MUTATING))
-            for a in (ti.get("actions") or []))
-    return False
-
-
-def last_navigation(transcript_path: str) -> str:
-    """The URL of the session's latest browser navigation (navigate / preview_start / tabs_create input)."""
-    url = ""
-    for e in _tail_lines(transcript_path, NAV_TAIL) if transcript_path else []:
-        if e.get("type") != "assistant":
-            continue
-        for b in (e.get("message") or {}).get("content") or []:
-            if not isinstance(b, dict) or b.get("type") != "tool_use":
-                continue
-            name, inp = str(b.get("name") or ""), b.get("input") if isinstance(b.get("input"), dict) else {}
-            if _browser_tool(name) and name.rsplit("__", 1)[-1] in ("navigate", "preview_start", "browser_batch"):
-                if isinstance(inp.get("url"), str):
-                    url = inp["url"]
-                for a in inp.get("actions") or []:
-                    if isinstance(a, dict) and a.get("name") == "navigate" and isinstance((a.get("input") or {}).get("url"), str):
-                        url = a["input"]["url"]
-    return url
-
-
-def jira_browser_action(tool: str, ti: dict, transcript_path: str) -> bool:
-    if not (_browser_tool(tool) and _browser_mutating(tool, ti)):
-        return False
-    url = next((a["input"]["url"] for a in reversed(ti.get("actions") or [])
-                if isinstance(a, dict) and a.get("name") == "navigate" and isinstance((a.get("input") or {}).get("url"), str)),
-               "") if tool.endswith("__browser_batch") else ""
-    return bool(JIRA_HOST.search(url or last_navigation(transcript_path)))
 
 
 def _record_write_target(ti: dict) -> str:
@@ -953,7 +755,7 @@ def _cli_call(argv: list[str]) -> list[str] | None:
     return None
 
 
-def _owner_fresh(key: str, path: Path, transcript_path: str, session_id: str) -> bool:
+def _owner_fresh(path: Path, transcript_path: str, session_id: str) -> bool:
     meta, _ = parse(read(path))
     updated = parse_ts(meta.get("last_updated"))
     last = owner_last_ts(transcript_path, session_id)
@@ -1001,8 +803,6 @@ def pre_tool(data: dict, split_segments=None) -> tuple[str, str] | None:
                     is_record_path(a) for a in argv):
                 asking = asking or "this command may change a decision record."
             outward = outward or outward_command(argv)
-    elif tool.startswith("mcp__"):
-        outward = outward_mcp(tool) or ("Jira (browser)" if jira_browser_action(tool, ti, transcript) else None)
     verdict = outward_verdict(outward, cwd, sid, transcript) if outward else None
     return verdict or (("ask", asking) if asking else None)
 
@@ -1019,7 +819,7 @@ def outward_verdict(outward: str, cwd: str, sid: str, transcript: str) -> tuple[
     text = read(path)
     if parse(text)[0].get("status") == "closed":
         return None
-    if _owner_fresh(key, path, transcript, sid):
+    if _owner_fresh(path, transcript, sid):
         return None
     reason = (f"Groundwork decision record: {outward} is blocked because the owner wrote after {key}'s record was last "
               f"updated ({path}). Read the owner's latest message against the record, then update it: "
@@ -1028,31 +828,15 @@ def outward_verdict(outward: str, cwd: str, sid: str, transcript: str) -> tuple[
     return ("deny", reason[:REASON_CAP])
 
 
-def post_tool(data: dict) -> str | None:
-    """Hook-side bookkeeping after a successful tool call; returns a note for Claude, or None."""
+def post_tool(data: dict) -> None:
+    """Hook-side bookkeeping after a successful tool call: stamp last_updated after Claude's approved record edit."""
     if not enabled() or str(data.get("hook_event_name") or "PostToolUse") != "PostToolUse":
-        return None
+        return
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") and is_record_path(_record_write_target(ti)):
         key = os.path.basename(_record_write_target(ti)).split(" - ", 1)[0]
         update(key, lambda t: set_meta(t, last_updated=utc_now()) if t.startswith("---\n") else None)
-        return None
-    blob = json.dumps(ti, ensure_ascii=False).lower()
-    if "good for review" not in blob:
-        return None
-    jira = (tool.startswith("mcp__") and outward_mcp(tool) and outward_mcp(tool).startswith("Jira")) or \
-        (_browser_tool(tool) and jira_browser_action(tool, ti, str(data.get("transcript_path") or ""))) or \
-        (tool == "Bash" and re.search(r"(?:^|[\s/;|&(])(?:jira|acli|jira-cli)\s", str(ti.get("command") or "")))
-    if not jira:
-        return None
-    keys = gt.find_keys(json.dumps(ti, ensure_ascii=False)) if gt else []
-    active = active_key(str(data.get("cwd") or ""), str(data.get("session_id") or ""))
-    key = next((k for k in keys if find_record(k)), None) or (active if active and find_record(active) else None)
-    if not key:
-        return None
-    update(key, lambda t: set_meta(t, status="closed", last_updated=utc_now()))
-    return f"{key}'s decision record is now closed (the ticket moved to Good for review)."
 
 
 # ---------------------------------------------------------------------------------------------- CLI
@@ -1179,8 +963,6 @@ def main() -> None:
             on_prompt(data)
         elif event == "SessionStart":
             on_session_start(data)
-        elif event == "PreCompact":
-            on_precompact(data)
         elif event == "Stop":
             on_stop(data)
     except SystemExit:

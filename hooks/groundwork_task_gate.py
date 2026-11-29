@@ -1468,19 +1468,22 @@ def _credential_read(label: str) -> bool:
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
-    try:
-        note = gd.post_tool(data) if gd else None
-    except Exception:
-        note = None  # bookkeeping must never break the evidence hook
+    if gd:
+        try:
+            gd.post_tool(data)
+        except Exception:
+            pass  # bookkeeping must never break the evidence hook
+    if tool not in COMMAND_TOOLS and tool not in ("Agent", "Task"):
+        return
     cwd = data.get("cwd") or os.getcwd()
-    root = gt.repo_root(cwd) if tool in COMMAND_TOOLS or tool in ("Agent", "Task") else None
-    tasks = gt.open_tasks(root) if root else []
+    root = gt.repo_root(cwd)
+    if not root:
+        return
+    tasks = gt.open_tasks(root)
     if not tasks:
-        if note:
-            add_context(event, "[Groundwork] " + note)
         return
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-    notes = [note] if note else []
+    notes = []
     if isinstance(ti.get("command"), str):
         segs = split_segments(ti["command"]) or []
         resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}

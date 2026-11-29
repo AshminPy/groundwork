@@ -120,17 +120,17 @@ def test_unit() -> None:
     text = gd.new_record("COR-1", "t", {"task_id": "COR-1", "status": "open", "repos": []})
     meta, _ = gd.parse(text)
     check("frontmatter round-trips", meta.get("task_id") == "COR-1" and meta.get("repos") == [], json.dumps(meta))
-    check("all six sections exist", all(gd.section_span(text, n) for n in gd.SECTIONS))
+    check("all five sections exist, no owner-message section",
+          all(gd.section_span(text, n) for n in gd.SECTIONS) and len(gd.SECTIONS) == 5 and "Owner messages" not in text)
     t2 = gd.append_to_section(text, "Decisions", "- D-1 · x · first")
     t2 = gd.append_to_section(t2, "Decisions", "- D-2 · x · second")
     check("entries append in order inside their section",
           gd.section_text(t2, "Decisions") == "- D-1 · x · first\n- D-2 · x · second", gd.section_text(t2, "Decisions"))
     check("other sections untouched", gd.section_text(t2, "Rejected") == "")
     check("next id", gd.next_id(t2, "D") == "D-3" and gd.next_id(t2, "R") == "R-1")
-    check("waiting: DBA team", gd.waiting_phrase("Next: waiting on the DBA team to approve the schema.") is not None)
-    check("waiting: reply from someone", gd.waiting_phrase("Paused, awaiting a reply from Priya.") is not None)
-    check("waiting: not the owner", gd.waiting_phrase("Waiting for your approval to commit.") is None)
-    check("waiting: not a build", gd.waiting_phrase("Waiting for the build to finish.") is None)
+    check("defaults are neutral: one folder under ~/.claude, no work roots",
+          gd.DEFAULTS == {"work_dir": "~/.claude/groundwork/decisions", "personal_dir": "~/.claude/groundwork/decisions",
+                          "work_roots": []}, json.dumps(gd.DEFAULTS))
     from groundwork_config import validate_config
     check("config: valid decision_records", validate_config(
         {"decision_records": {"work_dir": "~/w", "personal_dir": "~/p", "work_roots": ["~/x"]}}) == [])
@@ -175,6 +175,14 @@ def test_folders() -> None:
         got = json.loads(r.stdout or "[]")
         check("cwd under a work root -> work folder, else personal",
               got == [str(work), str(personal)], r.stdout + r.stderr)
+        home = Path(tmp) / "home"
+        bare = Path(tmp) / "bare"
+        bare.mkdir()
+        r = subprocess.run([sys.executable, "-c", code, str(REPO_ROOT / "hooks"), str(root / "repo"), tmp],
+                           text=True, capture_output=True, env={**env, "HOME": str(home), "CLAUDE_CONFIG_DIR": str(bare)})
+        default = str(home / ".claude" / "groundwork" / "decisions")
+        check("no config -> both folders are ~/.claude/groundwork/decisions",
+              json.loads(r.stdout or "[]") == [default, default], r.stdout + r.stderr)
     finish()
 
 
@@ -258,13 +266,30 @@ def test_task_note_link() -> None:
         meta = __import__("groundwork_decisions").parse(rec.read_text())[0]
         check("record links to the task note", meta.get("task_note") == "[[P-001 - Thing]]", json.dumps(meta))
         check("task note links to the record", f"[[{rec.stem}]]" in note.read_text(), note.read_text())
+        playbook = env.cfg / "groundwork" / "playbooks" / "x.md"
+        playbook.parent.mkdir(parents=True)
+        playbook.write_text("# playbook\n")
+        r = env.cli("create", "GW-8", "--title", "t", "--task-note", str(playbook))
+        check("a task note inside Claude Code's configuration is refused, and nothing is written",
+              r.returncode != 0 and playbook.read_text() == "# playbook\n" and len(list(env.rec.glob("GW-8 *"))) == 0,
+              r.stdout + r.stderr)
+        hooks_dir = env.cfg / "hooks"
+        r = subprocess.run([sys.executable, str(HOOK), "create", "GW-9", "--title", "t"], text=True, capture_output=True,
+                           env={**env.env, "GROUNDWORK_DECISIONS_DIR": str(hooks_dir)}, cwd=str(env.repo), timeout=60)
+        check("a record folder inside Claude Code's configuration is refused",
+              r.returncode != 0 and not hooks_dir.exists(), r.stdout + r.stderr)
+        ok = env.cfg / "groundwork" / "decisions"
+        r = subprocess.run([sys.executable, str(HOOK), "create", "GW-10", "--title", "t"], text=True, capture_output=True,
+                           env={**env.env, "GROUNDWORK_DECISIONS_DIR": str(ok)}, cwd=str(env.repo), timeout=60)
+        check("the default records folder inside the configuration is allowed",
+              r.returncode == 0 and len(list(ok.glob("GW-10 *"))) == 1, r.stdout + r.stderr)
     finally:
         env.close()
     finish()
 
 
 def test_stop_gates() -> None:
-    print("Stop: record required, waiting needs Waiting on")
+    print("Stop: record required")
     env = Env("feat/COR-12850-x")
     try:
         out = env.hook(HOOK, {"hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": "done"})
@@ -277,14 +302,8 @@ def test_stop_gates() -> None:
         check("record exists -> no block", out == {}, json.dumps(out))
         msg = "Status: blocked. Waiting on the DBA team to approve the schema change."
         out = env.hook(HOOK, {"hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": msg})
-        check("waiting on someone with empty Waiting on -> block", out.get("decision") == "block"
-              and "waiting COR-12850" in out.get("reason", ""), json.dumps(out))
-        env.cli("waiting", "COR-12850", "DBA team — schema approval")
-        out = env.hook(HOOK, {"hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": msg})
-        check("Waiting on filled -> no block", out == {}, json.dumps(out))
-        out = env.hook(HOOK, {"hook_event_name": "Stop", "stop_hook_active": False,
-                              "last_assistant_message": "Waiting for your go-ahead to commit."}, )
-        check("waiting on the owner -> no block", out == {}, json.dumps(out))
+        check("a reply that says it is waiting on someone is not gated", out == {}, json.dumps(out))
+        env.record().unlink()
         out = env.hook(HOOK, {"hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": msg},
                        {"GROUNDWORK_DECISIONS": "off"})
         check("kill switch", out == {}, json.dumps(out))
@@ -306,49 +325,22 @@ def test_stop_gates() -> None:
     finish()
 
 
-def test_load_and_capture() -> None:
-    print("SessionStart load, PreCompact and Stop capture")
+def test_load() -> None:
+    print("SessionStart load; PreCompact and Stop do not copy owner messages")
     env = Env("feat/COR-12850-x")
     try:
         env.say("COR-12850: set up replication, never use Debezium", "u1")
-        env.say("<task-notification>background done</task-notification>", "u2")
-        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
-        env.say(f"the token is {token} use it", "u3")
-        with env.transcript.open("a") as f:
-            f.write(json.dumps({"type": "user", "uuid": "u4", "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "x", "content": "not the owner"}]}}) + "\n")
-        env.hook(HOOK, {"hook_event_name": "PreCompact", "trigger": "auto"})
-        rec = env.record()
-        text = rec.read_text() if rec else ""
-        owner = text.split("## Owner messages", 1)[-1]
-        check("PreCompact creates the record when missing", rec is not None and rec.name.startswith("COR-12850 - "))
-        check("owner prompt captured verbatim as a quote", "> COR-12850: set up replication, never use Debezium" in owner, owner)
-        check("system envelopes and tool results are not captured",
-              "background done" not in owner and "not the owner" not in owner, owner)
-        check("secret-shaped text is redacted", token not in text and "[redacted" in owner, owner)
-        env.hook(HOOK, {"hook_event_name": "PreCompact", "trigger": "auto"})
-        check("capture is deduplicated", rec.read_text().count("never use Debezium") == 1)
-        env.say("also keep the old cluster", "u5")
+        out = env.hook(HOOK, {"hook_event_name": "PreCompact", "trigger": "auto"})
+        check("PreCompact neither creates a record nor prints anything", env.record() is None and out == {}, json.dumps(out))
+        env.cli("create", "COR-12850", "--title", "x")
         env.hook(HOOK, {"hook_event_name": "Stop", "stop_hook_active": True, "last_assistant_message": "ok"})
-        check("Stop captures the latest owner prompt", "> also keep the old cluster" in rec.read_text())
-        env.cli("add", "COR-12850", "rejected", "Debezium — owner said no, see message u1")
+        check("Stop does not copy owner messages into the record", "never use Debezium" not in env.record().read_text())
+        env.cli("add", "COR-12850", "rejected", "Debezium — owner said no")
         for source in ("startup", "resume", "compact", "clear"):
             out = env.hook(HOOK, {"hook_event_name": "SessionStart", "source": source})
             ctx = (out.get("hookSpecificOutput") or {}).get("additionalContext", "")
             check(f"SessionStart ({source}) loads Rejected as data", "Do not re-propose" in ctx and "R-1" in ctx
                   and "Debezium" in ctx, ctx[:300])
-    finally:
-        env.close()
-    env = Env()
-    try:
-        env.say("COR-1: unrelated earlier task message", "e1", "2026-01-01T00:00:00.000Z")
-        env.hook(HOOK, {"hook_event_name": "UserPromptSubmit", "prompt": "COR-2: new task"})
-        env.say("COR-2: new task", "e2")
-        env.hook(HOOK, {"hook_event_name": "PreCompact"})
-        rec = env.record()
-        owner = rec.read_text().split("## Owner messages", 1)[-1] if rec else ""
-        check("a prompt-activated key captures only messages from its activation on",
-              "COR-2: new task" in owner and "unrelated earlier" not in owner, owner)
     finally:
         env.close()
     env = Env()
@@ -364,7 +356,7 @@ def test_load_and_capture() -> None:
 
 
 def test_outward_gate() -> None:
-    print("PreToolUse: push, PR, Jira, email and chat need a fresh record")
+    print("PreToolUse: push and PR need a fresh record; nothing else is gated")
     env = Env("feat/COR-12850-x")
     try:
         push = {"command": "git push origin feat/COR-12850-x"}
@@ -379,30 +371,21 @@ def test_outward_gate() -> None:
         reason = out.get("permissionDecisionReason", "")
         check("owner wrote after last_updated -> push denied, Rejected shown",
               out.get("permissionDecision") == "deny" and "Debezium" in reason and "state COR-12850" in reason, json.dumps(out))
-        env.hook(HOOK, {"hook_event_name": "PreCompact"})
-        out = pre(env, "Bash", push)
-        check("the hook's own capture does not unlock the gate", out.get("permissionDecision") == "deny", json.dumps(out))
-        for cmd in ("gh pr create --title t --body b", "gh pr merge 3", "gh pr comment 3 -b x", "jira issue move COR-1 Done",
-                    "git -C . push"):
+        for cmd in ("gh pr create --title t --body b", "gh pr merge 3", "gh pr comment 3 -b x", "gh pr ready 3",
+                    "gh -R owner/repo pr merge 3", "gh --repo owner/repo pr ready 3", "git -C . push"):
             out = pre(env, "Bash", {"command": cmd})
             check(f"stale -> `{cmd}` denied", out.get("permissionDecision") == "deny", json.dumps(out))
+        for cmd in ("jira issue move COR-1 Done", "gh issue create -t x -b y", "gh pr view 3", "gh pr list",
+                    "sendmail a@example.com"):
+            out = pre(env, "Bash", {"command": cmd})
+            check(f"stale -> `{cmd}` not gated", out.get("permissionDecision") != "deny", json.dumps(out))
+        env.tool_use("mcp__Claude_Browser__navigate", {"url": "https://example.atlassian.net/browse/COR-12850"})
         for tool, ti in (("mcp__claude_ai_Atlassian__addCommentToJiraIssue", {"issueIdOrKey": "COR-1"}),
                          ("mcp__plugin_productivity_slack__slack_send_message", {"text": "hi"}),
-                         ("mcp__99e35de1-89c9-4b50-8a2c-83c832f6a348__send_message", {"to": "a"})):
+                         ("mcp__99e35de1-89c9-4b50-8a2c-83c832f6a348__send_message", {"to": "a"}),
+                         ("mcp__Claude_Browser__computer", {"action": "left_click", "coordinate": [1, 1]})):
             out = pre(env, tool, ti)
-            check(f"stale -> {tool.split('__')[-1]} denied", out.get("permissionDecision") == "deny", json.dumps(out))
-        for tool, ti in (("mcp__99e35de1-89c9-4b50-8a2c-83c832f6a348__create_draft", {"to": "a"}),
-                         ("mcp__claude_ai_Atlassian__getJiraIssue", {"issueIdOrKey": "COR-1"})):
-            out = pre(env, tool, ti)
-            check(f"stale -> {tool.split('__')[-1]} (no send/change) allowed", out.get("permissionDecision") is None, json.dumps(out))
-        click = {"action": "left_click", "coordinate": [1, 1], "action_summary": "Opens the transition menu"}
-        out = pre(env, "mcp__Claude_Browser__computer", click)
-        check("browser click elsewhere -> allowed", out.get("permissionDecision") is None, json.dumps(out))
-        env.tool_use("mcp__Claude_Browser__navigate", {"url": "https://example.atlassian.net/browse/COR-12850"})
-        out = pre(env, "mcp__Claude_Browser__computer", click)
-        check("browser click on Jira -> denied", out.get("permissionDecision") == "deny", json.dumps(out))
-        out = pre(env, "mcp__Claude_Browser__computer", {"action": "screenshot"})
-        check("browser screenshot on Jira -> allowed", out.get("permissionDecision") is None, json.dumps(out))
+            check(f"stale -> {tool.split('__')[-1]} not gated", out.get("permissionDecision") is None, json.dumps(out))
         out = pre(env, "Bash", {"command": "git status"})
         check("non-outward command -> allowed", out.get("permissionDecision") is None, json.dumps(out))
         out = pre(env, "Bash", {"command": f'python3 {HOOK} add COR-12850 decision "x" && git push origin feat/COR-12850-x'})
@@ -420,11 +403,11 @@ def test_outward_gate() -> None:
         env.hook(GATE, {"hook_event_name": "PostToolUse", "tool_name": "mcp__claude_ai_Atlassian__transitionJiraIssue",
                         "tool_input": {"issueIdOrKey": "COR-12850", "transition": "Good for review"}})
         meta = __import__("groundwork_decisions").parse(env.record().read_text())[0]
-        check("Good for review closes the record", meta.get("status") == "closed", json.dumps(meta))
+        check("a Jira transition does not close the record", meta.get("status") != "closed", json.dumps(meta))
+        env.cli("close", "COR-12850")
+        meta = __import__("groundwork_decisions").parse(env.record().read_text())[0]
+        check("`close` closes the record", meta.get("status") == "closed", json.dumps(meta))
         check("closed record -> no outward gate", pre(env, "Bash", push).get("permissionDecision") != "deny")
-        out = env.hook(HOOK, {"hook_event_name": "Stop", "stop_hook_active": False,
-                              "last_assistant_message": "Waiting on the DBA team to approve."})
-        check("closed record -> no Stop gate", out == {}, json.dumps(out))
     finally:
         env.close()
     env = Env()
@@ -472,7 +455,7 @@ def test_cli_dispatch() -> None:
 
 if __name__ == "__main__":
     for fn in (test_unit, test_folders, test_cli_and_approval, test_task_note_link, test_stop_gates,
-               test_load_and_capture, test_outward_gate, test_brief_link, test_cli_dispatch):
+               test_load, test_outward_gate, test_brief_link, test_cli_dispatch):
         try:
             fn()
         except AssertionError:

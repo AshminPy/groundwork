@@ -6,12 +6,12 @@ Idempotent: safe to run repeatedly (on install, update, or re-run). Never overwr
 the file wholesale — only adds/updates the specific keys Groundwork owns:
   - hooks.PreToolUse / hooks.Stop / hooks.SessionStart / hooks.PostToolUse /
     hooks.PostToolUseFailure / hooks.UserPromptSubmit /
-    hooks.PreCompact: appends Groundwork's nineteen hook entries (eight hook scripts;
+    hooks.PreCompact: appends Groundwork's eighteen hook entries (eight hook scripts;
     groundwork_telemetry.py is registered three times — Stop for its per-turn
     record, PostToolUse/PostToolUseFailure for its per-tool-call record —
     groundwork_task_gate.py four times, see TASK_GATE_EVENTS,
     groundwork_reply_check.py twice, see REPLY_CHECK_EVENTS, and
-    groundwork_brief.py three times, see BRIEF_EVENTS, and groundwork_decisions.py four times,
+    groundwork_brief.py three times, see BRIEF_EVENTS, and groundwork_decisions.py three times,
     see DECISIONS_EVENTS) if not already
     present (matched by command string, so re-running never duplicates). A task-gate
     entry left by an older install under an event no longer listed is removed.
@@ -78,13 +78,12 @@ BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("PreCompact", 10, "Saving Groundwork task brief..."),
     ("Stop", 10, "Updating Groundwork task brief..."),
 )
-# Decision records (docs/DECISION-RECORDS.md): load, capture the owner's messages and gate Stop. The per-tool checks
+# Decision records (docs/DECISION-RECORDS.md): load the record and gate Stop. The per-tool checks
 # run inside the task gate, so they add no process per tool call.
 DECISIONS_CMD = "python3 ~/.claude/hooks/groundwork_decisions.py"
 DECISIONS_EVENTS = (  # (event, timeout seconds, status message)
     ("UserPromptSubmit", 10, "Loading Groundwork decision record..."),
     ("SessionStart", 10, "Loading Groundwork decision record..."),
-    ("PreCompact", 20, "Saving owner messages to the decision record..."),
     ("Stop", 10, "Checking Groundwork decision record..."),
 )
 STATUSLINE_CMD = "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"
