@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.7.0 — 2026-11-20
+
+Groundwork 2.7.0 keeps every permission rule it installs in one file, `policy/groundwork-policy.json`, and adds
+`groundwork policy` to check and apply it. See [docs/POLICY.md](docs/POLICY.md) and
+`openspec/changes/gw-2-add-central-groundwork-policy-one/`.
+
+**Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` from a clone. Then run `groundwork policy doctor`.
+To make the deny list tamper-proof, run `groundwork policy managed` and the `sudo` command it prints. **Rollback**:
+`groundwork rollback`, and `sudo rm` the managed file if you installed it.
+
+- **Central policy.**
+  - `deny`: never runs.
+  - `ask`: runs only after approval. The task gate stays the parser-based check, and this list is its native backup.
+  - `allow`: bare `Bash` plus read-only commands, kept because auto mode ignores a bare `Bash` allow.
+  - `approved`: hooks and plugins outside Groundwork that the owner accepts.
+- **Install.** `merge_settings.py` reads the rules from the policy, not from code. Rules it adds are recorded, so
+  uninstall removes only those, plus the ten 2.6 deny rules. Deny rules you had before are kept.
+- **`groundwork policy`.**
+  - `show`.
+  - `doctor`: read-only drift report.
+  - `apply [--prune [--include-deny]]`: `--prune` removes only Bash allow/ask rules the policy does not list, after
+    a backup. Deny rules are removed only with `--include-deny`.
+  - `managed`: stages a managed-settings file that keeps any existing managed deny rules and adds the policy's, and
+    prints the `sudo` install command. It sets no lock switch, so no Claude Code feature is restricted.
+- **`setup.sh --doctor`** shows one Policy line.
+- **Fixes.**
+  - The deny rule `Bash(git merge*)` also blocked the read-only `git merge-base`. It is now `Bash(git merge *)`.
+  - `Bash(aws iam *)` asked even for IAM reads. It is now 16 write-verb rules, and the gate still asks for any
+    non-read `aws` call.
+  - `terraform fmt*` is allowed only as `terraform fmt -check` (and `-check -recursive`). `tflint*` and
+    `terraform providers*` are no longer allowed, because they can write files.
+- **Company base plus personal layer.** The shipped policy holds company rules and company extensions only. Your
+  own rules, hooks and plugins go in `~/.claude/groundwork/policy.personal.json` (format:
+  `policy/personal.example.json`). It only adds; it never reaches managed settings.
+- **Smaller ask list.** 18 rules, one backup per category the task gate asks for.
+- **Managed file** also sets `permissions.disableBypassPermissionsMode: "disable"`.
+- **Uninstall** completes when the policy file is missing or invalid.
+
 ## 2.6.0 — 2026-11-19
 
 Groundwork 2.6.0 binds independent review to the exact code it covered, checks it again in CI, checks cited files

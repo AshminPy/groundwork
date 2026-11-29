@@ -37,6 +37,11 @@ FAIL = 0
 _FAILURES: list[str] = []
 
 
+def merge_settings_policy_allow() -> list:
+    """The allow rules the central policy installs (policy/groundwork-policy.json)."""
+    return json.loads((REPO_ROOT / "policy" / "groundwork-policy.json").read_text())["allow"]
+
+
 def check(name: str, condition: bool, detail: str = "") -> None:
     global PASS, FAIL
     if condition:
@@ -1697,8 +1702,9 @@ def test_settings_merge() -> None:
         run_script(MERGE, args=[str(preexisting_concise)])  # key already present -> merge leaves it alone
         check("pre-existing user Concise survives install unchanged",
               load(preexisting_concise).get("outputStyle") == "Concise", load(preexisting_concise))
-        check("install never records ownership for a pre-existing value (no sidecar written)",
-              not (tmp / "preexisting_concise.json.groundwork-owned.json").exists())
+        sidecar = tmp / "preexisting_concise.json.groundwork-owned.json"
+        check("install never records ownership for a pre-existing value (sidecar has no outputStyle)",
+              "outputStyle" not in (json.loads(sidecar.read_text()) if sidecar.exists() else {}))
         run_script(UNMERGE, args=[str(preexisting_concise)])
         check("pre-existing user Concise survives uninstall unchanged (the MUST FIX)",
               load(preexisting_concise).get("outputStyle") == "Concise", load(preexisting_concise))
@@ -1738,7 +1744,8 @@ def test_settings_merge() -> None:
         run_script(MERGE, args=[str(user)])
         data = load(user)
         check("user: model untouched", data["model"] == "sonnet")
-        check("user: allow list untouched", data["permissions"]["allow"] == ["Read"])
+        check("user: own allow rule kept, only the policy allow rule added",
+              data["permissions"]["allow"] == ["Read", *merge_settings_policy_allow()], data["permissions"]["allow"])
         check("user: existing deny kept, Groundwork rules appended once", "Read(**/*.pem)" in data["permissions"]["deny"] and data["permissions"]["deny"].count("Bash(sudo *)") == 1)
         check("user: env override preserved", data["env"]["NODE_USE_SYSTEM_CA"] == "1" and data["env"]["MY_VAR"] == "x")
         check("user: hook_profile override preserved", data["pluginConfigs"]["ecc@ecc"]["options"]["hook_profile"] == "strict")

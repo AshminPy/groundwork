@@ -190,10 +190,20 @@ chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_statusline.py"
 cp "$HERE/scripts/groundwork_copilot.py" "$CLAUDE_DIR/groundwork/bin/"
 chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_copilot.py"
 
+# Central policy (deny / ask / allow): the file merge_settings.py renders into settings.json, and the command that
+# checks drift and stages the managed-settings file (openspec/changes/gw-2-add-central-groundwork-policy-one/).
+cp "$HERE/policy/groundwork-policy.json" "$CLAUDE_DIR/groundwork/policy.json"
+cp "$HERE/scripts/groundwork_policy.py" "$CLAUDE_DIR/groundwork/bin/"
+chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py"
+
 # Installed version (top CHANGELOG entry) — shown in the session snapshot and stamped on telemetry.
 grep -m1 -oE '^## [0-9]+\.[0-9]+\.[0-9]+' "$HERE/CHANGELOG.md" | sed 's/^## //' > "$CLAUDE_DIR/groundwork/VERSION"
 
 python3 "$HERE/scripts/merge_settings.py" "${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"}" "$CLAUDE_DIR/settings.json"
+# Stage (never install) the managed-settings file holding the policy deny list; installing it needs sudo, so the
+# owner runs the printed command.
+echo ""
+python3 "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py" managed || echo "Managed-settings staging failed; see 'groundwork policy doctor'."
 
 echo ""
 echo "== Groundwork installed. =="

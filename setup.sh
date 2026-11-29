@@ -642,6 +642,17 @@ verify_install() {
   hooks=0; for h in block_protected_push require_material_review groundwork_session_snapshot groundwork_telemetry groundwork_task_gate groundwork_tasks; do [ -f "$CLAUDE_DIR/hooks/$h.py" ] && hooks=$((hooks + 1)); done
   reg="$(hooks_registered)"
   if [ "$hooks" -eq 6 ] && [ "$reg" -ge 6 ]; then line "Hooks" PASS "6 hook files, $reg registered in settings.json"; else line "Hooks" FAIL "$hooks of 6 hook files, $reg registered"; fi
+  if [ -f "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py" ]; then
+    local pol prc
+    pol="$(CLAUDE_CONFIG_DIR="$CLAUDE_DIR" python3 "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py" doctor --summary 2>&1)" && prc=0 || prc=$?
+    case "$prc" in
+      0) line "Policy" PASS "$pol" ;;
+      1) line "Policy" DRIFT "$pol (details: groundwork policy doctor)" ;;
+      *) line "Policy" FAIL "$pol" ;;
+    esac
+  else
+    line "Policy" "NOT CONFIGURED" "no $CLAUDE_DIR/groundwork/bin/groundwork_policy.py"
+  fi
   if command -v claude >/dev/null 2>&1; then
     local ecc_list ecc_v
     ecc_list="$(claude plugin list 2>/dev/null)" || true

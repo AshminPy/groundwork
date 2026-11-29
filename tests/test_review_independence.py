@@ -90,6 +90,22 @@ def test_review_independence() -> None:
         (sub / "agent-a1.meta.json").write_text(json.dumps({"toolUseId": "toolu_other", "name": "code-reviewer"}))
         out = gate(repo, t4)
         check("subagent transcript for a different tool call is not used -> block", '"decision": "block"' in out, out)
+        # The report can arrive as a SubagentHandback tool call instead of plain text.
+        (sub / "agent-a1.meta.json").write_text(json.dumps({"toolUseId": "toolu_async1", "name": "code-reviewer"}))
+        (sub / "agent-a1.jsonl").write_text("\n".join(json.dumps(e) for e in [
+            {"type": "user", "message": {"content": "review app.py"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the diff."}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "SubagentHandback",
+                                                           "input": {"message": approve(repo_fp(repo))}}]}},
+        ]) + "\n")
+        check("background reviewer's SubagentHandback report names the current fingerprint -> allow",
+              gate(repo, t4) == "", gate(repo, t4))
+        (sub / "agent-a1.jsonl").write_text("\n".join(json.dumps(e) for e in [
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "SubagentHandback",
+                                                           "input": {"message": approve("0" * 16)}}]}},
+        ]) + "\n")
+        out = gate(repo, t4)
+        check("a SubagentHandback report for other code is still stale -> block", '"decision": "block"' in out, out)
 
         # A reviewer that quotes an earlier approval above its own final verdict: the last block decides.
         quoted = approve(repo_fp(repo)) + "\nMy own verdict:\n\nREVIEW RESULT\nVerdict: changes-required\nMust-fix: 2\n" \
