@@ -92,6 +92,10 @@ cp "$HERE"/hooks/*.py "$CLAUDE_DIR/hooks/"
 # Task playbooks are read on demand by rules/task-routing.md; they live outside rules/ so
 # Claude Code never auto-loads them (see docs/ARCHITECTURE.md "Task routing").
 cp "$HERE"/playbooks/*.md "$CLAUDE_DIR/groundwork/playbooks/"
+# Workflow definitions for the state engine; hooks/groundwork_engine.py reads them from here
+# when it does not run from a clone.
+mkdir -p "$CLAUDE_DIR/groundwork/workflows"
+cp "$HERE"/workflows/*.json "$CLAUDE_DIR/groundwork/workflows/"
 chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/require_material_review.py \
          "$CLAUDE_DIR"/hooks/groundwork_session_snapshot.py \
