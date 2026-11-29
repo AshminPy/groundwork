@@ -100,3 +100,10 @@ Reuses: the task ledger (`hooks/groundwork_tasks.py`: ledger I/O with lock, `add
 - [ ] 9.9 Dashboard contract: the engine exposes `runs_summary(root)` (plain dict) for the ARCH dashboard, and progress is computed only from persisted state.
 - [ ] 9.10 Tests: every invalid transition refused, failed validation, stale review after a code change, dependency failure → BLOCKED, interrupted run → resume, retry limit, idempotent submit, approval refused from Claude Bash, COMPLETED refused with unmet gates.
 Acceptance: all tests pass; a live `groundwork workflow start dev-ops --task DEMO-101` run cannot reach COMPLETED without validation, review and approval evidence; the diagram renders.
+
+## 10. Next iteration (not started; revisit only after section 8 acceptance passes)
+Ideas recorded for the next iteration. No design or implementation in this change.
+- Epic mode for `/dev-ops`: one ticket becomes a dependency graph of repository tasks. Each task runs in its own isolated worktree session when its dependencies are met and ends at an open PR. The parent run waits for the human review and the infrastructure confirm before dependent tasks start. End-to-end checks run read-only after each environment, and the run ends with a knowledge-base note. Start with the deployment shape whose patterns are template-ready. Company patterns and workflow definitions stay in the private company repository.
+- Live ticket intake from the issue tracker (browser or an authorised connector).
+- Discussion mode for `/agent-team` and `/solution-design`: a native Agent Team of personas (architect as lead, security, developer, QA, SRE) that message each other and the user, cite evidence, and end with the architect's plan and DECISION records, recorded as engine steps (discussion, decision, human approval, plan).
+- A live progress view of engine runs (the dashboard reads `runs_summary`).
