@@ -133,6 +133,9 @@ def test_install_copies_playbooks() -> None:
             check(f"install run {i} exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
         installed = sorted(p.name for p in (cfg / "groundwork" / "playbooks").glob("*.md"))
         check("all ten playbooks installed", installed == sorted(f"{c}.md" for c in CATEGORIES), str(installed))
+        wf_installed = sorted(p.name for p in (cfg / "groundwork" / "workflows").glob("*.json"))
+        wf_repo = sorted(p.name for p in (REPO_ROOT / "workflows").glob("*.json"))
+        check("workflow definitions installed", bool(wf_repo) and wf_installed == wf_repo, str(wf_installed))
         check("router installed under rules/groundwork", (cfg / "rules" / "groundwork" / "task-routing.md").is_file())
         check("output contract installed under rules/groundwork", (cfg / "rules" / "groundwork" / "output-contract.md").is_file())
         version_text = (cfg / "groundwork" / "VERSION").read_text().strip() if (cfg / "groundwork" / "VERSION").exists() else ""
@@ -153,6 +156,7 @@ def test_install_copies_playbooks() -> None:
         r = subprocess.run(["bash", str(REPO_ROOT / "uninstall.sh")], capture_output=True, text=True, env=env, timeout=60)
         check("uninstall exits 0", r.returncode == 0, r.stderr[-300:])
         check("uninstall removes the playbooks and VERSION", not (cfg / "groundwork" / "playbooks").exists() and not (cfg / "groundwork" / "VERSION").exists())
+        check("uninstall removes the workflow definitions", not (cfg / "groundwork" / "workflows").exists())
         check("uninstall keeps telemetry records", (cfg / "groundwork" / "telemetry" / "events.jsonl").is_file())
         check("uninstall keeps investigation-continuity files (Decision D2, your data)", (cfg / "groundwork" / "investigations" / "some-repo-abc123.md").is_file())
         check("uninstall keeps historical reports, removes generator and launchd job", (cfg / "groundwork" / "reports" / "dashboard.html").is_file() and not (cfg / "groundwork" / "bin").exists() and not list(agents_dir.glob("*.plist")))
