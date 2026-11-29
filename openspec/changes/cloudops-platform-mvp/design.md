@@ -48,3 +48,10 @@ DECISION: The inventory is generated, not hand-written. `scripts/groundwork_inve
 - Deploy and rollback: `setup.sh` / `uninstall.sh` and `groundwork rollback`, unchanged mechanics.
 - Security boundary: the engineer's own kubeconfig. The gateway runs as the engineer and adds deny, pin and audit. It does not create a new credential.
 - Scale and cost: local process per engineer, no server and no API cost.
+
+DECISION: One deterministic state engine (`hooks/groundwork_engine.py`) on top of the existing task ledger, with workflow definitions as JSON data (`workflows/*.json`).
+EVIDENCE: The ledger already provides locked I/O, history, fingerprint-bound evidence with stale detection, and `completion_problems` (`hooks/groundwork_tasks.py:851-905`). It has only open/complete/cancelled states and no step, dependency or approval model.
+WHY: This reuses proven evidence and lock code and adds explicit transitions and a DAG. Temporal, Airflow or an Argo-style engine would add a server and a dependency for a per-engineer local tool, with no requirement that needs one.
+TRADEOFFS: Single-machine only; runs are not shared across engineers until a central store exists (future).
+VALIDATION METHOD: Transition-table tests, gate tests and interruption tests; a live dev-ops run.
+UNCERTAINTY: Approval-from-human is enforced by denying the approve command on Claude's Bash tool. A determined user-side bypass is possible, and that is a local limitation, documented as such.
