@@ -22,5 +22,5 @@ Answer a question about current state, technology, or fact with evidence the use
 - The answer is stated directly, each material claim has a source, and unknowns are named rather than glossed.
 
 ## Output Format
-Main response headings: **Answer** · **Key findings** · **Unknowns** (material uncertainty only; omit if none) · **Evidence summary** · **Recommendation** (only when appropriate or requested).
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Answer** · **Key findings** · **Unknowns** (material uncertainty only; omit if none) · **Evidence summary** · **Recommendation** (only when appropriate or requested).
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.

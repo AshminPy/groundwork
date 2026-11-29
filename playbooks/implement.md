@@ -23,6 +23,6 @@ Make the smallest safe change that delivers the requested behaviour, prove it wi
 - Requested behaviour confirmed, project validation green (or the failure named), review done for MATERIAL work, completion block filled with evidence. A pre-existing failing test still makes `Tests: ❌` and `Overall: PARTIAL`.
 
 ## Output Format
-Main response headings: **Status** (one sentence: complete / partial / blocked / failed) · **What changed** · **Validation** (the completion facts in plain prose) · **Remaining work** (only if incomplete).
-Technical details carries the evidence for the completion facts — Code / Tests / Reviewed / Merged / Deployed / Live validated as command → result, PR and commit (`engineering-workflow.md` §3), never as a ✅/❌ list; the aligned STATUS layout only when the user asks for a release checklist.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Status** (one sentence: complete / partial / blocked / failed) · **What changed** · **Validation** (the completion facts in plain prose) · **Remaining work** (only if incomplete).
+`Evidence` carries the evidence for the completion facts — Code / Tests / Reviewed / Merged / Deployed / Live validated as command → result, PR and commit (`engineering-workflow.md` §3), never as a ✅/❌ list; the aligned STATUS layout only when the user asks for a release checklist.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.

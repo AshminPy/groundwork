@@ -21,5 +21,5 @@ Produce an executable, ordered plan whose steps another engineer could carry out
 - Every step has an owner action and a verification; dependencies and risks are the real ones; "done when" is observable.
 
 ## Output Format
-Main response headings: **Goal** · **Plan** (numbered phases/steps, each with its verification) · **Dependencies / risks** (only when material) · **Done when**.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Goal** · **Plan** (numbered phases/steps, each with its verification) · **Dependencies / risks** (only when material) · **Done when**.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.
