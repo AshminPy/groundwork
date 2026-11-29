@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Compact reply shape.** Replies lead with a one-line result, up to three key points, one `Evidence` section
+  (replacing `Technical details` and `Evidence & references`), an optional `Next:` line and the metadata line. The
+  reply check accepts `Evidence` where it required `Technical details`; evidence and validation rules are unchanged.
+
 ## 2.6.0 — 2026-11-19
 
 Groundwork 2.6.0 binds independent review to the exact code it covered, checks it again in CI, checks cited files

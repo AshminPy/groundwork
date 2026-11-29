@@ -81,7 +81,9 @@ def test_check_reply() -> None:
     bold_meta = FULL.replace(META, "**Harness metadata**\nGroundwork 2.4.0 · IMPLEMENT\nValidation: verified")
     check("bold 'Harness metadata' heading counts", "metadata" not in m.check_reply(bold_meta, ["Bash"]))
     no_tech = FULL.replace(TECH, "")
-    check("Technical details required when Bash ran", m.check_reply(no_tech, ["Bash"]) == ["technical_details"])
+    check("Evidence section alone satisfies a Bash turn", m.check_reply(no_tech, ["Bash"]) == [])
+    no_tech = no_tech.replace(EVID, "")
+    check("Technical details or Evidence required when Bash ran", m.check_reply(no_tech, ["Bash"]) == ["technical_details"])
     check("Technical details not required for a read-only turn", m.check_reply(no_tech, ["Read", "Grep"]) == [])
     mention = no_tech.replace("Complete.", "Complete. See the Technical details below.")
     check("an inline mention is not a Technical details section", m.check_reply(mention, ["Bash"]) == ["technical_details"])
@@ -162,7 +164,7 @@ def test_prompt_hook() -> None:
         r = run({"hook_event_name": "UserPromptSubmit", "prompt": "debug this crash in the parser"}, env)
         ctx = context_of(r)
         check("prompt hook exits 0", r.returncode == 0, r.stderr)
-        check("reminder added", "Harness metadata ·" in ctx and "Evidence & references" in ctx and "recap" in ctx, ctx)
+        check("reminder added", "Harness metadata ·" in ctx and "`Evidence`" in ctx and "Compact shape" in ctx, ctx)
         check("confident route adds that playbook's Output Format", "Root cause" in ctx and "ignored" not in ctx, ctx)
         check("context stays small", len(ctx) < 2000, str(len(ctx)))
         ctx = context_of(run({"hook_event_name": "UserPromptSubmit", "prompt": "review the design and deploy it"}, env))
@@ -183,7 +185,7 @@ def test_stop_hook() -> None:
         out = json.loads(r.stdout) if r.stdout.strip() else {}
         check("tool turn missing parts is asked once (block)", out.get("decision") == "block", r.stdout)
         check("reason names the missing parts",
-              all(w in out.get("reason", "") for w in ("Harness metadata ·", "Technical details")), out.get("reason", ""))
+              all(w in out.get("reason", "") for w in ("Harness metadata ·", "`Evidence` section")), out.get("reason", ""))
         r = run({**base, "last_assistant_message": FULL})
         check("complete reply: no output", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
         r = run({**base, "stop_hook_active": True, "last_assistant_message": "Done."})

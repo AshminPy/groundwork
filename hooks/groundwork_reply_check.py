@@ -12,7 +12,7 @@ reminder only, and a slash command gets nothing.
 Stop: when the turn used a real tool (bookkeeping tools such as ToolSearch do not count), the
 final reply (`last_assistant_message`) must have:
   - a plain-language result first (not a Technical details / Evidence / metadata heading);
-  - a `Technical details` section when Bash ran;
+  - a `Technical details` or `Evidence` section when Bash ran;
   - when the turn changed files (Edit / Write / MultiEdit / NotebookEdit), an `Evidence & references`
     section (or `Evidence`) with at least one URL, file:line or file path inside it: a reference
     anywhere else is not enough (34 of 40 saved benchmark answers cited file:line only inline). Other
@@ -68,17 +68,16 @@ REFERENCE = re.compile(
 )
 
 REMINDER = (
-    "[Groundwork reply format] If this turn uses tools, the final reply has, in order: the "
-    "plain-language result first; a `Technical details` section (evidence only, no restated result) "
-    "when commands ran; an `Evidence & references` section with at least one link or file:line when "
-    "files changed or the conclusion depends on sources; and one last line "
-    "`Harness metadata · Groundwork <version> · <PLAYBOOK> · <execution> · evidence: <types> · validation: <state>`. "
-    "State each fact once and do not repeat a recap the app already shows. A Stop hook checks this and asks once if a part is missing."
+    "[Groundwork reply format] Compact shape: a one-line result first; at most 3 key-point bullets; an "
+    "`Evidence` heading with 1-4 bullets (command, file:line, URL) when tools ran; `Next:` only when needed; "
+    "and one last line `Harness metadata · Groundwork <version> · <PLAYBOOK> · <execution> · evidence: <types> · validation: <state>`. "
+    "About 10 lines unless the user asks for details. Any playbook format below collapses into this shape. "
+    "A Stop hook checks this and asks once if a part is missing."
 )
 MISSING_TEXT = {
     "explanation": "a plain-language result first (the reply opens with a section heading instead)",
-    "technical_details": "a `Technical details` section (commands ran this turn)",
-    "evidence": "an `Evidence & references` section listing at least one link or file:line for what changed (files changed this turn)",
+    "technical_details": "an `Evidence` section (commands ran this turn)",
+    "evidence": "an `Evidence` section listing at least one link or file:line for what changed (files changed this turn)",
     "metadata": "the one-line `Harness metadata · Groundwork <version> · <PLAYBOOK> · …` at the end",
 }
 
@@ -203,7 +202,7 @@ def check_reply(text: str, tools) -> list:
             or (META_HEADING is not None and META_HEADING.match(first)) or "HARNESS METADATA" in first.upper()
             or (has_metadata is not None and has_metadata(first))):
         missing.append("explanation")
-    if "Bash" in used and not TECH_HEAD.search(text):
+    if "Bash" in used and not (TECH_HEAD.search(text) or EVID_HEAD.search(text)):
         missing.append("technical_details")
     if FILE_CHANGING.intersection(used) and not evidence_ok(text):
         missing.append("evidence")
