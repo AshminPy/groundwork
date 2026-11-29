@@ -1,0 +1,14 @@
+{
+  "name": "groundwork",
+  "description": "Groundwork workflow plugins for governed CloudOps engineering",
+  "owner": {
+    "name": "Groundwork maintainers"
+  },
+  "plugins": [
+    {
+      "name": "groundwork-workflows",
+      "source": "./plugins/groundwork-workflows",
+      "description": "CloudOps workflow commands (dev-ops, sre-agent, solution-design, agent-team, aws-readonly) that run on Groundwork governance"
+    }
+  ]
+}
