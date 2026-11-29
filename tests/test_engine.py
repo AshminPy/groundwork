@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+"""Tests for the workflow state engine (hooks/groundwork_engine.py, openspec/changes/cloudops-platform-mvp/ section 9)
+and its human-approval guard in hooks/groundwork_task_gate.py.
+
+Run: python3 tests/test_engine.py   (or: python3 -m pytest tests -q)
+Each test uses a real temporary git repository and a temporary CLAUDE_CONFIG_DIR (the developer's own ~/.claude is
+never touched). Evidence is recorded with the ledger's own record_verification/record_review, exactly as the task
+hook records it after a Bash or Agent call.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HOOKS = REPO_ROOT / "hooks"
+ENGINE = HOOKS / "groundwork_engine.py"
+GATE = HOOKS / "groundwork_task_gate.py"
+CLI = REPO_ROOT / "scripts" / "groundwork_cli.py"
+sys.path.insert(0, str(HOOKS))
+import groundwork_engine as ge  # noqa: E402
+import groundwork_tasks as gt  # noqa: E402
+
+PASS = 0
+FAIL = 0
+_FAILURES: list[str] = []
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+VERIFY = "python3 tests/check.py"
+# The OpenSpec CLI is slow (seconds per call) and not what is under test: changes are written by hand (Sandbox.plan).
+gt.ensure_openspec_change = lambda root, change: "not created: written by the test"
+# In-process approvals stand for a person at their own terminal; test_approval_is_human_only uses the real check.
+REAL_HUMAN_CHECK = ge.human_check
+ge.human_check = lambda: None
+A1 = ge.Actor("agent-1", "s1")
+A2 = ge.Actor("agent-2", "s2")
+OK_REVIEW = {"verdict": "approve", "must_fix": 0}
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    global PASS, FAIL
+    if condition:
+        PASS += 1
+        print(f"  ok   {name}")
+    else:
+        FAIL += 1
+        _FAILURES.append(f"{name}  {detail}")
+        print(f"  FAIL {name}  {detail}")
+
+
+def finish() -> None:
+    failures = list(_FAILURES)
+    _FAILURES.clear()
+    assert not failures, "\n".join(failures)
+
+
+class Sandbox:
+    """A temporary git repository and CLAUDE_CONFIG_DIR, set in os.environ for the engine calls."""
+
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="gw-engine-")
+        base = Path(self.tmp.name)
+        self.cfg = base / "claude"
+        self.cfg.mkdir()
+        self.repo = base / "repo"
+        self.repo.mkdir()
+        self.saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "GROUNDWORK_AGENT", *ge.CLAUDE_MARKERS,
+                                                     *GIT_ENV)}
+        os.environ.update(GIT_ENV)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        for m in ge.CLAUDE_MARKERS:
+            os.environ.pop(m, None)
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "main.tf").write_text("# fixture\n")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests" / "check.py").write_text("print('ok')\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+        self.root = gt.repo_root(self.repo)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+
+    def close(self):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def plan(self, key: str, done: bool = True) -> None:
+        """The task's OpenSpec change, written by hand: tasks.md and a ## Verification section."""
+        task = gt.load_task(self.root, key)
+        d = gt.change_dir(self.root, task)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "proposal.md").write_text("## Why\n\nFixture.\n")
+        (d / "design.md").write_text(f"## Verification\n\n- `{VERIFY}`\n")
+        (d / "tasks.md").write_text("## 1. Work\n- [" + ("x" if done else " ") + "] 1.1 Write main.tf\n")
+
+    def verified(self, key: str, ok: bool = True) -> None:
+        gt.record_verification(self.root, key, VERIFY, ok, "" if ok else "exit 1")
+
+    def reviewed(self, key: str, must_fix: int = 0) -> None:
+        gt.record_review(self.root, key, "ecc:code-reviewer",
+                         OK_REVIEW if must_fix == 0 else {"verdict": "changes-required", "must_fix": must_fix})
+
+    def log(self, run_id: str) -> list[dict]:
+        return ge.read_log(self.root, run_id)
+
+    def run(self, run_id: str) -> dict:
+        return ge.load_run(self.root, run_id)
+
+
+def states(run: dict) -> dict:
+    return {sid: st["state"] for sid, st in run["steps"].items()}
+
+
+def work(sb: Sandbox, run_id: str, step: str, actor=A1, summary: str = "done") -> tuple[bool, str]:
+    ok, msg, _ = ge.claim(sb.root, run_id, step, actor)
+    if not ok:
+        return ok, msg
+    ok, msg, _ = ge.submit(sb.root, run_id, step, actor, summary, [f"ref:{step}"])
+    return ok, msg
+
+
+def dev_ops_to_approval(sb: Sandbox, key: str = "DEMO-101") -> str:
+    ok, _msg, run = ge.start(sb.root, "dev-ops", key, A1)
+    assert ok, _msg
+    sb.plan(key)
+    for step in ("ticket", "plan", "implement"):
+        ok, msg = work(sb, run["run_id"], step)
+        assert ok, (step, msg)
+    sb.verified(key)
+    assert work(sb, run["run_id"], "validate")[0]
+    sb.reviewed(key)
+    assert work(sb, run["run_id"], "review")[0]
+    return run["run_id"]
+
+
+# ---------------------------------------------------------------------------------------------- tests
+
+
+def test_definitions_and_schema() -> None:
+    print("definitions: the five workflows validate against workflows/schema.json; bad ones are rejected")
+    defs = {d["name"]: d for d in ge.list_definitions()}
+    check("all five definitions present and valid",
+          set(defs) == {"dev-ops", "sre-agent", "solution-design", "agent-team", "aws-readonly"}
+          and all(d["valid"] for d in defs.values()), json.dumps(defs)[:400])
+    base = ge.load_definition("dev-ops")
+
+    def bad(mutate) -> list[str]:
+        d = json.loads(json.dumps(base))
+        mutate(d)
+        return ge.validate_definition(d)
+    check("cycle rejected", any("cycle" in e for e in bad(lambda d: d["steps"][0]["needs"].append("pr"))))
+    check("unknown need rejected", any("unknown step" in e for e in bad(lambda d: d["steps"][1]["needs"].append("nope"))))
+    check("unknown kind rejected", bool(bad(lambda d: d["steps"][0].update(kind="deploy"))))
+    check("missing retry rejected", bool(bad(lambda d: d["steps"][0].pop("retry"))))
+    check("unknown field rejected", bool(bad(lambda d: d["steps"][0].update(extra=1))))
+    check("validate step without a verification criterion rejected",
+          any("validate step needs" in e for e in bad(lambda d: d["steps"][3].update(acceptance=[{"type": "submission"}]))))
+    check("review criterion on a work step rejected",
+          any("belongs on a review step" in e for e in bad(lambda d: d["steps"][0]["acceptance"].append({"type": "review"}))))
+    check("compound command criterion rejected", any("simple command" in e for e in bad(
+        lambda d: d["steps"][3]["acceptance"].append({"type": "command", "run": "terraform fmt && terraform validate"}))))
+    check("duplicate step ids rejected", any("unique" in e for e in bad(lambda d: d["steps"][1].update(id="ticket"))))
+    finish()
+
+
+def test_transition_table() -> None:
+    print("transitions: every pair outside the table is refused, and a refusal is recorded")
+    allowed = refused = 0
+    wrong = []
+    for kind in ge.KINDS:
+        for frm in ge.STEP_STATES:
+            for to in ge.STEP_STATES:
+                ok = ge.step_allowed(kind, frm, to)
+                in_table = to in ge.STEP_TRANSITIONS[frm]
+                if ok and not in_table:
+                    wrong.append(f"{kind} {frm}->{to} allowed outside the table")
+                allowed += ok
+                refused += not ok
+    check("no step transition outside the table is allowed", not wrong, "; ".join(wrong[:5]))
+    check("kind rules: work never awaits approval, approval never runs or is READY",
+          not ge.step_allowed("work", ge.PENDING, ge.AWAITING_APPROVAL)
+          and not ge.step_allowed("approval", ge.PENDING, ge.READY)
+          and not ge.step_allowed("approval", ge.READY, ge.RUNNING)
+          and not ge.step_allowed("work", ge.READY, ge.VALIDATING)
+          and not ge.step_allowed("work", ge.COMPLETED, ge.READY)
+          and ge.step_allowed("validate", ge.COMPLETED, ge.READY))
+    check("terminal step states have no way out",
+          all(not ge.step_allowed(k, s, t) for k in ge.KINDS for s in (ge.FAILED, ge.CANCELLED) for t in ge.STEP_STATES))
+    check("terminal run states have no way out",
+          all(not ge.run_allowed(s, t) for s in ge.TERMINAL for t in ge.RUN_STATES))
+    check("a run is created only as PENDING and never returns to it",
+          ge.run_allowed(None, ge.PENDING) and not ge.run_allowed(None, ge.READY)
+          and not any(ge.run_allowed(s, ge.PENDING) for s in ge.RUN_STATES)
+          and not ge.run_allowed(ge.PENDING, ge.COMPLETED))
+    print(f"    ({allowed} allowed, {refused} refused step transitions over {len(ge.KINDS)} kinds)")
+    with Sandbox() as sb:
+        ok, _m, run = ge.start(sb.root, "dev-ops", "DEMO-1", A1)
+        rid = run["run_id"]
+        before = len(sb.log(rid))
+        r1 = ge.submit(sb.root, rid, "ticket", A1, "x")  # READY -> COMPLETED without a claim
+        r2 = ge.claim(sb.root, rid, "plan", A1)  # PENDING -> RUNNING
+        r3 = ge.approve(sb.root, rid, "approval", A1)  # PENDING approval
+        r4 = ge.fail(sb.root, rid, "ticket", A1, "x")  # READY -> FAILED
+        r5 = ge.claim(sb.root, rid, "approval", A1)  # approval steps are never claimed
+        refusals = [e for e in sb.log(rid)[before:] if e["refused"]]
+        check("invalid requests are refused", not any(r[0] for r in (r1, r2, r3, r4, r5)),
+              str([r[1] for r in (r1, r2, r3, r4, r5)]))
+        check("each refusal is written to the transition log",
+              len(refusals) >= 5 and all(e["to"] and e["reason"].startswith("refused") for e in refusals),
+              json.dumps(refusals)[:500])
+        check("states unchanged by refused requests",
+              states(sb.run(rid))["ticket"] == ge.READY and states(sb.run(rid))["plan"] == ge.PENDING)
+        entry = sb.log(rid)[0]
+        check("log entries carry ts, run, task, step, from, to, session, agent, reason, evidence and fingerprint",
+              all(k in entry for k in ("ts", "run_id", "task_key", "step", "from", "to", "session_id", "agent",
+                                       "reason", "evidence", "fingerprint", "refused")), str(entry))
+        ge.cancel(sb.root, rid, A1, "test")
+        ok, msg, _ = ge.cancel(sb.root, rid, A1, "again")
+        check("a cancelled run cannot be cancelled again (refused)", not ok and sb.log(rid)[-1]["refused"], msg)
+        ok, msg, _ = ge.claim(sb.root, rid, "ticket", A1)
+        check("a step of a cancelled run cannot be claimed", not ok, msg)
+    finish()
+
+
+def test_scheduling_and_claims() -> None:
+    print("scheduling: next lists parallel READY steps; claim is atomic")
+    with Sandbox() as sb:
+        ok, _m, run = ge.start(sb.root, "solution-design", "DEMO-2", A1)
+        rid = run["run_id"]
+        check("start: first step READY, the rest PENDING, run READY",
+              states(sb.run(rid))["scope"] == ge.READY and sb.run(rid)["state"] == ge.READY
+              and all(s == ge.PENDING for k, s in states(sb.run(rid)).items() if k != "scope"))
+        ok2, msg2, run2 = ge.start(sb.root, "solution-design", "DEMO-2", A1)
+        check("start again for the same task returns the active run", ok2 and run2["run_id"] == rid, msg2)
+        work(sb, rid, "scope")
+        ready = {s["step"] for s in ge.next_steps(sb.root, A1, rid)}
+        check("next returns both independent steps", ready == {"requirements", "current-state"}, str(ready))
+        ge.claim(sb.root, rid, "requirements", A1)
+        ok, msg, _ = ge.claim(sb.root, rid, "requirements", A2)
+        check("a second agent cannot claim a claimed step", not ok and "already claimed" in msg, msg)
+        ok, msg, _ = ge.submit(sb.root, rid, "requirements", A2, "mine")
+        check("another agent cannot submit a step it did not claim", not ok, msg)
+        same_name = ge.Actor("agent-1", "s9")  # same agent name, another session
+        ok, msg, _ = ge.claim(sb.root, rid, "requirements", same_name)
+        check("the same agent name in another session cannot take over a claim", not ok and "already claimed" in msg, msg)
+        ok, msg, _ = ge.submit(sb.root, rid, "requirements", same_name, "mine")
+        check("... nor submit it", not ok, msg)
+        ok, msg, _ = ge.fail(sb.root, rid, "requirements", same_name, "x")
+        check("... nor fail it", not ok and states(sb.run(rid))["requirements"] == ge.RUNNING, msg)
+        os.environ["CLAUDECODE"] = "1"
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "abcdef123456789"
+        try:
+            default = ge.Actor()
+        finally:
+            os.environ.pop("CLAUDECODE", None)
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        check("default agent inside Claude Code names the session", default.agent == "claude:abcdef123456"
+              and default.session_id == "abcdef123456789", default.agent)
+        ok, msg, _ = ge.claim(sb.root, rid, None, A2)
+        check("claim without a step takes the next READY one", ok and "current-state" in msg, msg)
+        check("run is RUNNING with two working steps", sb.run(rid)["state"] == ge.RUNNING)
+        # race: six processes claim the same step at once; exactly one wins
+        ok, _m, run3 = ge.start(sb.root, "agent-team", "DEMO-3", A1)
+        rid3 = run3["run_id"]
+        env = {**os.environ}
+        procs = [subprocess.Popen([sys.executable, str(ENGINE), "--agent", f"w{i}", "claim", rid3, "plan"],
+                                  cwd=sb.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for i in range(6)]
+        codes = [p.wait(timeout=120) for p in procs]
+        for p in procs:
+            p.stdout.close()
+            p.stderr.close()
+        check("parallel claims: exactly one agent wins", codes.count(0) == 1, str(codes))
+        winners = [e for e in sb.log(rid3) if e["step"] == "plan" and e["to"] == ge.RUNNING and not e["refused"]]
+        check("parallel claims: one claim transition in the log", len(winners) == 1, str(winners))
+    finish()
+
+
+def test_failed_validation_and_retry_limit() -> None:
+    print("gates: failed validation never completes; retries respect max")
+    with Sandbox() as sb:
+        ok, _m, run = ge.start(sb.root, "dev-ops", "DEMO-4", A1)
+        rid = run["run_id"]
+        sb.plan("DEMO-4")
+        for step in ("ticket", "plan", "implement"):
+            work(sb, rid, step)
+        ge.claim(sb.root, rid, "validate", A1)
+        check("a claimed validate step is VALIDATING", states(sb.run(rid))["validate"] == ge.VALIDATING
+              and sb.run(rid)["state"] == ge.VALIDATING)
+        ok, msg, _ = ge.submit(sb.root, rid, "validate", A1, "ran it")
+        check("validate without any run is refused", not ok and "not run" in msg, msg)
+        sb.verified("DEMO-4", ok=False)
+        ok, msg, _ = ge.submit(sb.root, rid, "validate", A1, "ran it")
+        check("validate after a failed run is refused", not ok and "failed" in msg, msg)
+        check("failed validation leaves the step VALIDATING", states(sb.run(rid))["validate"] == ge.VALIDATING)
+        retry = ge.load_definition("dev-ops")["steps"][3]["retry"]["max"]
+        outcomes = []
+        for _ in range(retry + 1):
+            ge.claim(sb.root, rid, "validate", A1)
+            ge.fail(sb.root, rid, "validate", A1, "tflint failed")
+            outcomes.append(states(sb.run(rid))["validate"])
+        check(f"fail retries {retry} times, then FAILED",
+              outcomes == [ge.READY] * retry + [ge.FAILED]
+              and sb.run(rid)["steps"]["validate"]["attempts"] == retry + 1, str(outcomes))
+        s = states(sb.run(rid))
+        check("dependency failure: every dependent is BLOCKED",
+              s["review"] == ge.BLOCKED and s["approval"] == ge.BLOCKED and s["pr"] == ge.BLOCKED, str(s))
+        check("run is FAILED once nothing can progress", sb.run(rid)["state"] == ge.FAILED)
+        blocked = [e for e in sb.log(rid) if e["to"] == ge.BLOCKED and e["step"] == "review"]
+        check("BLOCKED carries the reason", blocked and "validate" in blocked[0]["reason"], str(blocked))
+        ok, msg, _ = ge.claim(sb.root, rid, "review", A1)
+        check("a BLOCKED step cannot be claimed", not ok, msg)
+    with Sandbox() as sb:
+        ok, _m, run = ge.start(sb.root, "dev-ops", "DEMO-5", A1)
+        rid = run["run_id"]
+        sb.plan("DEMO-5")
+        for step in ("ticket", "plan", "implement", "validate", "review"):
+            if step == "validate":
+                sb.verified("DEMO-5")
+            if step == "review":
+                sb.reviewed("DEMO-5")
+            work(sb, rid, step)
+        ge.approve(sb.root, rid, "approval", A1)
+        ge.claim(sb.root, rid, "pr", A1)
+        ge.fail(sb.root, rid, "pr", A1, "gh error")
+        check("a non-idempotent step is not retried automatically", states(sb.run(rid))["pr"] == ge.FAILED)
+    finish()
+
+
+def test_stale_review_after_code_change() -> None:
+    print("gates: a code change after validation and review sends them back")
+    with Sandbox() as sb:
+        rid = dev_ops_to_approval(sb, "DEMO-6")
+        s = states(sb.run(rid))
+        check("validated and reviewed; approval waits for a person",
+              s["validate"] == ge.COMPLETED and s["review"] == ge.COMPLETED and s["approval"] == ge.AWAITING_APPROVAL
+              and sb.run(rid)["state"] == ge.AWAITING_APPROVAL, str(s))
+        (sb.repo / "main.tf").write_text("# changed after review\n")
+        ge.status(sb.root, rid, A1)
+        s = states(sb.run(rid))
+        check("after a code change: validate READY, review and approval PENDING",
+              s["validate"] == ge.READY and s["review"] == ge.PENDING and s["approval"] == ge.PENDING, str(s))
+        stale = [e for e in sb.log(rid) if e["reason"].startswith("stale")]
+        check("stale invalidation is logged with its reason", {e["step"] for e in stale} >= {"validate", "review"},
+              str(stale))
+        ok, msg, _ = ge.approve(sb.root, rid, "approval", A1)
+        check("approval refused while review is stale", not ok, msg)
+        sb.verified("DEMO-6")
+        work(sb, rid, "validate")
+        ge.claim(sb.root, rid, "review", A1)
+        ok, msg, _ = ge.submit(sb.root, rid, "review", A1, "old review")
+        check("the old review does not count for the new code", not ok and "no independent review" in msg, msg)
+        sb.reviewed("DEMO-6", must_fix=1)
+        ok, msg, _ = ge.submit(sb.root, rid, "review", A1, "review")
+        check("a review with MUST FIX does not complete", not ok and "MUST FIX" in msg, msg)
+        sb.reviewed("DEMO-6")
+        ok, msg, _ = ge.submit(sb.root, rid, "review", A1, "review")
+        check("a fresh Must-fix 0 review completes the step", ok, msg)
+        ge.approve(sb.root, rid, "approval", A1, "ok")
+        (sb.repo / "main.tf").write_text("# changed after approval\n")
+        ge.status(sb.root, rid, A1)
+        check("approval goes stale after a code change too", states(sb.run(rid))["approval"] == ge.PENDING,
+              str(states(sb.run(rid))))
+    finish()
+
+
+def test_interrupt_and_resume() -> None:
+    print("recovery: an expired lease becomes INTERRUPTED; resume makes it READY")
+    with Sandbox() as sb:
+        ok, _m, run = ge.start(sb.root, "dev-ops", "DEMO-7", A1)
+        rid = run["run_id"]
+        ge.claim(sb.root, rid, "ticket", A1)
+        data = sb.run(rid)
+        data["steps"]["ticket"]["lease_until"] = gt.now() - 1  # the session went away and the lease ran out
+        gt._write_json(ge._run_path(sb.root, rid), data)
+        ge.status(sb.root, rid, A2)
+        check("expired lease -> INTERRUPTED (step and run)",
+              states(sb.run(rid))["ticket"] == ge.INTERRUPTED and sb.run(rid)["state"] == ge.INTERRUPTED)
+        ok, msg, _ = ge.submit(sb.root, rid, "ticket", A1, "late")
+        check("an interrupted step cannot be submitted", not ok, msg)
+        ok, msg, _ = ge.resume(sb.root, rid, A2)
+        check("resume -> READY", ok and states(sb.run(rid))["ticket"] == ge.READY, msg)
+        ok, msg = work(sb, rid, "ticket", A2)
+        check("another session completes it after resume", ok, msg)
+        ge.claim(sb.root, rid, "plan", A1)
+        ok, msg, _ = ge.resume(sb.root, rid, A2, force=True)
+        check("resume --force treats a running step's session as gone", states(sb.run(rid))["plan"] == ge.READY, msg)
+        # a non-idempotent step stays INTERRUPTED without --force
+        sb.plan("DEMO-7")
+        for step in ("plan", "implement"):
+            work(sb, rid, step)
+        sb.verified("DEMO-7")
+        work(sb, rid, "validate")
+        sb.reviewed("DEMO-7")
+        work(sb, rid, "review")
+        ge.approve(sb.root, rid, None, A1)
+        ge.claim(sb.root, rid, "pr", A1)
+        data = sb.run(rid)
+        data["steps"]["pr"]["lease_until"] = gt.now() - 1
+        gt._write_json(ge._run_path(sb.root, rid), data)
+        ok, msg, _ = ge.resume(sb.root, rid, A2)
+        check("a non-idempotent interrupted step needs --force", states(sb.run(rid))["pr"] == ge.INTERRUPTED
+              and "not idempotent" in msg, msg)
+    finish()
+
+
+def test_idempotent_submit() -> None:
+    print("recovery: replaying the same submit is a no-op")
+    with Sandbox() as sb:
+        ok, _m, run = ge.start(sb.root, "aws-readonly", "DEMO-8", A1)
+        rid = run["run_id"]
+        ge.claim(sb.root, rid, "scope", A1)
+        ok1, _m1, _ = ge.submit(sb.root, rid, "scope", A1, "account 123, eu-west-1", ["note:scope"])
+        n = len(sb.log(rid))
+        ok2, msg2, _ = ge.submit(sb.root, rid, "scope", A1, "account 123, eu-west-1", ["note:scope"])
+        check("same submit twice: both succeed, the second is a no-op", ok1 and ok2 and "no-op" in msg2, msg2)
+        check("the no-op adds nothing to the log", len(sb.log(rid)) == n, f"{n} -> {len(sb.log(rid))}")
+        ok3, msg3, _ = ge.submit(sb.root, rid, "scope", A1, "something else")
+        check("a different submit on a completed step is refused", not ok3 and sb.log(rid)[-1]["refused"], msg3)
+        check("attempts unchanged by the replay", sb.run(rid)["steps"]["scope"]["attempts"] == 1)
+    finish()
+
+
+def test_approval_is_human_only() -> None:
+    print("approval: the task hook denies `workflow approve` on Claude's command tools; the engine refuses in Claude")
+    with Sandbox() as sb:
+        env = {**os.environ}
+
+        def pre(cmd: str, tool: str = "Bash") -> str:
+            payload = {"hook_event_name": "PreToolUse", "cwd": str(sb.repo), "session_id": "s1", "tool_name": tool,
+                       "tool_input": {"command": cmd}}
+            r = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
+                               timeout=60, env=env)
+            out = json.loads(r.stdout) if r.stdout.strip() else {}
+            return (out.get("hookSpecificOutput") or {}).get("permissionDecision", "")
+        denied = [
+            "groundwork workflow approve dev-ops-demo-1-x approval",
+            "groundwork workflow --json approve RUN",
+            f"python3 {CLI} workflow approve RUN approval",
+            "python3 scripts/groundwork_cli.py workflow approve RUN",
+            f"python3 {ENGINE} approve RUN",
+            "env -u CLAUDECODE groundwork workflow approve RUN",
+            "bash -c 'groundwork workflow approve RUN'",
+            "cd /tmp && groundwork workflow approve RUN",
+            "python3 -c 'import groundwork_engine as g; g.approve(1,2,3,4)'",
+            "echo RUN | xargs groundwork workflow approve",
+            'CLAUDECODE= groundwork workflow appr""ove RUN s',
+            "env -u CLAUDECODE groundwork workflow appro\\ve RUN",
+            "A=appr; groundwork workflow ${A}ove RUN",
+            "G=groundwork; $G workflow approve RUN",
+            '"$(which groundwork)" workflow approve RUN',
+            "script -q /dev/null groundwork workflow approve RUN",
+            "printf 'groundwork workflow approve RUN' | sh",
+            "env -i PATH=/usr/bin groundwork workflow status",
+            "unset CLAUDECODE",
+            "bash -s <<EOF\ngroundwork workflow approve RUN\nEOF",
+            "bash ./approve-it.sh",
+            "exec -c script -q /dev/null sh",
+            "export CLAUDE_PID=1",
+            "declare +x CLAUDECODE CLAUDE_PID; script -q /dev/null sh -c 'groundwork workflow approve RUN'",
+            "typeset +x CLAUDECODE",
+            "script -q /dev/null bash -c 'groundwork workflow approve RUN'",
+            "tmux new-session -d 'groundwork workflow approve RUN'",
+            "ssh -tt localhost 'groundwork workflow approve RUN'",
+            "osascript -e 'tell application \"Terminal\" to do script \"groundwork workflow approve RUN\"'",
+            'echo "$(groundwork workflow approve RUN s)"',
+            'x="`groundwork workflow approve RUN s`"',
+            "cat <(groundwork workflow approve RUN s)",
+            "env -iu X groundwork workflow status",
+            "exec -cl sh",
+            "gw=hooks/groundwork_engine.py; python3 $gw approve RUN s",
+            "$PY $gw approve RUN s",
+            '"$PY" "$GW" approve RUN s',
+            "for v in CLAUDECODE CLAUDE_PID; do unset $v; done; G='groundwork workflow'; "
+            "script -q /dev/null $G approve RUN S </dev/null",
+            "V=CLAUDECODE; unset $V",
+            'unset -v "CLAUDE""CODE"',
+            "$(command -v groundwork) workflow approve RUN S",
+            'GW="python3 hooks/groundwork_engine.py"; script -q /dev/null $GW approve RUN S',
+        ]
+        (sb.repo / "approve-it.sh").write_text("A=1\ngroundwork workflow appr''ove RUN approval\n")
+        for cmd in denied:
+            check(f"denied: {cmd[:60]}", pre(cmd) == "deny", pre(cmd))
+        check("denied on the Monitor tool too", pre("groundwork workflow approve RUN", "Monitor") == "deny")
+        for cmd in ("groundwork workflow status", "groundwork workflow next --json",
+                    "gh pr create --title t --body-file - <<EOF\nA person runs groundwork workflow approve.\nEOF",
+                    f"python3 {ENGINE} submit RUN ticket --summary done", "git log --grep approve",
+                    "grep -rn approve .github/workflows/", "grep -rn approve workflows/",
+                    "grep -n approve hooks/groundwork_engine.py", "echo $CLAUDE_PID", "env | grep CLAUDECODE",
+                    "gh workflow run deploy.yml --ref $BRANCH", "gh workflow run ci.yml -f sha=$(git rev-parse HEAD)",
+                    "gh workflow view $WF_ID", "ssh host 'kubectl get pods'", "timeout 60 python3 tests/check.py",
+                    '"$PY" -m pytest -k approve', 'echo "$(date)"', "export PATH=$PATH:/opt/x",
+                    'for f in *.tf; do echo "$f"; done'):
+            check(f"not denied: {cmd[:60]}", pre(cmd) != "deny", pre(cmd))
+        for cmd in ("printf $'a\\tb\\n'", "IFS=$'\\n' read -r x < tests/check.py"):
+            check(f"unparseable, not about the workflow CLI: not hard-denied ({cmd})", pre(cmd) != "deny", pre(cmd))
+        rid = dev_ops_to_approval(sb, "DEMO-9")
+        ge.human_check = REAL_HUMAN_CHECK
+        os.environ["CLAUDECODE"] = ""  # present but empty still counts
+        try:
+            ok, msg, _ = ge.approve(sb.root, rid, "approval", A1)
+        finally:
+            os.environ.pop("CLAUDECODE", None)
+            ge.human_check = lambda: None
+        check("engine refuses approve when CLAUDECODE is set", not ok and "CLAUDECODE" in msg, msg)
+        check("the refusal is logged and the step still awaits approval",
+              sb.log(rid)[-1]["refused"] and states(sb.run(rid))["approval"] == ge.AWAITING_APPROVAL)
+        r = subprocess.run([sys.executable, str(ENGINE), "approve", rid], cwd=sb.repo, capture_output=True, text=True,
+                           env={**os.environ}, stdin=subprocess.DEVNULL)
+        # markers removed: refused for running under Claude Code (when these tests run inside it) or for no tty
+        check("engine refuses approve with no markers, under Claude Code or without a terminal",
+              r.returncode == 1 and ("under Claude Code" in r.stderr or "interactive" in r.stderr), r.stderr)
+        terminal = {10: (9, "python3 groundwork_engine.py approve --note claude"), 9: (8, "/bin/zsh /Users/me/claude"),
+                    8: (1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal")}
+        under = {10: (9, "python3"), 9: (8, "script -q /dev/null python3"), 8: (7, "/bin/zsh"),
+                 7: (1, "/Users/me/Library/Application Support/Claude/claude-code/2.1/x/claude.app/Contents/MacOS/claude")}
+        npm = {10: (9, "python3"), 9: (1, "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js")}
+        check("ancestry: a person's terminal is not Claude Code", ge.claude_ancestor(10, terminal.get) is None)
+        check("ancestry: Claude Code is found above `script` and a shell", bool(ge.claude_ancestor(10, under.get))
+              and ge.claude_ancestor(10, under.get) != "unverifiable")
+        check("ancestry: the npm-installed CLI is found", "claude-code" in (ge.claude_ancestor(10, npm.get) or ""))
+        check("ancestry: an unreadable process list fails closed",
+              ge.claude_ancestor(10, lambda p: None) == "unverifiable")
+        detached = {10: (1, "python3 groundwork_engine.py approve")}  # double fork / setsid: reparented to pid 1
+        check("ancestry, documented limit: a detached process reads as no Claude ancestor",
+              ge.claude_ancestor(10, detached.get) is None)
+        n = len(sb.log(rid))
+        ge.human_check = lambda: "approve runs only in a person's own terminal"
+        try:
+            ok, msg, _ = ge.approve(sb.root, rid, "nope", A1)
+        finally:
+            ge.human_check = lambda: None
+        check("a refused approve is logged even when the step does not exist",
+              not ok and len(sb.log(rid)) == n + 1 and sb.log(rid)[-1]["refused"], msg)
+        ok, msg, _ = ge.approve(sb.root, rid, "approval", A1, "looks right")
+        ap = sb.run(rid)["steps"]["approval"].get("approval", {})
+        check("a person's approve completes the step, bound to the fingerprint",
+              ok and ap.get("fp") == gt.fingerprint(sb.root, {}) and ap.get("by"), msg)
+    finish()
+
+
+def test_completion_requires_every_gate() -> None:
+    print("completion: COMPLETED only when every step is COMPLETED and completion_problems is empty")
+    with Sandbox() as sb:
+        ok, _m, run = ge.start(sb.root, "dev-ops", "DEMO-10", A1)
+        rid = run["run_id"]
+        sb.plan("DEMO-10", done=False)
+        work(sb, rid, "ticket")
+        work(sb, rid, "plan")
+        ok, msg = work(sb, rid, "implement")
+        check("implement refused while tasks.md is unchecked", not ok and "tasks.md" in msg, msg)
+        sb.plan("DEMO-10", done=True)
+        ok, msg, _ = ge.submit(sb.root, rid, "implement", A1, "done", ["ref:implement"])
+        check("implement completes once tasks.md is checked", ok, msg)
+        sb.verified("DEMO-10")
+        work(sb, rid, "validate")
+        sb.reviewed("DEMO-10")
+        work(sb, rid, "review")
+        check("run not COMPLETED before approval", sb.run(rid)["state"] != ge.COMPLETED)
+        ge.approve(sb.root, rid, "approval", A1)
+        check("run not COMPLETED before the last step", sb.run(rid)["state"] != ge.COMPLETED)
+        ge.claim(sb.root, rid, "pr", A1)
+        sb.plan("DEMO-10", done=False)  # the plan reopened: completion_problems is no longer empty
+        ok, msg, run = ge.submit(sb.root, rid, "pr", A1, "PR body written")
+        check("all steps COMPLETED but completion_problems not empty -> run BLOCKED, refusal logged",
+              run["state"] == ge.BLOCKED and any(e["to"] == ge.COMPLETED and e["refused"] and e["entity"] == "run"
+                                                 for e in sb.log(rid))
+              and gt.is_open(gt.load_task(sb.root, "DEMO-10")), run["state"])
+        sb.plan("DEMO-10", done=True)
+        ok, msg, run = ge.status(sb.root, rid, A1)
+        check("run COMPLETED once the conditions hold, and the ledger task completed",
+              run["state"] == ge.COMPLETED and gt.load_task(sb.root, "DEMO-10")["state"] == gt.COMPLETE, run["state"])
+        ok, msg, _ = ge.claim(sb.root, rid, "ticket", A1)
+        check("nothing moves after COMPLETED", not ok, msg)
+        summary = ge.runs_summary(sb.root)
+        r0 = summary["runs"][0]
+        check("runs_summary: plain dict from persisted state",
+              summary["totals"]["runs"] == 1 and r0["state"] == ge.COMPLETED and r0["progress"] == 1.0
+              and r0["steps_completed"] == r0["steps_total"] == 7 and json.dumps(summary), json.dumps(r0)[:300])
+        d = ge.diagram(run["definition"], run)
+        check("diagram: Mermaid state machine and dependency graph with live state classes",
+              "stateDiagram-v2" in d and "flowchart LR" in d and "s_validate --> s_review" in d
+              and "class s_pr COMPLETED" in d and "AWAITING_APPROVAL --> COMPLETED" in d, d[:300])
+    finish()
+
+
+def test_cli_wiring() -> None:
+    print("cli: `groundwork workflow` dispatches to the engine")
+    with Sandbox() as sb:
+        env = {**os.environ}
+        r = subprocess.run([sys.executable, str(CLI), "workflow", "start", "dev-ops", "--task", "DEMO-11", "--json"],
+                           cwd=sb.repo, capture_output=True, text=True, env=env, timeout=120)
+        data = json.loads(r.stdout or "{}")
+        check("start --json returns the run", r.returncode == 0 and data.get("run", {}).get("state") == ge.READY,
+              r.stderr)
+        r = subprocess.run([sys.executable, str(CLI), "workflow", "next", "--json"], cwd=sb.repo, capture_output=True,
+                           text=True, env=env, timeout=120)
+        check("next --json lists the first step", [s["step"] for s in json.loads(r.stdout)["steps"]] == ["ticket"],
+              r.stdout[:200])
+        r = subprocess.run([sys.executable, str(CLI), "workflow", "diagram", "dev-ops"], cwd=sb.repo,
+                           capture_output=True, text=True, env=env, timeout=60)
+        check("diagram of a definition prints Mermaid", r.returncode == 0 and "stateDiagram-v2" in r.stdout)
+        r = subprocess.run([sys.executable, str(CLI), "--help"], capture_output=True, text=True, timeout=60)
+        check("groundwork --help lists workflow", "workflow" in r.stdout)
+    finish()
+
+
+if __name__ == "__main__":
+    for test in (test_definitions_and_schema, test_transition_table, test_scheduling_and_claims,
+                 test_failed_validation_and_retry_limit, test_stale_review_after_code_change, test_interrupt_and_resume,
+                 test_idempotent_submit, test_approval_is_human_only, test_completion_requires_every_gate,
+                 test_cli_wiring):
+        try:
+            test()
+        except AssertionError:
+            pass
+    print(f"\n{PASS} passed, {FAIL} failed")
+    sys.exit(1 if FAIL else 0)

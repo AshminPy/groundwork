@@ -481,6 +481,36 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     return {"action": "created", "tasks": [task], "root": root, "openspec": status}
 
 
+def create_task(root: str, key: str, title: str, tier: str, session_id: str = "", source: str = "workflow") -> dict:
+    """Record a task with the same shape as intake(), for a caller that already knows the key and tier (the workflow
+    engine). Returns the existing record when the key is already open; a closed record is kept as intake() keeps it."""
+    if tier not in (MATERIAL, STANDARD):
+        raise ValueError(f"not a tier: {tier!r}")
+    task_file(root, key)  # validates the key
+    with locked(root):
+        current = load_task(root, key)
+        if current and is_open(current):
+            return current
+        if current:
+            os.replace(task_file(root, key), ledger_dir(root) / f"{key}.closed-{int(now())}.json")
+        title = clip(title or key, 120)
+        task = {
+            "schema": SCHEMA, "key": key, "title": title, "mission": clip(title, MAX_MISSION), "tier": tier,
+            "risk": {"level": "high" if tier == MATERIAL else "low", "categories": [], "signals": []},
+            "checklist": [], "repo_root": os.path.abspath(root), "session_id": session_id, "state": OPEN,
+            "created_at": now(), "blockers": [],
+            "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
+        }
+        if tier == MATERIAL:
+            task["change"] = _new_change_name(root, key, title)
+            task["openspec_intake"] = ensure_openspec_change(root, task["change"])
+        head = (git(root, "rev-parse", "HEAD") or "").strip()
+        task["base_commit"] = head or EMPTY_TREE
+        add_history(task, "intake", f"{tier} task recorded by {clip(source, 40)}")
+        save_task(root, task)
+    return task
+
+
 def _new_change_name(root: str, key: str, title: str) -> str:
     changes = changes_root(root)
 

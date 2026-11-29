@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AshminPy/groundwork/blob/main/workflows/schema.json",
+  "title": "Groundwork workflow definition",
+  "description": "A workflow is a DAG of steps. hooks/groundwork_engine.py validates every definition against this schema, then checks ids, needs, cycles and kind-specific criteria.",
+  "type": "object",
+  "required": ["name", "version", "title", "tier", "steps"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$"},
+    "version": {"type": "integer", "minimum": 1},
+    "title": {"type": "string", "minLength": 1},
+    "description": {"type": "string"},
+    "tier": {"enum": ["MATERIAL", "STANDARD"]},
+    "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "required": ["id", "kind", "title", "owner", "needs", "acceptance", "retry", "timeout_s"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,40}$"},
+        "kind": {"enum": ["work", "validate", "review", "approval"]},
+        "title": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "owner": {"type": "string", "minLength": 1},
+        "needs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,40}$"}},
+        "acceptance": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/criterion"}},
+        "retry": {
+          "type": "object",
+          "required": ["max", "idempotent"],
+          "additionalProperties": false,
+          "properties": {
+            "max": {"type": "integer", "minimum": 0, "maximum": 10},
+            "idempotent": {"type": "boolean"}
+          }
+        },
+        "timeout_s": {"type": "integer", "minimum": 60, "maximum": 86400}
+      }
+    },
+    "criterion": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["submission", "openspec_tasks", "verification", "command", "review", "approval"]},
+        "run": {"type": "string", "minLength": 3},
+        "description": {"type": "string"}
+      }
+    }
+  }
+}

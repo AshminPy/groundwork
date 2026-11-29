@@ -1422,10 +1422,143 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     return False
 
 
+ENGINE_SCRIPTS = {"groundwork_engine.py", "groundwork_engine", "groundwork_cli.py", "groundwork"}
+# Environment markers the engine's own human check reads; a command that sets, unsets or clears them is not run
+# by Claude without the user (openspec/changes/cloudops-platform-mvp/ 9.5).
+APPROVAL_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")
+ENV_CLEAR_RE = re.compile(r"(?:^|[\s;&|(`])(?:env\s+(?:-[A-Za-z0-9]*i[A-Za-z0-9]*\b|--ignore-environment\b|-\s)|"
+                          r"exec\s+-[A-Za-z]*c[A-Za-z]*\b)")
+NAMES_CLI_RE = re.compile(r"\b(?:approve|workflow|groundwork\w*)\b")
+_MARKERS = "|".join(APPROVAL_MARKERS)
+# a marker assigned (NAME=…, export NAME=…), unset (unset / env -u / --unset) or exported away (export -n);
+# merely reading one (`echo $CLAUDE_PID`, `env | grep CLAUDECODE`) is not a change
+MARKER_CHANGE_RE = re.compile(rf"(?<![A-Za-z0-9_$])(?:{_MARKERS})=|\bunset\b[^;&|\n]*\b(?:{_MARKERS})\b|"
+                              rf"(?:-u\s*|--unset[=\s]+)(?:{_MARKERS})\b|"
+                              rf"\b(?:export|declare|typeset|local|readonly)\b[^;&|\n]*\b(?:{_MARKERS})\b")
+# programs that run a command string they are given (a new terminal, session or login): their string arguments are
+# checked as commands
+LAUNCHERS = {"script", "tmux", "screen", "osascript", "ssh", "su", "sudo", "doas", "nohup", "setsid", "timeout",
+             "watch", "env", "exec", "expect", "nice", "flock", "parallel", "unbuffer", "time", "xargs", "open"}
+WORD_RE = re.compile(r"\b(?:approve|workflow)\b")
+
+
+def workflow_approve(cmd: str, cwd: str = "", depth: int = 0) -> str | None:
+    """Why the command may approve a workflow step, or None. Approval is a person's act in their own terminal, so
+    Claude's command tools never run it. Matched on parsed words (quotes and escapes removed), anywhere in a segment
+    (wrappers such as env, timeout, script, xargs), inside `sh -c` / `eval` / shell and interpreter here-documents
+    and shell script files; a command built from variables or fed to a shell on stdin that names the workflow CLI
+    fails closed, and so does one that changes Claude Code's environment markers."""
+    if depth > 3:
+        return "the command nests shells too deeply to check" if NAMES_CLI_RE.search(cmd) else None
+    if MARKER_CHANGE_RE.search(cmd) or ENV_CLEAR_RE.search(cmd):
+        return "the command changes or clears Claude Code's environment markers"
+    segs = split_segments(cmd)
+    if segs is None:
+        # unparseable commands that do not name the workflow CLI go on to check_command's own prompt
+        return "the command could not be parsed and names the workflow CLI" if NAMES_CLI_RE.search(cmd) else None
+    for sub in substitutions(cmd) or []:  # $(…), backticks and <(…) run as commands, quoted or not
+        why = workflow_approve(sub, cwd, depth + 1)
+        if why:
+            return why
+    bodies = heredoc_bodies(cmd)
+    stdin_fed = False
+    for k, s in enumerate(segs):
+        words = s["argv"]
+        if not words:
+            continue
+        # the engine or CLI as a word (the program run, or the command a wrapper such as env, timeout, script or
+        # xargs runs), followed later by the exact word `approve`; readers name a path first (`grep approve x.py`)
+        cli = next((i for i, w in enumerate(words) if os.path.basename(w) in ENGINE_SCRIPTS), None)
+        if cli is not None and "approve" in words[cli + 1:]:
+            return "the command runs `groundwork workflow approve`"
+        if os.path.basename(words[0]).startswith("python") and "-c" in words and any(
+                "groundwork_engine" in w and re.search(r"\bapprove\b", w) for w in words):
+            return "a Python one-liner calls the engine's approve"
+        # a program named by a variable or substitution (`$G workflow ...`), or variable words after the Groundwork
+        # CLI (`groundwork workflow ${A}ove`); a known program with variables (`gh workflow run x --ref $B`) is not it
+        dynamic = [i for i, w in enumerate(words) if "$" in w or "`" in w]
+        run_at = len(words) - len(unwrap_run(words) or words)
+        if (run_at in dynamic and "workflow" in words) or (cli is not None and any(i > cli for i in dynamic)):
+            return "the command builds a workflow command from variables or substitutions"
+        # an interpreter whose script is named by a variable, then `approve` (`python3 $gw approve r s`)
+        interp = next((i for i, w in enumerate(words) if re.match(r"^(?:python[\d.]*|perl|ruby|node)$",
+                                                                   os.path.basename(w))), None)
+        if interp is not None and any(i > interp and "approve" in words[i + 1:] for i in dynamic):
+            return "an interpreter runs a script named by a variable with `approve`"
+        if run_at in dynamic and any(i > run_at and "approve" in words[i + 1:] for i in dynamic):
+            return "a program named by a variable runs a script named by a variable with `approve`"
+        # `approve` right after a variable word (`$GW approve`, `script -q /dev/null $G approve`), or after a program
+        # word produced by a substitution (`$(command -v groundwork) workflow approve`)
+        if any(i + 1 < len(words) and words[i + 1] == "approve" for i in dynamic) or (
+                s["prev"] == ")" and "approve" in words):
+            return "the command runs `approve` through a variable or substitution"
+        # environment builtins with variable operands, or naming a marker once quotes are removed
+        builtin = os.path.basename((unwrap_run(words) or words)[0])
+        if builtin in {"unset", "export", "declare", "typeset", "local", "readonly", "env"}:
+            # a variable *name* (`unset $v`), not a value (`export PATH=$PATH:/x`)
+            if builtin != "env" and any(not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]) for i in dynamic):
+                return f"`{builtin}` with variable names may change Claude Code's environment markers"
+            if any(m in w for w in words for m in APPROVAL_MARKERS):
+                return "the command changes Claude Code's environment markers"
+        if depth < 3 and os.path.basename(words[0]) in LAUNCHERS | SHELLS:
+            for w in words[1:]:
+                if any(c in w for c in " \t;|&") and not w.startswith("-"):
+                    # a script for another language (osascript `do script "..."`) names the command inside a string
+                    if re.search(r"\b(?:groundwork|groundwork_engine(?:\.py)?|groundwork_cli\.py)\b[^\n]*\bapprove\b", w):
+                        return "a launched command string runs `groundwork workflow approve`"
+                    why = workflow_approve(w, cwd, depth + 1)
+                    if why:
+                        return why
+        argv = unwrap_run(words) or words
+        name = os.path.basename(argv[0])
+        if name in SHELLS or name == "eval":
+            inner = " ".join(argv[1:]) if name == "eval" else _shell_command_arg(argv[1:])
+            if inner:
+                why = workflow_approve(inner, cwd, depth + 1)
+                if why:
+                    return why
+            elif inner == "" and not s["heredocs"] and s["prev"] in ("|", "|&"):
+                stdin_fed = True
+        if name in SHELLS or name.startswith("python") or name == "eval":
+            for i in s["heredocs"]:
+                body = bodies[i] if i < len(bodies) else ""
+                why = workflow_approve(body, cwd, depth + 1) if name in SHELLS else (
+                    "a here-document runs the workflow engine" if "approve" in body and
+                    ("groundwork_engine" in body or "workflow" in body) else None)
+                if why:
+                    return why
+        for w in argv:
+            path = w if os.path.isabs(w) else os.path.join(cwd or os.getcwd(), w)
+            try:
+                if not os.path.isfile(path) or os.path.getsize(path) > 200_000:
+                    continue
+                script = (name in SHELLS and w != argv[0]) or (w == argv[0] and "/" in w)
+                text = Path(path).read_text(errors="replace") if script else ""
+            except OSError:
+                continue
+            if "\0" in text:
+                continue
+            if text:
+                why = workflow_approve(text, os.path.dirname(path), depth + 1)
+                if why:
+                    return f"{why} (inside {w})"
+    if stdin_fed and WORD_RE.search(cmd):
+        return "a shell reads commands from a pipe that names the workflow CLI"
+    return None
+
+
 def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    if tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
+        try:
+            why = workflow_approve(ti["command"], cwd)
+        except Exception:
+            why = "the approval check failed" if "appr" in ti["command"] else None
+        if why:
+            deny(f"Groundwork: workflow approval is a person's decision ({why}). Claude Code never runs "
+                 "`groundwork workflow approve`; ask the user to run it in their own terminal.")
     try:
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
