@@ -766,6 +766,7 @@
     {
       "consumers": [
         "/agent-team",
+        "/dev-ops",
         "/solution-design"
       ],
       "dependencies": [],

@@ -54,4 +54,4 @@ EVIDENCE: The ledger already provides locked I/O, history, fingerprint-bound evi
 WHY: This reuses proven evidence and lock code and adds explicit transitions and a DAG. Temporal, Airflow or an Argo-style engine would add a server and a dependency for a per-engineer local tool, with no requirement that needs one.
 TRADEOFFS: Single-machine only; runs are not shared across engineers until a central store exists (future).
 VALIDATION METHOD: Transition-table tests, gate tests and interruption tests; a live dev-ops run.
-UNCERTAINTY: Approval-from-human is enforced by denying the approve command on Claude's Bash tool. A determined user-side bypass is possible, and that is a local limitation, documented as such.
+UNCERTAINTY: Approval is a local deterrent, not a guarantee. The approve command is refused inside a Claude Code session (hook deny plus an engine-side environment and process-ancestry check), but a program Claude starts could detach from the process tree, clear its environment and pass every check. Only an OS authentication prompt would make approval human-only; that is an open owner decision.

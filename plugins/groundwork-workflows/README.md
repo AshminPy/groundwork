@@ -6,9 +6,9 @@ Claude Code plugin with the CloudOps workflow commands. Each command is a thin e
 
 | Command | Purpose | Engine workflow |
 |---|---|---|
-| `/groundwork-workflows:dev-ops` | ticket → pattern → plan → human approval → Terraform → validate → review → PR body | `dev-ops` (intake, pattern, plan, approve-plan, implement, validate, review, pr) |
+| `/groundwork-workflows:dev-ops` | ticket and pattern → plan → Terraform → validate → review → human approval → PR body | `dev-ops` (ticket, plan, implement, validate, review, approval, pr) |
 | `/groundwork-workflows:gke-factory` | alias of `dev-ops` for GKE onboarding | `dev-ops` |
-| `/groundwork-workflows:sre-agent` | read-only Kubernetes investigation via `groundwork-gateway` MCP tools → RCA | `sre-agent` (intake, collect, correlate, hypotheses, rca, review) |
+| `/groundwork-workflows:sre-agent` | read-only Kubernetes investigation via `groundwork-gateway` MCP tools → RCA | `sre-agent` (scope, evidence, hypotheses, rca, review) |
 | `/groundwork-workflows:solution-design` | DESIGN playbook with `ecc:architect` | `solution-design` |
 | `/groundwork-workflows:agent-team` | native Agent Team (subagent fallback) for independent workstreams | `agent-team` |
 | `/groundwork-workflows:aws-readonly` | AWS questions with `describe-*` / `list-*` / `get-*` only | `aws-readonly` |

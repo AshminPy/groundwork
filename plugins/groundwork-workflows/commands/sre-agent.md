@@ -28,10 +28,9 @@ Steps, in the order the engine returns them:
 
 | Step | Work | Evidence for `submit` |
 |---|---|---|
-| `intake` | Use the task key from the run start (no second intake). State expected vs actual behaviour and scope (namespace, workload). | task key |
-| `collect` | Gather with the gateway tools: workload and pod status, events, describe output, current and previous logs, rollout status. One row per observation: source, tool + arguments, observation, timestamp. | evidence table |
-| `correlate` | Line up timings and dependencies (config, secrets references, images, probes, rollouts). Mark each link FACT or INFERENCE. | correlation notes |
-| `hypotheses` | List plausible causes. For each: the check that could disprove it, the result, and ACCEPTED or REJECTED with the evidence row. A symptom (CrashLoopBackOff, 502, OOMKilled) is never a cause. | hypothesis table |
+| `scope` | Use the task key from the run start (no second intake). State the symptom, expected vs actual behaviour, the affected service (namespace, workload) and the time window. | task key |
+| `evidence` | Gather with the gateway tools: workload and pod status, events, describe output, current and previous logs, rollout status. One row per observation: source, tool + arguments, observation, timestamp. | evidence table |
+| `hypotheses` | First line up timings and dependencies (config, secret references, images, probes, rollouts), marking each link FACT or INFERENCE. Then list plausible causes. For each: the check that could disprove it, the result, and ACCEPTED or REJECTED with the evidence row. A symptom (CrashLoopBackOff, 502, OOMKilled) is never a cause. | correlation notes + hypothesis table |
 | `rca` | Run the `groundwork-workflows:write-docs` skill, kind `rca`, output `rca/<task key>.md`. Root cause only with a full evidence chain; otherwise LIKELY ROOT CAUSE and the gap. | report path |
 | `review` | Run the `groundwork-workflows:independent-review` skill on the RCA report (evidence chain, not code). | REVIEW RESULT `Reviewed:` fingerprint |
 

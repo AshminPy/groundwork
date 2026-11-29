@@ -14,13 +14,12 @@ Start: run the `groundwork-workflows:run-workflow` skill with workflow `dev-ops`
 
 | Step | Work | Evidence for `submit` |
 |---|---|---|
-| `intake` | Read the ticket. Use the task key from the run start (no second intake). List requirements and acceptance criteria. Ask one question only if a requirement is missing and the repo cannot answer it. | ticket path + task key |
-| `pattern` | Read the candidate patterns. Pick the one whose applicability matches the ticket; state why, and which inputs and limitations apply. If none fits, fail the step with the reason. | pattern path + version |
-| `plan` | Plan with `ecc:planner` (Agent tool, `model: opus`): files to change, variables, validation commands, rollback. Keep to existing module conventions in the infra dir. | plan text or file path |
-| `approve-plan` | Human-only. Stop and show the user the exact `groundwork workflow approve approve-plan` command to run in their own terminal. Wait. | (set by the engine) |
-| `implement` | Make the smallest Terraform change in the infra dir that meets the plan. No real backends, no credentials, no `apply`. | changed file list |
-| `validate` | Run the `groundwork-workflows:validate-infra` skill on the infra dir. | check table |
+| `ticket` | Read the ticket. Use the task key from the run start (no second intake). List requirements and acceptance criteria. Read the candidate patterns and pick the one whose applicability matches the ticket; state why, and which inputs and limitations apply. If none fits, fail the step with the reason. Ask one question only if a requirement is missing and the repo cannot answer it. | ticket path, pattern path + version |
+| `plan` | Plan with `ecc:planner` (Agent tool, `model: opus`) and write it as the task's OpenSpec change: proposal, design and `tasks.md`, with a `## Verification` section listing the exact checks (for example `terraform fmt -check`, `terraform validate`, `tflint`). Keep to existing module conventions in the infra dir. | OpenSpec change path |
+| `implement` | Make the smallest Terraform change in the infra dir that meets the plan, and check off every task in `tasks.md`. No real backends, no credentials, no `apply`. | changed file list |
+| `validate` | Run the `groundwork-workflows:validate-infra` skill on the infra dir. The engine completes this step only when every `## Verification` command passed on the current code. | check table |
 | `review` | Run the `groundwork-workflows:independent-review` skill. Add `ecc:security-reviewer` when IAM, network or secrets are touched. | REVIEW RESULT `Reviewed:` fingerprint |
+| `approval` | Human-only. Stop and show the user the exact `groundwork workflow approve <RUN> approval` command to run in their own terminal. Wait. | (set by the engine) |
 | `pr` | Run the `groundwork-workflows:write-docs` skill, kind `pr-body`, output `<infra dir>/PR_BODY.md`, ending with the reviewer's REVIEW RESULT block verbatim. Commit locally only if the user asked. Never push or open a PR. | PR body path |
 
 Finish with `groundwork workflow status` and a compact report: result, the three key facts, evidence, and the one next action (normally: owner reviews the PR body and pushes).

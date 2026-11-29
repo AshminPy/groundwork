@@ -399,15 +399,15 @@ sequenceDiagram
   TG-->>CC: task recorded in the ledger (tier, OpenSpec intake)
   CC->>ENG: workflow start dev-ops --task KEY, then next / claim per step
   CC->>PAT: read pattern, check applicability and limits
-  CC->>PL: plan files, variables, validation, rollback
-  ENG-->>Eng: approve-plan is human-only: run the approve command in your own terminal
-  Eng->>ENG: groundwork workflow approve approve-plan
+  CC->>PL: plan as an OpenSpec change with a Verification section
   CC->>CC: implement the smallest Terraform change (Edit)
   CC->>TG: PreToolUse on every tool call (sensitive actions ask the owner)
   CC->>VI: terraform fmt -check, validate, tflint
   VI-->>ENG: submit validate with passing evidence on the current fingerprint
   CC->>RV: fresh-context review, REVIEW RESULT with Reviewed fingerprint
   RV-->>ENG: submit review (Must-fix 0 required)
+  ENG-->>Eng: approval is human-only: run the approve command in your own terminal
+  Eng->>ENG: groundwork workflow approve RUN approval
   CC->>CC: write-docs: PR body ending with the REVIEW RESULT block
   CC->>MR: Stop: blocks finishing if review is missing or stale
   CC->>TEL: Stop and PostToolUse records (observed vs declared)

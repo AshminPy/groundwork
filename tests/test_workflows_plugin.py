@@ -21,9 +21,10 @@ SKILLS = ["run-workflow", "validate-infra", "independent-review", "write-docs"]
 ENGINE_WORKFLOW = {"dev-ops": "dev-ops", "sre-agent": "sre-agent", "solution-design": "solution-design",
                    "agent-team": "agent-team", "aws-readonly": "aws-readonly"}
 STEP_IDS = {
-    "dev-ops": ["intake", "pattern", "plan", "approve-plan", "implement", "validate", "review", "pr"],
-    "sre-agent": ["intake", "collect", "correlate", "hypotheses", "rca", "review"],
+    "dev-ops": ["ticket", "plan", "implement", "validate", "review", "approval", "pr"],
+    "sre-agent": ["scope", "evidence", "hypotheses", "rca", "review"],
 }
+WORKFLOWS_DIR = REPO_ROOT / "workflows"
 GATEWAY_READ_TOOLS = [f"mcp__groundwork-gateway__{t}" for t in
                       ("k8s_get", "k8s_describe", "k8s_logs", "k8s_events", "k8s_rollout_status")]
 
@@ -96,6 +97,11 @@ def test_commands_and_skills() -> None:
         check(f"command {name} routes into a playbook", "~/.claude/groundwork/playbooks/" in body)
         for step in STEP_IDS.get(name, []):
             check(f"command {name} names step {step}", f"| `{step}` |" in body)
+        definition = WORKFLOWS_DIR / f"{ENGINE_WORKFLOW[name]}.json"
+        if name in STEP_IDS and definition.is_file():
+            engine_ids = [s["id"] for s in json.loads(definition.read_text())["steps"]]
+            check(f"command {name} step table matches the engine definition", engine_ids == STEP_IDS[name],
+                  f"engine {engine_ids} vs command {STEP_IDS[name]}")
     for name in SKILLS:
         path = PLUGIN / "skills" / name / "SKILL.md"
         check(f"skill {name} exists", path.is_file())
