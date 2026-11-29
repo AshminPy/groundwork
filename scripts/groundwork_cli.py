@@ -68,6 +68,11 @@ INSTALLED_POLICY_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_policy.py"
 # `task` is the same kind of pass-through to the task ledger (openspec/changes/add-task-lifecycle-gate/). It lives in
 # hooks/ because the task gate hook imports it as a sibling module; one installed copy serves both.
 INSTALLED_TASKS_PY = CLAUDE_DIR / "hooks" / "groundwork_tasks.py"
+# `workflow` is the same kind of pass-through to the workflow state engine (openspec/changes/cloudops-platform-mvp/,
+# section 9), which imports the task ledger as a sibling module. From a repository clone the clone's own engine runs;
+# installed, the installed copy does.
+CLONE_ENGINE_PY = Path(__file__).resolve().parent.parent / "hooks" / "groundwork_engine.py"
+INSTALLED_ENGINE_PY = CLAUDE_DIR / "hooks" / "groundwork_engine.py"
 
 
 def _read_version() -> str | None:
@@ -190,6 +195,16 @@ def cmd_task(extra_argv: list[str]) -> int:
     return result.returncode
 
 
+def cmd_workflow(extra_argv: list[str]) -> int:
+    engine = CLONE_ENGINE_PY if CLONE_ENGINE_PY.is_file() else INSTALLED_ENGINE_PY
+    if not engine.exists():
+        print(f"workflow: {INSTALLED_ENGINE_PY} not found — is Groundwork installed? "
+              "(re-run install.sh, or run hooks/groundwork_engine.py directly from a repo clone)", file=sys.stderr)
+        return 1
+    result = subprocess.run([sys.executable, str(engine), *extra_argv])
+    return result.returncode
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="groundwork",
@@ -254,6 +269,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="central permission policy: show/doctor/apply/managed (see 'groundwork policy --help')",
         add_help=False,
     )
+    sub.add_parser(
+        "workflow",
+        help="workflow state engine: list/start/status/next/claim/submit/fail/approve/resume/cancel/diagram "
+             "(see 'groundwork workflow --help')",
+        add_help=False,
+    )
     return parser
 
 
@@ -279,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_task(argv[1:])
     if argv and argv[0] == "policy":
         return cmd_policy(argv[1:])
+    if argv and argv[0] == "workflow":
+        return cmd_workflow(argv[1:])
     if argv and argv[0] == "usage":
         return cmd_usage(argv[1:])
     parser = build_parser()

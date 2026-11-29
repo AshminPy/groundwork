@@ -1,0 +1,108 @@
+{
+  "$schema": "./schema.json",
+  "name": "aws-readonly",
+  "version": 1,
+  "title": "Read-only AWS inventory or question",
+  "description": "Read-only aws CLI verbs only (describe, list, get); no changes.",
+  "tier": "STANDARD",
+  "steps": [
+    {
+      "id": "scope",
+      "kind": "work",
+      "title": "Record the question, the account and the region",
+      "owner": "cloud-engineer",
+      "needs": [],
+      "acceptance": [
+        {
+          "type": "submission"
+        }
+      ],
+      "retry": {
+        "max": 1,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "query",
+      "kind": "work",
+      "title": "Run read-only aws CLI queries and keep the output as evidence",
+      "owner": "cloud-engineer",
+      "needs": [
+        "scope"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        }
+      ],
+      "retry": {
+        "max": 2,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "report",
+      "kind": "work",
+      "title": "Answer with the evidence table",
+      "owner": "cloud-engineer",
+      "needs": [
+        "query"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        }
+      ],
+      "retry": {
+        "max": 1,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "review",
+      "kind": "review",
+      "title": "Independent review of the answer, Must-fix 0",
+      "owner": "ecc:code-reviewer",
+      "needs": [
+        "report"
+      ],
+      "acceptance": [
+        {
+          "type": "review",
+          "description": "REVIEW RESULT with Must-fix 0 on the current code"
+        }
+      ],
+      "retry": {
+        "max": 3,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "knowledge-note",
+      "kind": "work",
+      "title": "Write or update the task's knowledge note with the full context of this run",
+      "owner": "write-docs",
+      "needs": [
+        "review"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        },
+        {
+          "type": "knowledge_note",
+          "description": "a note in a configured knowledge-note folder mentions the task key and run id and was updated during this run"
+        }
+      ],
+      "retry": {
+        "max": 2,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    }
+  ]
+}

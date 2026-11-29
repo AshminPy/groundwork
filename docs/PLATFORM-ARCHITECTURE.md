@@ -68,7 +68,7 @@ Component counts per layer and kind:
 | Kind | Layer | Implemented | Planned |
 |---|---|---|---|
 | Native capabilities | 1 Native Claude Code | 19 | 0 |
-| State engine | 2 Governance | 0 | 1 |
+| State engine | 2 Governance | 1 | 0 |
 | Hooks | 2 Governance | 8 | 0 |
 | Hook libraries | 2 Governance | 3 | 0 |
 | Playbooks | 2 Governance | 10 | 0 |
@@ -81,10 +81,10 @@ Component counts per layer and kind:
 | Plugins | 5 Workflows | 1 | 0 |
 | Routines | 5 Workflows | 6 | 0 |
 | Skills | 5 Workflows | 10 | 0 |
-| Workflow definitions | 5 Workflows | 0 | 1 |
-| CLI subcommands | 6 Observability | 11 | 0 |
+| Workflow definitions | 5 Workflows | 5 | 0 |
+| CLI subcommands | 6 Observability | 12 | 0 |
 | Scripts | 6 Observability | 15 | 0 |
-| Telemetry and runtime state | 6 Observability | 20 | 0 |
+| Telemetry and runtime state | 6 Observability | 21 | 0 |
 
 OpenSpec plan progress (checkboxes in `openspec/changes/cloudops-platform-mvp/tasks.md`; ticked means the plan says done, not that it was verified):
 
@@ -111,14 +111,14 @@ flowchart LR
   repo["groundwork/ (source repository)"]
   repo --> d_rules["rules/<br/>5 built, 0 planned<br/>on disk"]:::L2
   repo --> d_playbooks["playbooks/<br/>10 built, 0 planned<br/>on disk"]:::L2
-  repo --> d_hooks["hooks/<br/>19 built, 1 planned<br/>on disk"]:::L2
+  repo --> d_hooks["hooks/<br/>21 built, 0 planned<br/>on disk"]:::L2
   repo --> d_policy["policy/<br/>2 built, 0 planned<br/>on disk"]:::L2
-  repo --> d_workflows["workflows/<br/>0 built, 1 planned<br/>planned"]:::L5p
+  repo --> d_workflows["workflows/<br/>5 built, 0 planned<br/>on disk"]:::L5
   repo --> d_plugins["plugins/<br/>12 built, 0 planned<br/>on disk"]:::L5
   repo --> d__claude_plugin[".claude-plugin/<br/>0 built, 0 planned<br/>on disk"]:::L5
   repo --> d_intelligence["intelligence/<br/>2 built, 0 planned<br/>on disk"]:::L4
   repo --> d_gateway["gateway/<br/>10 built, 0 planned<br/>on disk"]:::L3
-  repo --> d_scripts["scripts/<br/>84 built, 0 planned<br/>on disk"]:::L6
+  repo --> d_scripts["scripts/<br/>85 built, 0 planned<br/>on disk"]:::L6
   repo --> d_docs["docs/<br/>19 built, 0 planned<br/>on disk"]:::L6
   repo --> d_tests["tests/<br/>0 built, 0 planned<br/>on disk"]:::L6
   repo --> d_openspec["openspec/<br/>0 built, 0 planned<br/>on disk"]:::L6
@@ -142,14 +142,14 @@ flowchart LR
 |---|---|---|---|---|---|---|
 | `rules/` | 2 Governance | on disk (5 components) | always-loaded rule files | one engineering contract for every session | every session start | every playbook, hook and workflow |
 | `playbooks/` | 2 Governance | on disk (10 components) | task-category playbooks | consistent handling per kind of request | when routing selects a category | rules/task-routing.md, workflow commands |
-| `hooks/` | 2 Governance | on disk (19 components) | hook scripts plus shared libraries | deterministic enforcement the model cannot skip | on Claude Code hook events | settings.json wiring from scripts/merge_settings.py |
+| `hooks/` | 2 Governance | on disk (21 components) | hook scripts plus shared libraries | deterministic enforcement the model cannot skip | on Claude Code hook events | settings.json wiring from scripts/merge_settings.py |
 | `policy/` | 2 Governance | on disk (2 components) | central policy (deny list, company and personal layers) | one policy for all engineers | install and policy checks | setup.sh, managed settings |
-| `workflows/` | 5 Workflows | planned (1 items) | workflow definitions for the state engine | explicit, resumable steps with gates | groundwork workflow start | hooks/groundwork_engine.py, plugin commands |
+| `workflows/` | 5 Workflows | on disk (5 components) | workflow definitions for the state engine | explicit, resumable steps with gates | groundwork workflow start | hooks/groundwork_engine.py, plugin commands |
 | `plugins/` | 5 Workflows | on disk (12 components) | the groundwork-workflows plugin: commands and skills | shared entry points for repeatable CloudOps work | engineer types a slash command | playbooks, gateway, patterns |
 | `.claude-plugin/` | 5 Workflows | on disk (0 components) | marketplace manifest | lets Claude Code install the plugin from this repository | plugin install and update | setup.sh |
 | `intelligence/` | 4 Intelligence | on disk (2 components) | pattern schema and synthetic demo patterns | approved patterns with source and limits | read by workflow commands | /dev-ops, scripts/groundwork_patterns.py |
 | `gateway/` | 3 Gateway | on disk (10 components) | MCP server, operation registry, adapters | one audited, default-deny path to infrastructure | Claude Code starts it over stdio | /sre-agent, guard hook, audit log |
-| `scripts/` | 6 Observability | on disk (84 components) | installer helpers, CLI, dashboard, routines, inventory | install, operate and observe the platform | install, CLI, launchd or by hand | install.sh, setup.sh |
+| `scripts/` | 6 Observability | on disk (85 components) | installer helpers, CLI, dashboard, routines, inventory | install, operate and observe the platform | install, CLI, launchd or by hand | install.sh, setup.sh |
 | `docs/` | 6 Observability | on disk (19 components) | architecture, inventory, operations docs | one entry point that matches the code | read by people; inventory regenerated on change | README, dashboard |
 | `tests/` | 6 Observability | on disk (0 components) | stdlib test files | prove behaviour before merge | before every commit and in CI | release process |
 | `openspec/` | 6 Observability | on disk (0 components) | change proposals, designs and task lists | decision record and plan | planning and review | planned items in the inventory |
@@ -168,7 +168,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 <!-- inventory:begin:governance -->
 | Name | Status | Trigger | Purpose | Source |
 |---|---|---|---|---|
-| `hooks/groundwork_engine.py` | planned | not built yet | planned in: 9. State engine — workstream ENGINE (branch `feat/engine`) | `hooks/groundwork_engine.py` |
+| `groundwork_engine` | implemented | `groundwork workflow ...` and the task-gate hook | Groundwork workflow state engine (openspec/changes/cloudops-platform-mvp/, section 9). | `hooks/groundwork_engine.py` |
 | `block_protected_push` | implemented | PreToolUse(matcher='Bash') | PreToolUse hook (matcher: Bash) — deny `git push` to protected branches and force-pushes. | `hooks/block_protected_push.py` |
 | `groundwork_brief` | implemented | PreCompact; SessionStart; Stop | SessionStart / PreCompact / Stop hook — per-task brief that survives compaction and new sessions. | `hooks/groundwork_brief.py` |
 | `groundwork_reply_check` | implemented | Stop; UserPromptSubmit | UserPromptSubmit / Stop hook — enforces the reply format of output-contract.md. | `hooks/groundwork_reply_check.py` |
@@ -270,7 +270,11 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `run-workflow` | implemented | model-invoked when the description matches, or by name | Drive a Groundwork workflow run through the deterministic state engine (start, next, claim, submit, fail, status). Used by every groundwork… | `plugins/groundwork-workflows/skills/run-workflow/SKILL.md` |
 | `validate-infra` | implemented | model-invoked when the description matches, or by name | Validate infrastructure code in a directory - terraform fmt -check, terraform validate, tflint, and kubeconform for Kubernetes manifests wh… | `plugins/groundwork-workflows/skills/validate-infra/SKILL.md` |
 | `write-docs` | implemented | model-invoked when the description matches, or by name | Write the closing document of a workflow (PR body, RCA report, design record, summary or knowledge note) in the Groundwork output contract … | `plugins/groundwork-workflows/skills/write-docs/SKILL.md` |
-| `workflows/schema.json` | planned | not built yet | planned in: 9. State engine — workstream ENGINE (branch `feat/engine`) | `workflows/schema.json` |
+| `agent-team` | implemented | `groundwork workflow start agent-team --task KEY` | Three independent workstreams after a shared plan; each teammate owns its own files. | `workflows/agent-team.json` |
+| `aws-readonly` | implemented | `groundwork workflow start aws-readonly --task KEY` | Read-only aws CLI verbs only (describe, list, get); no changes. | `workflows/aws-readonly.json` |
+| `dev-ops` | implemented | `groundwork workflow start dev-ops --task KEY` | Ticket -> pattern -> plan -> Terraform -> fmt/validate/tflint -> independent review -> human approval -> PR body. | `workflows/dev-ops.json` |
+| `solution-design` | implemented | `groundwork workflow start solution-design --task KEY` | Requirements and current-state research run in parallel; the design needs both. | `workflows/solution-design.json` |
+| `sre-agent` | implemented | `groundwork workflow start sre-agent --task KEY` | Gateway tools only; no remediation. Changes can only be requested through k8s_request_change. | `workflows/sre-agent.json` |
 <!-- inventory:end:skills-commands -->
 
 ### Gateway: MCP servers and registry operations
@@ -338,6 +342,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `groundwork update` | implemented | engineer runs `groundwork update` | check for, or install, a published Groundwork release (see 'groundwork update --help') | `scripts/groundwork_cli.py` |
 | `groundwork usage` | implemented | engineer runs `groundwork usage` | which sessions used the plan most in the last 5h or 7d (see 'groundwork usage --help') | `scripts/groundwork_cli.py` |
 | `groundwork version` | implemented | engineer runs `groundwork version` | print the installed Groundwork version | `scripts/groundwork_cli.py` |
+| `groundwork workflow` | implemented | engineer runs `groundwork workflow` | workflow state engine: list/start/status/next/claim/submit/fail/approve/resume/cancel/diagram (see 'groundwork workflow --help') | `scripts/groundwork_cli.py` |
 | `check_routing` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Live routing check — model-behaviour evidence, not a unit test. | `scripts/check_routing.py` |
 | `groundwork_config` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork 2.1 capability configuration — read/write/validate the one small, human-readable, no-secrets config file setup.sh's optional cap… | `scripts/groundwork_config.py` |
 | `groundwork_copilot` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork Copilot — read-only, context-aware help with a failure in YOUR terminal. | `scripts/groundwork_copilot.py` |
@@ -355,7 +360,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `unmerge_settings` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Reverse of merge_settings.py — removes exactly the entries Groundwork's installer added, leaving everything else in settings.json untouched… | `scripts/unmerge_settings.py` |
 | `~/.claude/groundwork/briefs` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
 | `~/.claude/groundwork/briefs/.asked` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
-| `~/.claude/groundwork/config.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_shared.py` |
+| `~/.claude/groundwork/config.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_engine.py` |
 | `~/.claude/groundwork/gateway/audit.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `gateway/audit.py` |
 | `~/.claude/groundwork/integrations/cache.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_integrations.py` |
 | `~/.claude/groundwork/inventory.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
@@ -373,6 +378,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `~/.claude/groundwork/telemetry/routines.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_routines.py` |
 | `~/.claude/groundwork/telemetry/tool_events.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_shared.py` |
 | `~/.claude/groundwork/telemetry/usage.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_telemetry.py` |
+| `~/.claude/groundwork/workflows` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_engine.py` |
 <!-- inventory:end:observability -->
 
 ## D. How the main flows run
@@ -527,7 +533,325 @@ sequenceDiagram
 Rendered by the state engine's own `diagram` command when `hooks/groundwork_engine.py` is present; otherwise a dependency graph is computed from each definition's `needs`. The main session re-runs the generator after merging the engine.
 
 <!-- inventory:begin:workflow-diagrams -->
-_No workflow definitions on disk yet (`workflows/*.json` is planned in section 9 of the OpenSpec tasks)._
+#### `agent-team`
+
+Source: `workflows/agent-team.json`; rendered by `python3 hooks/groundwork_engine.py diagram agent-team`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> READY
+    PENDING --> AWAITING_APPROVAL
+    PENDING --> BLOCKED
+    PENDING --> CANCELLED
+    READY --> PENDING
+    READY --> RUNNING
+    READY --> VALIDATING
+    READY --> REVIEWING
+    READY --> CANCELLED
+    RUNNING --> READY
+    RUNNING --> COMPLETED
+    RUNNING --> FAILED
+    RUNNING --> INTERRUPTED
+    RUNNING --> CANCELLED
+    VALIDATING --> READY
+    VALIDATING --> COMPLETED
+    VALIDATING --> FAILED
+    VALIDATING --> INTERRUPTED
+    VALIDATING --> CANCELLED
+    REVIEWING --> READY
+    REVIEWING --> COMPLETED
+    REVIEWING --> FAILED
+    REVIEWING --> INTERRUPTED
+    REVIEWING --> CANCELLED
+    AWAITING_APPROVAL --> PENDING
+    AWAITING_APPROVAL --> COMPLETED
+    AWAITING_APPROVAL --> CANCELLED
+    COMPLETED --> PENDING
+    COMPLETED --> READY
+    COMPLETED --> AWAITING_APPROVAL
+    BLOCKED --> CANCELLED
+    INTERRUPTED --> READY
+    INTERRUPTED --> FAILED
+    INTERRUPTED --> CANCELLED
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+```mermaid
+flowchart LR
+    s_plan["plan<br/>work · lead"]
+    s_workstream_a["workstream-a<br/>work · teammate-a"]
+    s_workstream_b["workstream-b<br/>work · teammate-b"]
+    s_workstream_c["workstream-c<br/>work · teammate-c"]
+    s_integrate["integrate<br/>work · lead"]
+    s_validate["validate<br/>validate · lead"]
+    s_review["review<br/>review · ecc:code-reviewer"]
+    s_approval["approval<br/>approval · owner"]
+    s_knowledge_note["knowledge-note<br/>work · write-docs"]
+    s_plan --> s_workstream_a
+    s_plan --> s_workstream_b
+    s_plan --> s_workstream_c
+    s_workstream_a --> s_integrate
+    s_workstream_b --> s_integrate
+    s_workstream_c --> s_integrate
+    s_integrate --> s_validate
+    s_validate --> s_review
+    s_review --> s_approval
+    s_approval --> s_knowledge_note
+```
+
+#### `aws-readonly`
+
+Source: `workflows/aws-readonly.json`; rendered by `python3 hooks/groundwork_engine.py diagram aws-readonly`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> READY
+    PENDING --> AWAITING_APPROVAL
+    PENDING --> BLOCKED
+    PENDING --> CANCELLED
+    READY --> PENDING
+    READY --> RUNNING
+    READY --> VALIDATING
+    READY --> REVIEWING
+    READY --> CANCELLED
+    RUNNING --> READY
+    RUNNING --> COMPLETED
+    RUNNING --> FAILED
+    RUNNING --> INTERRUPTED
+    RUNNING --> CANCELLED
+    VALIDATING --> READY
+    VALIDATING --> COMPLETED
+    VALIDATING --> FAILED
+    VALIDATING --> INTERRUPTED
+    VALIDATING --> CANCELLED
+    REVIEWING --> READY
+    REVIEWING --> COMPLETED
+    REVIEWING --> FAILED
+    REVIEWING --> INTERRUPTED
+    REVIEWING --> CANCELLED
+    AWAITING_APPROVAL --> PENDING
+    AWAITING_APPROVAL --> COMPLETED
+    AWAITING_APPROVAL --> CANCELLED
+    COMPLETED --> PENDING
+    COMPLETED --> READY
+    COMPLETED --> AWAITING_APPROVAL
+    BLOCKED --> CANCELLED
+    INTERRUPTED --> READY
+    INTERRUPTED --> FAILED
+    INTERRUPTED --> CANCELLED
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+```mermaid
+flowchart LR
+    s_scope["scope<br/>work · cloud-engineer"]
+    s_query["query<br/>work · cloud-engineer"]
+    s_report["report<br/>work · cloud-engineer"]
+    s_review["review<br/>review · ecc:code-reviewer"]
+    s_knowledge_note["knowledge-note<br/>work · write-docs"]
+    s_scope --> s_query
+    s_query --> s_report
+    s_report --> s_review
+    s_review --> s_knowledge_note
+```
+
+#### `dev-ops`
+
+Source: `workflows/dev-ops.json`; rendered by `python3 hooks/groundwork_engine.py diagram dev-ops`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> READY
+    PENDING --> AWAITING_APPROVAL
+    PENDING --> BLOCKED
+    PENDING --> CANCELLED
+    READY --> PENDING
+    READY --> RUNNING
+    READY --> VALIDATING
+    READY --> REVIEWING
+    READY --> CANCELLED
+    RUNNING --> READY
+    RUNNING --> COMPLETED
+    RUNNING --> FAILED
+    RUNNING --> INTERRUPTED
+    RUNNING --> CANCELLED
+    VALIDATING --> READY
+    VALIDATING --> COMPLETED
+    VALIDATING --> FAILED
+    VALIDATING --> INTERRUPTED
+    VALIDATING --> CANCELLED
+    REVIEWING --> READY
+    REVIEWING --> COMPLETED
+    REVIEWING --> FAILED
+    REVIEWING --> INTERRUPTED
+    REVIEWING --> CANCELLED
+    AWAITING_APPROVAL --> PENDING
+    AWAITING_APPROVAL --> COMPLETED
+    AWAITING_APPROVAL --> CANCELLED
+    COMPLETED --> PENDING
+    COMPLETED --> READY
+    COMPLETED --> AWAITING_APPROVAL
+    BLOCKED --> CANCELLED
+    INTERRUPTED --> READY
+    INTERRUPTED --> FAILED
+    INTERRUPTED --> CANCELLED
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+```mermaid
+flowchart LR
+    s_ticket["ticket<br/>work · ecc:planner"]
+    s_plan["plan<br/>work · ecc:planner"]
+    s_implement["implement<br/>work · infrastructure-engineer"]
+    s_validate["validate<br/>validate · infrastructure-engineer"]
+    s_review["review<br/>review · ecc:code-reviewer"]
+    s_approval["approval<br/>approval · owner"]
+    s_pr["pr<br/>work · delivery-engineer"]
+    s_knowledge_note["knowledge-note<br/>work · write-docs"]
+    s_ticket --> s_plan
+    s_plan --> s_implement
+    s_implement --> s_validate
+    s_validate --> s_review
+    s_review --> s_approval
+    s_approval --> s_pr
+    s_pr --> s_knowledge_note
+```
+
+#### `solution-design`
+
+Source: `workflows/solution-design.json`; rendered by `python3 hooks/groundwork_engine.py diagram solution-design`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> READY
+    PENDING --> AWAITING_APPROVAL
+    PENDING --> BLOCKED
+    PENDING --> CANCELLED
+    READY --> PENDING
+    READY --> RUNNING
+    READY --> VALIDATING
+    READY --> REVIEWING
+    READY --> CANCELLED
+    RUNNING --> READY
+    RUNNING --> COMPLETED
+    RUNNING --> FAILED
+    RUNNING --> INTERRUPTED
+    RUNNING --> CANCELLED
+    VALIDATING --> READY
+    VALIDATING --> COMPLETED
+    VALIDATING --> FAILED
+    VALIDATING --> INTERRUPTED
+    VALIDATING --> CANCELLED
+    REVIEWING --> READY
+    REVIEWING --> COMPLETED
+    REVIEWING --> FAILED
+    REVIEWING --> INTERRUPTED
+    REVIEWING --> CANCELLED
+    AWAITING_APPROVAL --> PENDING
+    AWAITING_APPROVAL --> COMPLETED
+    AWAITING_APPROVAL --> CANCELLED
+    COMPLETED --> PENDING
+    COMPLETED --> READY
+    COMPLETED --> AWAITING_APPROVAL
+    BLOCKED --> CANCELLED
+    INTERRUPTED --> READY
+    INTERRUPTED --> FAILED
+    INTERRUPTED --> CANCELLED
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+```mermaid
+flowchart LR
+    s_scope["scope<br/>work · ecc:planner"]
+    s_requirements["requirements<br/>work · ecc:planner"]
+    s_current_state["current-state<br/>work · ecc:code-explorer"]
+    s_design["design<br/>work · ecc:architect"]
+    s_validate["validate<br/>validate · ecc:architect"]
+    s_review["review<br/>review · ecc:code-reviewer"]
+    s_approval["approval<br/>approval · owner"]
+    s_knowledge_note["knowledge-note<br/>work · write-docs"]
+    s_scope --> s_requirements
+    s_scope --> s_current_state
+    s_requirements --> s_design
+    s_current_state --> s_design
+    s_design --> s_validate
+    s_validate --> s_review
+    s_review --> s_approval
+    s_approval --> s_knowledge_note
+```
+
+#### `sre-agent`
+
+Source: `workflows/sre-agent.json`; rendered by `python3 hooks/groundwork_engine.py diagram sre-agent`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> READY
+    PENDING --> AWAITING_APPROVAL
+    PENDING --> BLOCKED
+    PENDING --> CANCELLED
+    READY --> PENDING
+    READY --> RUNNING
+    READY --> VALIDATING
+    READY --> REVIEWING
+    READY --> CANCELLED
+    RUNNING --> READY
+    RUNNING --> COMPLETED
+    RUNNING --> FAILED
+    RUNNING --> INTERRUPTED
+    RUNNING --> CANCELLED
+    VALIDATING --> READY
+    VALIDATING --> COMPLETED
+    VALIDATING --> FAILED
+    VALIDATING --> INTERRUPTED
+    VALIDATING --> CANCELLED
+    REVIEWING --> READY
+    REVIEWING --> COMPLETED
+    REVIEWING --> FAILED
+    REVIEWING --> INTERRUPTED
+    REVIEWING --> CANCELLED
+    AWAITING_APPROVAL --> PENDING
+    AWAITING_APPROVAL --> COMPLETED
+    AWAITING_APPROVAL --> CANCELLED
+    COMPLETED --> PENDING
+    COMPLETED --> READY
+    COMPLETED --> AWAITING_APPROVAL
+    BLOCKED --> CANCELLED
+    INTERRUPTED --> READY
+    INTERRUPTED --> FAILED
+    INTERRUPTED --> CANCELLED
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+```mermaid
+flowchart LR
+    s_scope["scope<br/>work · sre-engineer"]
+    s_evidence["evidence<br/>work · sre-engineer"]
+    s_hypotheses["hypotheses<br/>work · sre-engineer"]
+    s_rca["rca<br/>work · sre-engineer"]
+    s_review["review<br/>review · ecc:code-reviewer"]
+    s_knowledge_note["knowledge-note<br/>work · write-docs"]
+    s_scope --> s_evidence
+    s_evidence --> s_hypotheses
+    s_hypotheses --> s_rca
+    s_rca --> s_review
+    s_review --> s_knowledge_note
+```
 <!-- inventory:end:workflow-diagrams -->
 
 ## E. Security

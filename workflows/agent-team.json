@@ -1,0 +1,192 @@
+{
+  "$schema": "./schema.json",
+  "name": "agent-team",
+  "version": 1,
+  "title": "Parallel workstreams with an integrator and an independent reviewer",
+  "description": "Three independent workstreams after a shared plan; each teammate owns its own files.",
+  "tier": "MATERIAL",
+  "steps": [
+    {
+      "id": "plan",
+      "kind": "work",
+      "title": "Split the work into independent workstreams with file ownership",
+      "owner": "lead",
+      "needs": [],
+      "acceptance": [
+        {
+          "type": "submission"
+        }
+      ],
+      "retry": {
+        "max": 1,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "workstream-a",
+      "kind": "work",
+      "title": "Workstream A",
+      "owner": "teammate-a",
+      "needs": [
+        "plan"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        }
+      ],
+      "retry": {
+        "max": 2,
+        "idempotent": true
+      },
+      "timeout_s": 7200
+    },
+    {
+      "id": "workstream-b",
+      "kind": "work",
+      "title": "Workstream B",
+      "owner": "teammate-b",
+      "needs": [
+        "plan"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        }
+      ],
+      "retry": {
+        "max": 2,
+        "idempotent": true
+      },
+      "timeout_s": 7200
+    },
+    {
+      "id": "workstream-c",
+      "kind": "work",
+      "title": "Workstream C",
+      "owner": "teammate-c",
+      "needs": [
+        "plan"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        }
+      ],
+      "retry": {
+        "max": 2,
+        "idempotent": true
+      },
+      "timeout_s": 7200
+    },
+    {
+      "id": "integrate",
+      "kind": "work",
+      "title": "Integrate the workstreams and check off tasks.md",
+      "owner": "lead",
+      "needs": [
+        "workstream-a",
+        "workstream-b",
+        "workstream-c"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        },
+        {
+          "type": "openspec_tasks",
+          "description": "every task in tasks.md is checked"
+        }
+      ],
+      "retry": {
+        "max": 1,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "validate",
+      "kind": "validate",
+      "title": "The plan's verification commands pass on the integrated code",
+      "owner": "lead",
+      "needs": [
+        "integrate"
+      ],
+      "acceptance": [
+        {
+          "type": "verification",
+          "description": "every command in the plan's ## Verification passed on the current code"
+        }
+      ],
+      "retry": {
+        "max": 3,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "review",
+      "kind": "review",
+      "title": "Independent review of the integrated change, Must-fix 0",
+      "owner": "ecc:code-reviewer",
+      "needs": [
+        "validate"
+      ],
+      "acceptance": [
+        {
+          "type": "review",
+          "description": "REVIEW RESULT with Must-fix 0 on the current code"
+        }
+      ],
+      "retry": {
+        "max": 3,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    },
+    {
+      "id": "approval",
+      "kind": "approval",
+      "title": "Owner approves the integrated change",
+      "owner": "owner",
+      "needs": [
+        "review"
+      ],
+      "acceptance": [
+        {
+          "type": "approval",
+          "description": "a person approved the current code with `groundwork workflow approve`"
+        }
+      ],
+      "retry": {
+        "max": 0,
+        "idempotent": false
+      },
+      "timeout_s": 86400
+    },
+    {
+      "id": "knowledge-note",
+      "kind": "work",
+      "title": "Write or update the task's knowledge note with the full context of this run",
+      "owner": "write-docs",
+      "needs": [
+        "approval"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        },
+        {
+          "type": "knowledge_note",
+          "description": "a note in a configured knowledge-note folder mentions the task key and run id and was updated during this run"
+        }
+      ],
+      "retry": {
+        "max": 2,
+        "idempotent": true
+      },
+      "timeout_s": 3600
+    }
+  ]
+}
