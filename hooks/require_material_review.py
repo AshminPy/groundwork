@@ -320,8 +320,12 @@ def subagent_final_text(transcript_path: str, tool_use_id: str) -> str:
                     if not isinstance(entry, dict) or entry.get("type") != "assistant":
                         continue
                     content = (entry.get("message") or {}).get("content")
-                    texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"] \
-                        if isinstance(content, list) else []
+                    blocks = content if isinstance(content, list) else []
+                    texts = [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+                    # A background subagent can deliver its final report as a SubagentHandback tool call.
+                    texts += [str((b.get("input") or {}).get("message", "")) for b in blocks
+                              if isinstance(b, dict) and b.get("type") == "tool_use"
+                              and b.get("name") == "SubagentHandback" and isinstance(b.get("input"), dict)]
                     if any(t.strip() for t in texts):
                         last = "\n".join(texts)
             return last

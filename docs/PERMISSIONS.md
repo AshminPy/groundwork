@@ -7,8 +7,8 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 
 | Tier | What happens | Enforced by |
 |---|---|---|
-| HARD DENY | The action never runs, whatever the mode or approval. Claude reads the reason and changes course. | Native `permissions.deny` rules from the installer (`scripts/merge_settings.py`, `GROUNDWORK_DENY`); `hooks/block_protected_push.py`; the review check before `gh pr create` |
-| HUMAN APPROVAL | Claude Code's own permission prompt asks the owner. In a non-interactive run nobody can answer, so the call is denied. | `hooks/groundwork_task_gate.py` (`permissionDecision: ask`), plus the owner's own `ask` rules |
+| HARD DENY | The action never runs, whatever the mode or approval. Claude reads the reason and changes course. | Native `permissions.deny` rules from the central policy (`policy/groundwork-policy.json`, see `docs/POLICY.md`), also staged for managed settings; `hooks/block_protected_push.py`; the review check before `gh pr create` |
+| HUMAN APPROVAL | Claude Code's own permission prompt asks the owner. In a non-interactive run nobody can answer, so the call is denied. | `hooks/groundwork_task_gate.py` (`permissionDecision: ask`), plus the policy `ask` rules as the native backup |
 | AUTONOMOUS | Runs without a prompt, still subject to the owner's own settings and the evidence and review gates at completion. | Nothing to approve: no rule or hook matches |
 
 ## HARD DENY

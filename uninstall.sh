@@ -72,6 +72,8 @@ fi
 rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/bin"
 rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/groundwork/VERSION" \
+      "$CLAUDE_DIR/groundwork/policy.json" \
+      "$CLAUDE_DIR/groundwork/managed-settings.json" \
       "$CLAUDE_DIR/groundwork/env" \
       "$CLAUDE_DIR/hooks/block_protected_push.py" \
       "$CLAUDE_DIR/hooks/require_material_review.py" \
@@ -136,4 +138,9 @@ else
   rmdir "$CLAUDE_DIR/groundwork" 2>/dev/null || true
 fi
 python3 "$HERE/scripts/unmerge_settings.py" "${UNMERGE_ARGS[@]+"${UNMERGE_ARGS[@]}"}" "$CLAUDE_DIR/settings.json"
+if [ "$(uname -s)" = "Darwin" ]; then MANAGED="/Library/Application Support/ClaudeCode/managed-settings.json"; else MANAGED="/etc/claude-code/managed-settings.json"; fi
+if [ -f "$MANAGED" ]; then
+  echo "A managed-settings file exists at $MANAGED (installed by you with sudo). Remove it yourself if it holds only the Groundwork deny list:"
+  echo "  sudo rm \"$MANAGED\""
+fi
 echo "Done. ECC and OpenSpec were left untouched — see README.md if you want to remove those too."

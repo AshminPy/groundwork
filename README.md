@@ -8,7 +8,9 @@ Built and validated by Ashmin ([@AshminPy](https://github.com/AshminPy)). See [C
 
 ## Version history
 
-Groundwork 2.6 (current) binds independent review to the exact code it covered, before a pull request opens and again in CI (`review-check`), checks that files and lines cited in replies exist, warns about changes outside a task's plan, and defines the permission tiers in one place. See [docs/RELEASE-REPORT-2.6.md](docs/RELEASE-REPORT-2.6.md).
+Groundwork 2.7 (current) adds one central policy for every permission rule Groundwork installs: a deny list (also staged for managed settings, which nothing can override), an ask list, read-only allow rules, and approved extensions. `groundwork policy doctor` reports drift. See [docs/POLICY.md](docs/POLICY.md).
+
+Groundwork 2.6 binds independent review to the exact code it covered, before a pull request opens and again in CI (`review-check`), checks that files and lines cited in replies exist, warns about changes outside a task's plan, and defines the permission tiers in one place. See [docs/RELEASE-REPORT-2.6.md](docs/RELEASE-REPORT-2.6.md).
 
 Groundwork 2.5 made the evidence and continuity rules enforced by hooks instead of only asked for, and fixes the security findings of the 2026-10-12 scan. Every tool-using reply is checked for a plain-language result, Technical details, an Evidence & references section with a link or file:line, and the metadata block, and Claude is asked once to add what is missing. A per-branch task brief and an append-only decision log are saved before every compaction and reloaded in every new session. `groundwork usage` shows which sessions used the plan. A new-machine checklist is in [docs/NEW-MACHINE-CHECKS.md](docs/NEW-MACHINE-CHECKS.md); see [docs/RELEASE-REPORT-2.5.md](docs/RELEASE-REPORT-2.5.md).
 

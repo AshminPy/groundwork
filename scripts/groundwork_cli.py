@@ -63,6 +63,8 @@ INSTALLED_STATUSLINE_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_status
 # `copilot` is the same kind of pass-through: every arg after "copilot" is forwarded verbatim to the installed
 # groundwork_copilot.py, which owns terminal resolution, redaction and the (tool-less) model call.
 INSTALLED_COPILOT_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_copilot.py"
+# groundwork_policy.py owns the central policy (deny / ask / allow): show, doctor, apply, managed.
+INSTALLED_POLICY_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_policy.py"
 # `task` is the same kind of pass-through to the task ledger (openspec/changes/add-task-lifecycle-gate/). It lives in
 # hooks/ because the task gate hook imports it as a sibling module; one installed copy serves both.
 INSTALLED_TASKS_PY = CLAUDE_DIR / "hooks" / "groundwork_tasks.py"
@@ -169,6 +171,16 @@ def cmd_copilot(extra_argv: list[str]) -> int:
     return result.returncode
 
 
+def cmd_policy(extra_argv: list[str]) -> int:
+    if not INSTALLED_POLICY_PY.exists():
+        print(f"policy: {INSTALLED_POLICY_PY} not found — is Groundwork installed? "
+              "(re-run install.sh, or run scripts/groundwork_policy.py directly from a repo clone)",
+              file=sys.stderr)
+        return 1
+    result = subprocess.run([sys.executable, str(INSTALLED_POLICY_PY), *extra_argv])
+    return result.returncode
+
+
 def cmd_task(extra_argv: list[str]) -> int:
     if not INSTALLED_TASKS_PY.exists():
         print(f"task: {INSTALLED_TASKS_PY} not found — is Groundwork installed? "
@@ -237,6 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="engineering task tracking: list/show/complete/cancel/block (see 'groundwork task --help')",
         add_help=False,
     )
+    sub.add_parser(
+        "policy",
+        help="central permission policy: show/doctor/apply/managed (see 'groundwork policy --help')",
+        add_help=False,
+    )
     return parser
 
 
@@ -260,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_copilot(argv[1:])
     if argv and argv[0] == "task":
         return cmd_task(argv[1:])
+    if argv and argv[0] == "policy":
+        return cmd_policy(argv[1:])
     if argv and argv[0] == "usage":
         return cmd_usage(argv[1:])
     parser = build_parser()
