@@ -66,10 +66,13 @@ class Sandbox:
         self.cfg.mkdir()
         self.repo = base / "repo"
         self.repo.mkdir()
+        self.notes = base / "notes"
+        self.notes.mkdir()
         self.saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "GROUNDWORK_AGENT", *ge.CLAUDE_MARKERS,
-                                                     *GIT_ENV)}
+                                                     "GROUNDWORK_KNOWLEDGE_NOTE_ROOTS", *GIT_ENV)}
         os.environ.update(GIT_ENV)
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        os.environ["GROUNDWORK_KNOWLEDGE_NOTE_ROOTS"] = str(self.notes)
         for m in ge.CLAUDE_MARKERS:
             os.environ.pop(m, None)
         self.git("init", "-q", "-b", "main")
@@ -112,6 +115,12 @@ class Sandbox:
     def reviewed(self, key: str, must_fix: int = 0) -> None:
         gt.record_review(self.root, key, "ecc:code-reviewer",
                          OK_REVIEW if must_fix == 0 else {"verdict": "changes-required", "must_fix": must_fix})
+
+    def note(self, key: str, run_id: str, name: str = "") -> Path:
+        """A knowledge note in the configured folder that mentions the task key and the run id."""
+        p = self.notes / (name or f"{key}.md")
+        p.write_text(f"# {key}\n\nRun {run_id}: steps, evidence and decisions.\n")
+        return p.resolve()
 
     def log(self, run_id: str) -> list[dict]:
         return ge.read_log(self.root, run_id)
@@ -173,6 +182,81 @@ def test_definitions_and_schema() -> None:
     check("compound command criterion rejected", any("simple command" in e for e in bad(
         lambda d: d["steps"][3]["acceptance"].append({"type": "command", "run": "terraform fmt && terraform validate"}))))
     check("duplicate step ids rejected", any("unique" in e for e in bad(lambda d: d["steps"][1].update(id="ticket"))))
+    check("every definition ends with a knowledge-note step",
+          all(d["steps"][-1]["id"] == "knowledge-note" for d in (ge.load_definition(n) for n in defs)))
+    check("workflow without a knowledge-note step rejected",
+          any("knowledge-note step" in e for e in bad(lambda d: d["steps"].pop())))
+    check("knowledge-note step that another step needs rejected", any("must be last" in e for e in bad(
+        lambda d: d["steps"].append({**d["steps"][-2], "id": "after", "needs": ["knowledge-note"]}))))
+    check("knowledge-note step that can run before the other steps rejected", any("must be last" in e for e in bad(
+        lambda d: d["steps"][-1].update(needs=[]))))
+    check("two knowledge-note steps rejected", any("exactly one" in e for e in bad(
+        lambda d: d["steps"].append({**d["steps"][-1], "id": "note-2", "needs": ["knowledge-note"]}))))
+    check("knowledge_note criterion on a review step rejected", any("belongs on a work step" in e for e in bad(
+        lambda d: d["steps"][4]["acceptance"].append({"type": "knowledge_note"}))))
+    finish()
+
+
+def test_knowledge_note_gate() -> None:
+    print("knowledge note: the last step completes only with a real, current note in a configured folder")
+    with Sandbox() as sb:
+        rid = dev_ops_to_approval(sb, "DEMO-20")
+        ge.approve(sb.root, rid, "approval", A1)
+        assert work(sb, rid, "pr")[0]
+        ge.claim(sb.root, rid, "knowledge-note", A1)
+
+        def submit(*evidence):
+            ok, msg, run = ge.submit(sb.root, rid, "knowledge-note", A1, "note", list(evidence))
+            return ok, msg, run
+        ok, msg, _ = submit()
+        check("refused without a note path", not ok and "no note path" in msg, msg)
+        ok, msg, _ = submit("notes/DEMO-20.md")
+        check("refused for a relative path", not ok and "must be absolute" in msg, msg)
+        outside = Path(sb.tmp.name) / "elsewhere.md"
+        outside.write_text(f"DEMO-20 {rid}\n")
+        ok, msg, _ = submit(str(outside))
+        check("refused outside the configured folders", not ok and "not inside" in msg, msg)
+        escape = sb.notes / "link.md"
+        escape.symlink_to(outside)
+        ok, msg, _ = submit(str(escape))
+        check("refused for a symlink that leaves the folder", not ok and "not inside" in msg, msg)
+        ok, msg, _ = submit(str(sb.notes / "missing.md"))
+        check("refused for a missing note", not ok and "no such note" in msg, msg)
+        stale = sb.notes / "DEMO-20.md"
+        stale.write_text("# DEMO-20\n\nNo run id here.\n")
+        ok, msg, _ = submit(str(stale))
+        check("refused when the note does not mention the run id", not ok and rid in msg, msg)
+        p = sb.note("DEMO-20", rid)
+        if os.geteuid() != 0:
+            p.chmod(0)
+            try:
+                ok, msg, run = submit(str(p))
+                check("an unreadable note is refused, not a crash",
+                      not ok and "cannot read note" in msg
+                      and run["steps"]["knowledge-note"]["state"] != ge.COMPLETED, msg)
+            except OSError as exc:
+                check("an unreadable note is refused, not a crash", False, repr(exc))
+            finally:
+                p.chmod(0o644)
+        old = sb.run(rid)["created_at"] - 3600
+        os.utime(p, (old, old))
+        ok, msg, _ = submit(str(p))
+        check("refused for a note not updated during the run", not ok and "during this run" in msg, msg)
+        os.environ["GROUNDWORK_KNOWLEDGE_NOTE_ROOTS"] = ""
+        p = sb.note("DEMO-20", rid)
+        ok, msg, _ = submit(str(p))
+        check("refused when no folder is configured", not ok and "no knowledge-note folder configured" in msg, msg)
+        os.environ.pop("GROUNDWORK_KNOWLEDGE_NOTE_ROOTS")
+        (sb.cfg / "groundwork").mkdir(exist_ok=True)
+        (sb.cfg / "groundwork" / "config.json").write_text(json.dumps({"knowledge_notes": {"roots": [str(sb.notes)]}}))
+        check("config.json knowledge_notes.roots is read", ge.knowledge_note_roots() == [sb.notes.resolve()],
+              str(ge.knowledge_note_roots()))
+        ok, msg, run = submit(str(p))
+        check("a current note in the configured folder completes the step and the run",
+              ok and run["steps"]["knowledge-note"]["state"] == ge.COMPLETED and run["state"] == ge.COMPLETED,
+              f"{msg} {run['state']}")
+        check("the note path is recorded as evidence",
+              any(str(p) in json.dumps(e) for e in sb.log(rid) if e.get("step") == "knowledge-note"))
     finish()
 
 
@@ -575,6 +659,9 @@ def test_completion_requires_every_gate() -> None:
         ge.claim(sb.root, rid, "pr", A1)
         sb.plan("DEMO-10", done=False)  # the plan reopened: completion_problems is no longer empty
         ok, msg, run = ge.submit(sb.root, rid, "pr", A1, "PR body written")
+        check("run not COMPLETED before the knowledge note", run["state"] != ge.COMPLETED, run["state"])
+        ge.claim(sb.root, rid, "knowledge-note", A1)
+        ok, msg, run = ge.submit(sb.root, rid, "knowledge-note", A1, "note written", [str(sb.note("DEMO-10", rid))])
         check("all steps COMPLETED but completion_problems not empty -> run BLOCKED, refusal logged",
               run["state"] == ge.BLOCKED and any(e["to"] == ge.COMPLETED and e["refused"] and e["entity"] == "run"
                                                  for e in sb.log(rid))
@@ -589,7 +676,7 @@ def test_completion_requires_every_gate() -> None:
         r0 = summary["runs"][0]
         check("runs_summary: plain dict from persisted state",
               summary["totals"]["runs"] == 1 and r0["state"] == ge.COMPLETED and r0["progress"] == 1.0
-              and r0["steps_completed"] == r0["steps_total"] == 7 and json.dumps(summary), json.dumps(r0)[:300])
+              and r0["steps_completed"] == r0["steps_total"] == 8 and json.dumps(summary), json.dumps(r0)[:300])
         d = ge.diagram(run["definition"], run)
         check("diagram: Mermaid state machine and dependency graph with live state classes",
               "stateDiagram-v2" in d and "flowchart LR" in d and "s_validate --> s_review" in d
@@ -619,7 +706,7 @@ def test_cli_wiring() -> None:
 
 
 if __name__ == "__main__":
-    for test in (test_definitions_and_schema, test_transition_table, test_scheduling_and_claims,
+    for test in (test_definitions_and_schema, test_knowledge_note_gate, test_transition_table, test_scheduling_and_claims,
                  test_failed_validation_and_retry_limit, test_stale_review_after_code_change, test_interrupt_and_resume,
                  test_idempotent_submit, test_approval_is_human_only, test_completion_requires_every_gate,
                  test_cli_wiring):

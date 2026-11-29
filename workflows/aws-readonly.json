@@ -80,6 +80,29 @@
         "idempotent": true
       },
       "timeout_s": 3600
+    },
+    {
+      "id": "knowledge-note",
+      "kind": "work",
+      "title": "Write or update the task's knowledge note with the full context of this run",
+      "owner": "write-docs",
+      "needs": [
+        "review"
+      ],
+      "acceptance": [
+        {
+          "type": "submission"
+        },
+        {
+          "type": "knowledge_note",
+          "description": "a note in a configured knowledge-note folder mentions the task key and run id and was updated during this run"
+        }
+      ],
+      "retry": {
+        "max": 2,
+        "idempotent": true
+      },
+      "timeout_s": 3600
     }
   ]
 }
