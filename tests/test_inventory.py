@@ -210,7 +210,9 @@ def test_inventory() -> None:
         check("page embeds the inventory", payload.get("inventory_found") is True and len(payload["inventory"]["components"]) > 10)
         check("gateway decisions are observed data", payload.get("observed", {}).get("gateway", {}).get("by_decision") == {"deny": 1}
               and payload["observed"]["gateway"]["malformed"] == 1)
-        check("task progress falls back to the ledger", payload["observed"]["tasks"]["source"].startswith("task ledger"))
+        expected_source = "engine runs_summary()" if (REPO_ROOT / "hooks" / "groundwork_engine.py").is_file() else "task ledger"
+        check("task progress comes from the engine when it exists, else the ledger",
+              payload["observed"]["tasks"]["source"].startswith(expected_source), payload["observed"]["tasks"]["source"])
         check("malformed ledger types are tolerated", payload["observed"]["tasks"]["by_tier"] == {"MATERIAL": 1, "STANDARD": 1})
         check("declared validation is kept under reported", "validation" in payload.get("reported", {}))
         check("no task titles or audit arguments embedded", "SECRET" not in page)

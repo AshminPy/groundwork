@@ -401,21 +401,26 @@
     },
     {
       "consumers": [],
-      "dependencies": [],
-      "evidence": "openspec/changes/cloudops-platform-mvp/tasks.md:90",
-      "id": "engine:hooks/groundwork_engine.py",
+      "dependencies": [
+        "groundwork_tasks"
+      ],
+      "evidence": "hooks/groundwork_engine.py",
+      "id": "engine:groundwork_engine",
       "inputs": [],
-      "installed_scope": "not installed",
+      "installed_scope": "user (~/.claude/hooks)",
       "kind": "engine",
       "layer": 2,
-      "name": "hooks/groundwork_engine.py",
+      "name": "groundwork_engine",
       "origin": "Groundwork",
-      "outputs": [],
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
       "permissions": [],
-      "purpose": "planned in: 9. State engine — workstream ENGINE (branch `feat/engine`)",
+      "purpose": "Groundwork workflow state engine (openspec/changes/cloudops-platform-mvp/, section 9).",
       "source": "hooks/groundwork_engine.py",
-      "status": "planned",
-      "trigger": "not built yet"
+      "status": "implemented",
+      "trigger": "`groundwork workflow ...` and the task-gate hook"
     },
     {
       "consumers": [
@@ -767,7 +772,9 @@
       "consumers": [
         "/agent-team",
         "/dev-ops",
-        "/solution-design"
+        "/solution-design",
+        "dev-ops",
+        "solution-design"
       ],
       "dependencies": [],
       "evidence": "playbooks/design.md",
@@ -825,7 +832,8 @@
     },
     {
       "consumers": [
-        "/dev-ops"
+        "/dev-ops",
+        "dev-ops"
       ],
       "dependencies": [],
       "evidence": "playbooks/implement.md",
@@ -846,7 +854,10 @@
     {
       "consumers": [
         "/agent-team",
-        "/dev-ops"
+        "/dev-ops",
+        "agent-team",
+        "dev-ops",
+        "solution-design"
       ],
       "dependencies": [],
       "evidence": "playbooks/plan.md",
@@ -865,7 +876,9 @@
       "trigger": "read when task routing selects this category"
     },
     {
-      "consumers": [],
+      "consumers": [
+        "solution-design"
+      ],
       "dependencies": [],
       "evidence": "playbooks/research.md",
       "id": "playbook:research",
@@ -904,7 +917,10 @@
     },
     {
       "consumers": [
-        "/dev-ops"
+        "/dev-ops",
+        "agent-team",
+        "dev-ops",
+        "solution-design"
       ],
       "dependencies": [],
       "evidence": "playbooks/validate.md",
@@ -1821,7 +1837,8 @@
     {
       "consumers": [
         "/solution-design",
-        "every Claude Code session"
+        "every Claude Code session",
+        "solution-design"
       ],
       "dependencies": [],
       "evidence": "rules/architecture-quality.md",
@@ -2027,7 +2044,8 @@
     },
     {
       "consumers": [
-        "/sre-agent"
+        "/sre-agent",
+        "sre-agent"
       ],
       "dependencies": [
         "kubectl"
@@ -2079,7 +2097,8 @@
     },
     {
       "consumers": [
-        "/sre-agent"
+        "/sre-agent",
+        "sre-agent"
       ],
       "dependencies": [
         "kubectl"
@@ -2162,7 +2181,9 @@
       "trigger": "read by workflow commands when the pattern applies"
     },
     {
-      "consumers": [],
+      "consumers": [
+        "agent-team"
+      ],
       "dependencies": [],
       "evidence": "plugins/groundwork-workflows/commands/agent-team.md",
       "id": "command:/agent-team",
@@ -2180,7 +2201,9 @@
       "trigger": "engineer types /agent-team"
     },
     {
-      "consumers": [],
+      "consumers": [
+        "aws-readonly"
+      ],
       "dependencies": [],
       "evidence": "plugins/groundwork-workflows/commands/aws-readonly.md",
       "id": "command:/aws-readonly",
@@ -2199,7 +2222,8 @@
     },
     {
       "consumers": [
-        "/gke-factory"
+        "/gke-factory",
+        "dev-ops"
       ],
       "dependencies": [],
       "evidence": "plugins/groundwork-workflows/commands/dev-ops.md",
@@ -2343,7 +2367,12 @@
         "/aws-readonly",
         "/dev-ops",
         "/solution-design",
-        "/sre-agent"
+        "/sre-agent",
+        "agent-team",
+        "aws-readonly",
+        "dev-ops",
+        "solution-design",
+        "sre-agent"
       ],
       "dependencies": [],
       "evidence": ".claude/commands/opsx/update.md",
@@ -2364,7 +2393,9 @@
       "trigger": "engineer types /opsx:update"
     },
     {
-      "consumers": [],
+      "consumers": [
+        "solution-design"
+      ],
       "dependencies": [],
       "evidence": "plugins/groundwork-workflows/commands/solution-design.md",
       "id": "command:/solution-design",
@@ -2382,7 +2413,9 @@
       "trigger": "engineer types /solution-design"
     },
     {
-      "consumers": [],
+      "consumers": [
+        "sre-agent"
+      ],
       "dependencies": [],
       "evidence": "plugins/groundwork-workflows/commands/sre-agent.md",
       "id": "command:/sre-agent",
@@ -2768,7 +2801,12 @@
         "/aws-readonly",
         "/dev-ops",
         "/solution-design",
-        "/sre-agent"
+        "/sre-agent",
+        "agent-team",
+        "aws-readonly",
+        "dev-ops",
+        "solution-design",
+        "sre-agent"
       ],
       "dependencies": [],
       "evidence": "plugins/groundwork-workflows/skills/write-docs/SKILL.md",
@@ -2787,22 +2825,159 @@
       "trigger": "model-invoked when the description matches, or by name"
     },
     {
-      "consumers": [],
-      "dependencies": [],
-      "evidence": "openspec/changes/cloudops-platform-mvp/tasks.md:93",
-      "id": "workflow_definition:workflows/schema.json",
+      "consumers": [
+        "ecc:code-reviewer",
+        "lead",
+        "owner",
+        "teammate-a",
+        "teammate-b",
+        "teammate-c",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/agent-team.json; 9 steps",
+      "id": "workflow_definition:agent-team",
       "inputs": [],
-      "installed_scope": "not installed",
+      "installed_scope": "repo only",
       "kind": "workflow_definition",
       "layer": 5,
-      "name": "workflows/schema.json",
+      "name": "agent-team",
       "origin": "Groundwork",
-      "outputs": [],
-      "permissions": [],
-      "purpose": "planned in: 9. State engine — workstream ENGINE (branch `feat/engine`)",
-      "source": "workflows/schema.json",
-      "status": "planned",
-      "trigger": "not built yet"
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: approval, review, validate, work"
+      ],
+      "purpose": "Three independent workstreams after a shared plan; each teammate owns its own files.",
+      "source": "workflows/agent-team.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start agent-team --task KEY`"
+    },
+    {
+      "consumers": [
+        "cloud-engineer",
+        "ecc:code-reviewer",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/aws-readonly.json; 5 steps",
+      "id": "workflow_definition:aws-readonly",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "aws-readonly",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: review, work"
+      ],
+      "purpose": "Read-only aws CLI verbs only (describe, list, get); no changes.",
+      "source": "workflows/aws-readonly.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start aws-readonly --task KEY`"
+    },
+    {
+      "consumers": [
+        "delivery-engineer",
+        "ecc:code-reviewer",
+        "ecc:planner",
+        "infrastructure-engineer",
+        "owner",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/dev-ops.json; 8 steps",
+      "id": "workflow_definition:dev-ops",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "dev-ops",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: approval, review, validate, work"
+      ],
+      "purpose": "Ticket -> pattern -> plan -> Terraform -> fmt/validate/tflint -> independent review -> human approval -> PR body.",
+      "source": "workflows/dev-ops.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start dev-ops --task KEY`"
+    },
+    {
+      "consumers": [
+        "ecc:architect",
+        "ecc:code-explorer",
+        "ecc:code-reviewer",
+        "ecc:planner",
+        "owner",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/solution-design.json; 8 steps",
+      "id": "workflow_definition:solution-design",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "solution-design",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: approval, review, validate, work"
+      ],
+      "purpose": "Requirements and current-state research run in parallel; the design needs both.",
+      "source": "workflows/solution-design.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start solution-design --task KEY`"
+    },
+    {
+      "consumers": [
+        "ecc:code-reviewer",
+        "sre-engineer",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/sre-agent.json; 6 steps",
+      "id": "workflow_definition:sre-agent",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "sre-agent",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: review, work"
+      ],
+      "purpose": "Gateway tools only; no remediation. Changes can only be requested through k8s_request_change.",
+      "source": "workflows/sre-agent.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start sre-agent --task KEY`"
     },
     {
       "consumers": [],
@@ -3001,6 +3176,33 @@
       "source": "scripts/groundwork_cli.py",
       "status": "implemented",
       "trigger": "engineer runs `groundwork version`"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/aws-readonly",
+        "/dev-ops",
+        "/solution-design",
+        "/sre-agent",
+        "agent-team",
+        "dev-ops",
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork workflow",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork workflow",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "workflow state engine: list/start/status/next/claim/submit/fail/approve/resume/cancel/diagram (see 'groundwork workflow --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork workflow`"
     },
     {
       "consumers": [],
@@ -3362,12 +3564,13 @@
     {
       "consumers": [],
       "dependencies": [
+        "hooks/groundwork_engine.py",
         "hooks/groundwork_shared.py",
         "scripts/groundwork_config.py",
         "scripts/groundwork_integrations.py",
         "scripts/groundwork_statusline.py"
       ],
-      "evidence": "hooks/groundwork_shared.py; scripts/groundwork_config.py; scripts/groundwork_integrations.py; scripts/groundwork_statusline.py",
+      "evidence": "hooks/groundwork_engine.py; hooks/groundwork_shared.py; scripts/groundwork_config.py; scripts/groundwork_integrations.py; scripts/groundwork_statusline.py",
       "id": "telemetry_output:~/.claude/groundwork/config.json",
       "inputs": [],
       "installed_scope": "runtime state (per engineer)",
@@ -3378,7 +3581,7 @@
       "outputs": [],
       "permissions": [],
       "purpose": "runtime state on the engineer's machine (never in the repo)",
-      "source": "hooks/groundwork_shared.py",
+      "source": "hooks/groundwork_engine.py",
       "status": "implemented",
       "trigger": "written or read at runtime"
     },
@@ -3733,6 +3936,26 @@
       "source": "hooks/groundwork_telemetry.py",
       "status": "implemented",
       "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "hooks/groundwork_engine.py",
+      "id": "telemetry_output:~/.claude/groundwork/workflows",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/workflows",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_engine.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
     }
   ],
   "counts": {
@@ -3741,7 +3964,7 @@
       "planned": 0
     },
     "cli_subcommand": {
-      "implemented": 11,
+      "implemented": 12,
       "planned": 0
     },
     "command": {
@@ -3749,8 +3972,8 @@
       "planned": 0
     },
     "engine": {
-      "implemented": 0,
-      "planned": 1
+      "implemented": 1,
+      "planned": 0
     },
     "gateway_operation": {
       "implemented": 7,
@@ -3801,12 +4024,12 @@
       "planned": 0
     },
     "telemetry_output": {
-      "implemented": 20,
+      "implemented": 21,
       "planned": 0
     },
     "workflow_definition": {
-      "implemented": 0,
-      "planned": 1
+      "implemented": 5,
+      "planned": 0
     }
   },
   "generator": "scripts/groundwork_inventory.py",
