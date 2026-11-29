@@ -53,7 +53,7 @@ def run(args, env_extra=None, cwd=None) -> subprocess.CompletedProcess:
 
 def copy_repo(dst: Path) -> Path:
     """A scannable copy of the parts the generator reads (works whether or not optional folders exist)."""
-    for d in ("rules", "playbooks", "hooks", "scripts", ".claude", "openspec"):
+    for d in ("rules", "playbooks", "hooks", "scripts", "policy", ".claude", "openspec"):
         if (REPO_ROOT / d).is_dir():
             shutil.copytree(REPO_ROOT / d, dst / d)
     (dst / "docs").mkdir()

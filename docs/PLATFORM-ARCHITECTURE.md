@@ -67,22 +67,24 @@ Component counts per layer and kind:
 <!-- inventory:begin:summary -->
 | Kind | Layer | Implemented | Planned |
 |---|---|---|---|
-| Hooks | 2 Governance | 7 | 1 |
-| Hook libraries | 2 Governance | 2 | 0 |
+| Native capabilities | 1 Native Claude Code | 19 | 0 |
+| State engine | 2 Governance | 0 | 1 |
+| Hooks | 2 Governance | 8 | 0 |
+| Hook libraries | 2 Governance | 3 | 0 |
 | Playbooks | 2 Governance | 10 | 0 |
-| Policy | 2 Governance | 10 | 0 |
+| Policy | 2 Governance | 45 | 0 |
 | Rules | 2 Governance | 5 | 0 |
-| MCP servers | 3 Gateway | 0 | 2 |
-| Patterns | 4 Intelligence | 0 | 1 |
-| Slash commands | 5 Workflows | 6 | 0 |
-| Demo assets | 5 Workflows | 0 | 3 |
-| Plugins | 5 Workflows | 0 | 2 |
+| Gateway operations | 3 Gateway | 7 | 0 |
+| MCP servers | 3 Gateway | 1 | 0 |
+| Patterns | 4 Intelligence | 2 | 0 |
+| Slash commands | 5 Workflows | 12 | 0 |
+| Plugins | 5 Workflows | 1 | 0 |
 | Routines | 5 Workflows | 6 | 0 |
-| Skills | 5 Workflows | 6 | 0 |
-| CLI subcommands | 6 Observability | 10 | 0 |
-| Generated documents | 6 Observability | 0 | 2 |
-| Scripts | 6 Observability | 13 | 0 |
-| Telemetry and runtime state | 6 Observability | 18 | 0 |
+| Skills | 5 Workflows | 10 | 0 |
+| Workflow definitions | 5 Workflows | 0 | 1 |
+| CLI subcommands | 6 Observability | 11 | 0 |
+| Scripts | 6 Observability | 15 | 0 |
+| Telemetry and runtime state | 6 Observability | 20 | 0 |
 
 OpenSpec plan progress (checkboxes in `openspec/changes/cloudops-platform-mvp/tasks.md`; ticked means the plan says done, not that it was verified):
 
@@ -96,6 +98,7 @@ OpenSpec plan progress (checkboxes in `openspec/changes/cloudops-platform-mvp/ta
 | 6. Architecture, inventory, dashboard — workstream ARCH (branch `feat/architecture`) | 0 | 4 |
 | 7. Capability registry — workstream CAP (read-only research) | 0 | 1 |
 | 8. Integration and acceptance (main session) | 0 | 5 |
+| 9. State engine — workstream ENGINE (branch `feat/engine`) | 0 | 10 |
 <!-- inventory:end:summary -->
 
 ## B. Repository tree by layer
@@ -108,18 +111,18 @@ flowchart LR
   repo["groundwork/ (source repository)"]
   repo --> d_rules["rules/<br/>5 built, 0 planned<br/>on disk"]:::L2
   repo --> d_playbooks["playbooks/<br/>10 built, 0 planned<br/>on disk"]:::L2
-  repo --> d_hooks["hooks/<br/>18 built, 1 planned<br/>on disk"]:::L2
-  repo --> d_policy["policy/<br/>0 built, 0 planned<br/>planned"]:::L2p
-  repo --> d_workflows["workflows/<br/>0 built, 0 planned<br/>planned"]:::L5p
-  repo --> d_plugins["plugins/<br/>0 built, 1 planned<br/>planned"]:::L5p
-  repo --> d__claude_plugin[".claude-plugin/<br/>0 built, 1 planned<br/>planned"]:::L5p
-  repo --> d_intelligence["intelligence/<br/>0 built, 1 planned<br/>planned"]:::L4p
-  repo --> d_gateway["gateway/<br/>0 built, 2 planned<br/>planned"]:::L3p
-  repo --> d_scripts["scripts/<br/>48 built, 0 planned<br/>on disk"]:::L6
-  repo --> d_docs["docs/<br/>0 built, 2 planned<br/>on disk"]:::L6
+  repo --> d_hooks["hooks/<br/>19 built, 1 planned<br/>on disk"]:::L2
+  repo --> d_policy["policy/<br/>2 built, 0 planned<br/>on disk"]:::L2
+  repo --> d_workflows["workflows/<br/>0 built, 1 planned<br/>planned"]:::L5p
+  repo --> d_plugins["plugins/<br/>12 built, 0 planned<br/>on disk"]:::L5
+  repo --> d__claude_plugin[".claude-plugin/<br/>0 built, 0 planned<br/>on disk"]:::L5
+  repo --> d_intelligence["intelligence/<br/>2 built, 0 planned<br/>on disk"]:::L4
+  repo --> d_gateway["gateway/<br/>10 built, 0 planned<br/>on disk"]:::L3
+  repo --> d_scripts["scripts/<br/>84 built, 0 planned<br/>on disk"]:::L6
+  repo --> d_docs["docs/<br/>19 built, 0 planned<br/>on disk"]:::L6
   repo --> d_tests["tests/<br/>0 built, 0 planned<br/>on disk"]:::L6
   repo --> d_openspec["openspec/<br/>0 built, 0 planned<br/>on disk"]:::L6
-  repo --> d_demo["demo/<br/>0 built, 3 planned<br/>planned"]:::L5p
+  repo --> d_demo["demo/<br/>0 built, 0 planned<br/>on disk"]:::L5
   repo --> d__claude[".claude/<br/>12 built, 0 planned<br/>on disk"]:::L1
   classDef L1 fill:#e7eaee,stroke:#5b6b7f
   classDef L2 fill:#dceaf7,stroke:#2b6cb0
@@ -139,18 +142,18 @@ flowchart LR
 |---|---|---|---|---|---|---|
 | `rules/` | 2 Governance | on disk (5 components) | always-loaded rule files | one engineering contract for every session | every session start | every playbook, hook and workflow |
 | `playbooks/` | 2 Governance | on disk (10 components) | task-category playbooks | consistent handling per kind of request | when routing selects a category | rules/task-routing.md, workflow commands |
-| `hooks/` | 2 Governance | on disk (18 components) | hook scripts plus shared libraries | deterministic enforcement the model cannot skip | on Claude Code hook events | settings.json wiring from scripts/merge_settings.py |
-| `policy/` | 2 Governance | planned (0 items) | central policy (deny list, company and personal layers) | one policy for all engineers | install and policy checks | setup.sh, managed settings |
-| `workflows/` | 5 Workflows | planned (0 items) | workflow definitions for the state engine | explicit, resumable steps with gates | groundwork workflow start | hooks/groundwork_engine.py, plugin commands |
-| `plugins/` | 5 Workflows | planned (1 items) | the groundwork-workflows plugin: commands and skills | shared entry points for repeatable CloudOps work | engineer types a slash command | playbooks, gateway, patterns |
-| `.claude-plugin/` | 5 Workflows | planned (1 items) | marketplace manifest | lets Claude Code install the plugin from this repository | plugin install and update | setup.sh |
-| `intelligence/` | 4 Intelligence | planned (1 items) | pattern schema and synthetic demo patterns | approved patterns with source and limits | read by workflow commands | /dev-ops, scripts/groundwork_patterns.py |
-| `gateway/` | 3 Gateway | planned (2 items) | MCP server, operation registry, adapters | one audited, default-deny path to infrastructure | Claude Code starts it over stdio | /sre-agent, guard hook, audit log |
-| `scripts/` | 6 Observability | on disk (48 components) | installer helpers, CLI, dashboard, routines, inventory | install, operate and observe the platform | install, CLI, launchd or by hand | install.sh, setup.sh |
-| `docs/` | 6 Observability | on disk (0 components) | architecture, inventory, operations docs | one entry point that matches the code | read by people; inventory regenerated on change | README, dashboard |
+| `hooks/` | 2 Governance | on disk (19 components) | hook scripts plus shared libraries | deterministic enforcement the model cannot skip | on Claude Code hook events | settings.json wiring from scripts/merge_settings.py |
+| `policy/` | 2 Governance | on disk (2 components) | central policy (deny list, company and personal layers) | one policy for all engineers | install and policy checks | setup.sh, managed settings |
+| `workflows/` | 5 Workflows | planned (1 items) | workflow definitions for the state engine | explicit, resumable steps with gates | groundwork workflow start | hooks/groundwork_engine.py, plugin commands |
+| `plugins/` | 5 Workflows | on disk (12 components) | the groundwork-workflows plugin: commands and skills | shared entry points for repeatable CloudOps work | engineer types a slash command | playbooks, gateway, patterns |
+| `.claude-plugin/` | 5 Workflows | on disk (0 components) | marketplace manifest | lets Claude Code install the plugin from this repository | plugin install and update | setup.sh |
+| `intelligence/` | 4 Intelligence | on disk (2 components) | pattern schema and synthetic demo patterns | approved patterns with source and limits | read by workflow commands | /dev-ops, scripts/groundwork_patterns.py |
+| `gateway/` | 3 Gateway | on disk (10 components) | MCP server, operation registry, adapters | one audited, default-deny path to infrastructure | Claude Code starts it over stdio | /sre-agent, guard hook, audit log |
+| `scripts/` | 6 Observability | on disk (84 components) | installer helpers, CLI, dashboard, routines, inventory | install, operate and observe the platform | install, CLI, launchd or by hand | install.sh, setup.sh |
+| `docs/` | 6 Observability | on disk (19 components) | architecture, inventory, operations docs | one entry point that matches the code | read by people; inventory regenerated on change | README, dashboard |
 | `tests/` | 6 Observability | on disk (0 components) | stdlib test files | prove behaviour before merge | before every commit and in CI | release process |
 | `openspec/` | 6 Observability | on disk (0 components) | change proposals, designs and task lists | decision record and plan | planning and review | planned items in the inventory |
-| `demo/` | 5 Workflows | planned (3 items) | kind cluster with a real fault, sample infra repo, runbook | a repeatable five-minute demo | on demand | /sre-agent and /dev-ops demos |
+| `demo/` | 5 Workflows | on disk (0 components) | kind cluster with a real fault, sample infra repo, runbook | a repeatable five-minute demo | on demand | /sre-agent and /dev-ops demos |
 | `.claude/` | 1 Native Claude Code | on disk (12 components) | project skills and commands (OpenSpec) | project-scoped capabilities for this repo | when Claude Code opens this repo | OpenSpec workflow |
 <!-- inventory:end:repo-tree -->
 
@@ -165,6 +168,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 <!-- inventory:begin:governance -->
 | Name | Status | Trigger | Purpose | Source |
 |---|---|---|---|---|
+| `hooks/groundwork_engine.py` | planned | not built yet | planned in: 9. State engine — workstream ENGINE (branch `feat/engine`) | `hooks/groundwork_engine.py` |
 | `block_protected_push` | implemented | PreToolUse(matcher='Bash') | PreToolUse hook (matcher: Bash) — deny `git push` to protected branches and force-pushes. | `hooks/block_protected_push.py` |
 | `groundwork_brief` | implemented | PreCompact; SessionStart; Stop | SessionStart / PreCompact / Stop hook — per-task brief that survives compaction and new sessions. | `hooks/groundwork_brief.py` |
 | `groundwork_reply_check` | implemented | Stop; UserPromptSubmit | UserPromptSubmit / Stop hook — enforces the reply format of output-contract.md. | `hooks/groundwork_reply_check.py` |
@@ -172,7 +176,8 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `groundwork_task_gate` | implemented | PostToolUse(matcher=''); PostToolUseFailure(matcher='Bash'); PreToolUse(matcher=''); User… | Groundwork task hook — native OpenSpec stays the workflow; this adds tracking, evidence and authorization (openspec/changes/add-task-lifecy… | `hooks/groundwork_task_gate.py` |
 | `groundwork_telemetry` | implemented | PostToolUse(matcher=''); PostToolUseFailure(matcher=''); Stop | Stop / PostToolUse / PostToolUseFailure hook — Groundwork's only audit/telemetry mechanism. | `hooks/groundwork_telemetry.py` |
 | `require_material_review` | implemented | Stop | Stop hook — deterministically require an independent fresh-context review before a MATERIAL (spec-driven) change is allowed to finish, and … | `hooks/require_material_review.py` |
-| `hooks/groundwork_gateway_guard.py` | planned | not built yet | planned in: 2. Gateway — workstream GW (branch `feat/gateway`) | `hooks/groundwork_gateway_guard.py` |
+| `workflow_guard` | implemented | registered by /aws-readonly (PreToolUse), /sre-agent (PreToolUse) | PreToolUse(Bash) guard for groundwork-workflows commands. | `plugins/groundwork-workflows/scripts/workflow_guard.py` |
+| `groundwork_gateway_guard` | implemented | imported by other hooks or the groundwork CLI | PreToolUse hook (matcher: Bash) — deny direct kubectl / helm / flux commands that change a cluster. | `hooks/groundwork_gateway_guard.py` |
 | `groundwork_shared` | implemented | imported by other hooks or the groundwork CLI | Small helpers shared by Groundwork's own hooks. Not a hook itself — never registered in settings.json, never invoked directly by Claude Cod… | `hooks/groundwork_shared.py` |
 | `groundwork_tasks` | implemented | imported by other hooks or the groundwork CLI | Groundwork task tracking around native OpenSpec (openspec/changes/add-task-lifecycle-gate/). | `hooks/groundwork_tasks.py` |
 | `audit` | implemented | read when task routing selects this category | Judge whether an implementation, configuration, policy or design safely meets a stated requirement, reporting only findings that matter and… | `playbooks/audit.md` |
@@ -189,12 +194,47 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `deny Bash(chmod 777 *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(dd *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(diskutil erase*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Bash(gh pr merge*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Bash(git merge *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(git push --force*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(git push -f *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(mkfs*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Bash(rm -fr *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Bash(rm -rf *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(rm -rf /*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(rm -rf ~*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
 | `deny Bash(sudo *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Bash(sudo rm -fr *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Bash(sudo rm -rf *)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(*.key)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(*.p12)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(*.pfx)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(*.tfstate)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(*.tfstate.backup)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(.env)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(.env.dev)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(.env.development)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(.env.local)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(.env.prod)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(.env.production)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(.env.staging)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(id_ecdsa*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(id_ed25519*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(id_rsa*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.aws/credentials)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.claude/.credentials.json)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.config/gcloud/access_tokens.db)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.config/gcloud/application_default_credentials.json)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.config/gcloud/credentials.db)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.config/gcloud/legacy_credentials/**)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.docker/config.json)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.kube/config)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.netrc)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.ssh/id_*)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `deny Read(~/.vault-token)` | implemented | every matching Bash tool call | destructive command denied by Claude Code permissions | `scripts/merge_settings.py` |
+| `gateway default decision` | implemented | every gateway call | unknown operations get 'deny' | `gateway/registry.json` |
+| `groundwork-policy` | implemented | install and policy checks | policy file groundwork-policy.json | `policy/groundwork-policy.json` |
+| `personal.example` | implemented | install and policy checks | policy file personal.example.json | `policy/personal.example.json` |
 | `architecture-quality` | implemented | loaded into every session by Claude Code (user rules) | Architecture and implementation quality (Groundwork governance — applies to every engineering change) | `rules/architecture-quality.md` |
 | `engineering-workflow` | implemented | loaded into every session by Claude Code (user rules) | Engineering workflow (Groundwork governance — applies to every engineering request) | `rules/engineering-workflow.md` |
 | `evidence-policy` | implemented | loaded into every session by Claude Code (user rules) | Evidence policy (Groundwork governance — HARD RULE, applies everywhere) | `rules/evidence-policy.md` |
@@ -207,20 +247,30 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 <!-- inventory:begin:skills-commands -->
 | Name | Status | Trigger | Purpose | Source |
 |---|---|---|---|---|
+| `/agent-team` | implemented | engineer types /agent-team | Split a task into two to four genuinely independent workstreams and run them as a native Agent Team (or subagents when teams are off), driv… | `plugins/groundwork-workflows/commands/agent-team.md` |
+| `/aws-readonly` | implemented | engineer types /aws-readonly | Read-only AWS investigation. Only aws describe-*, list-* and get-* operations run; every other aws call, and credential or secret reads, ar… | `plugins/groundwork-workflows/commands/aws-readonly.md` |
+| `/dev-ops` | implemented | engineer types /dev-ops | DevOps factory - turn a ticket into a validated, reviewed Terraform change and a PR body, driven by the Groundwork state engine. No push. | `plugins/groundwork-workflows/commands/dev-ops.md` |
+| `/gke-factory` | implemented | engineer types /gke-factory | Alias of /dev-ops for GKE onboarding tickets. Runs the same dev-ops workflow. | `plugins/groundwork-workflows/commands/gke-factory.md` |
 | `/opsx:apply` | implemented | engineer types /opsx:apply | Implement tasks from an OpenSpec change (Experimental) | `.claude/commands/opsx/apply.md` |
 | `/opsx:archive` | implemented | engineer types /opsx:archive | Archive a completed change in the experimental workflow | `.claude/commands/opsx/archive.md` |
 | `/opsx:explore` | implemented | engineer types /opsx:explore | Enter explore mode - think through ideas, investigate problems, clarify requirements | `.claude/commands/opsx/explore.md` |
 | `/opsx:propose` | implemented | engineer types /opsx:propose | Propose a new change - create it and generate all artifacts in one step | `.claude/commands/opsx/propose.md` |
 | `/opsx:sync` | implemented | engineer types /opsx:sync | Sync delta specs from a change to main specs | `.claude/commands/opsx/sync.md` |
 | `/opsx:update` | implemented | engineer types /opsx:update | Update a change - revise existing planning artifacts and keep them coherent (Experimental) | `.claude/commands/opsx/update.md` |
-| `.claude-plugin/marketplace.json` | planned | not built yet | planned in: 5. Workflows plugin — workstream WF (branch `feat/workflows`) | `.claude-plugin/marketplace.json` |
-| `plugins/groundwork-workflows/**` | planned | not built yet | planned in: 5. Workflows plugin — workstream WF (branch `feat/workflows`) | `plugins/groundwork-workflows/**` |
+| `/solution-design` | implemented | engineer types /solution-design | Solution design entry point - requirements, options and evidence-backed DECISION records through the DESIGN playbook and ecc:architect, dri… | `plugins/groundwork-workflows/commands/solution-design.md` |
+| `/sre-agent` | implemented | engineer types /sre-agent | Read-only Kubernetes incident investigation through the groundwork-gateway MCP tools - evidence table, hypotheses accepted or rejected with… | `plugins/groundwork-workflows/commands/sre-agent.md` |
+| `groundwork-workflows` | implemented | loaded at session start when enabled | Thin CloudOps workflow entry points that route into Groundwork playbooks, the task ledger and the workflow state engine | `plugins/groundwork-workflows/.claude-plugin/plugin.json` |
+| `independent-review` | implemented | model-invoked when the description matches, or by name | Get an independent fresh-context review of the current change through a reviewer subagent with the model set, ending in a REVIEW RESULT blo… | `plugins/groundwork-workflows/skills/independent-review/SKILL.md` |
 | `openspec-apply-change` | implemented | model-invoked when the description matches, or by name | Implement tasks from an OpenSpec change. Use when the user wants to start implementing, continue implementation, or work through tasks. | `.claude/skills/openspec-apply-change/SKILL.md` |
 | `openspec-archive-change` | implemented | model-invoked when the description matches, or by name | Archive a completed change in the experimental workflow. Use when the user wants to finalize and archive a change after implementation is c… | `.claude/skills/openspec-archive-change/SKILL.md` |
 | `openspec-explore` | implemented | model-invoked when the description matches, or by name | Enter explore mode - a thinking partner for exploring ideas, investigating problems, and clarifying requirements. Use when the user wants t… | `.claude/skills/openspec-explore/SKILL.md` |
 | `openspec-propose` | implemented | model-invoked when the description matches, or by name | Propose a new change with all artifacts generated in one step. Use when the user wants to quickly describe what they want to build and get … | `.claude/skills/openspec-propose/SKILL.md` |
 | `openspec-sync-specs` | implemented | model-invoked when the description matches, or by name | Sync delta specs from a change to main specs. Use when the user wants to update main specs with changes from a delta spec, without archivin… | `.claude/skills/openspec-sync-specs/SKILL.md` |
 | `openspec-update-change` | implemented | model-invoked when the description matches, or by name | Update an OpenSpec change by revising its existing planning artifacts and keeping them coherent with one another. Use when the user wants t… | `.claude/skills/openspec-update-change/SKILL.md` |
+| `run-workflow` | implemented | model-invoked when the description matches, or by name | Drive a Groundwork workflow run through the deterministic state engine (start, next, claim, submit, fail, status). Used by every groundwork… | `plugins/groundwork-workflows/skills/run-workflow/SKILL.md` |
+| `validate-infra` | implemented | model-invoked when the description matches, or by name | Validate infrastructure code in a directory - terraform fmt -check, terraform validate, tflint, and kubeconform for Kubernetes manifests wh… | `plugins/groundwork-workflows/skills/validate-infra/SKILL.md` |
+| `write-docs` | implemented | model-invoked when the description matches, or by name | Write the closing document of a workflow (PR body, RCA report, design record or summary) in the Groundwork output contract shape, with evid… | `plugins/groundwork-workflows/skills/write-docs/SKILL.md` |
+| `workflows/schema.json` | planned | not built yet | planned in: 9. State engine — workstream ENGINE (branch `feat/engine`) | `workflows/schema.json` |
 <!-- inventory:end:skills-commands -->
 
 ### Gateway: MCP servers and registry operations
@@ -228,8 +278,14 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 <!-- inventory:begin:gateway -->
 | Name | Status | Trigger | Purpose | Source |
 |---|---|---|---|---|
-| `gateway/registry.json` | planned | not built yet | planned in: 2. Gateway — workstream GW (branch `feat/gateway`) | `gateway/registry.json` |
-| `gateway/server.py` | planned | not built yet | planned in: 2. Gateway — workstream GW (branch `feat/gateway`) | `gateway/server.py` |
+| `k8s.describe` | implemented | MCP tool k8s_describe | k8s.describe through the gateway (allow) | `gateway/registry.json` |
+| `k8s.events` | implemented | MCP tool k8s_events | k8s.events through the gateway (allow) | `gateway/registry.json` |
+| `k8s.get` | implemented | MCP tool k8s_get | k8s.get through the gateway (allow) | `gateway/registry.json` |
+| `k8s.logs` | implemented | MCP tool k8s_logs | k8s.logs through the gateway (allow) | `gateway/registry.json` |
+| `k8s.rollout_restart` | implemented | MCP tool k8s_request_change | k8s.rollout_restart through the gateway (approval) | `gateway/registry.json` |
+| `k8s.rollout_status` | implemented | MCP tool k8s_rollout_status | k8s.rollout_status through the gateway (allow) | `gateway/registry.json` |
+| `k8s.scale` | implemented | MCP tool k8s_request_change | k8s.scale through the gateway (approval) | `gateway/registry.json` |
+| `groundwork-gateway` | implemented | started by Claude Code over stdio | groundwork-gateway: MCP stdio server (stdlib only). Run from the repository root: python3 -m gateway.server | `gateway/server.py` |
 <!-- inventory:end:gateway -->
 
 ### Intelligence and native capabilities
@@ -237,7 +293,27 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 <!-- inventory:begin:intelligence -->
 | Name | Status | Trigger | Purpose | Source |
 |---|---|---|---|---|
-| `intelligence/schema/pattern.schema.json` | planned | not built yet | planned in: 4. Intelligence — workstream INTEL | `intelligence/schema/pattern.schema.json` |
+| `/batch (parallel large-scale changes)` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `/code-review (local) and ultrareview` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `/security-review and Claude Security plugin` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `/ship` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `/steward` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Advisor tool (owner term: 'Fable Advisor')` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Agent Teams (CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS)` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Background agents (agent view, claude --bg)` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Bash sandboxing` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Claude Data` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Claude Whiteboards` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Code Mode` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Dynamic workflows (/workflows, ultracode)` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `MCP spec and SDK versions` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Managed settings (endpoint and server-managed)` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Monthly recap (Reflect) and reporting` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `PR Steward / Claude Ship (org agents)` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Plugins and marketplaces` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `Routines / scheduled tasks (cloud, Desktop local, /loop)` | implemented | native Claude Code feature |  | `docs/capabilities.json` |
+| `cloudsql-postgres` | implemented | read by workflow commands when the pattern applies | Cloud SQL PostgreSQL instance from a Terraform module | `intelligence/patterns/cloudsql-postgres/pattern.yaml` |
+| `gke-app-onboarding` | implemented | read by workflow commands when the pattern applies | Onboard an application to a shared GKE cluster | `intelligence/patterns/gke-app-onboarding/pattern.yaml` |
 <!-- inventory:end:intelligence -->
 
 ### Observability and operations: routines, CLI, scripts, runtime state
@@ -254,6 +330,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `groundwork copilot` | implemented | engineer runs `groundwork copilot` | read-only help with what happened in this terminal: explain (see 'groundwork copilot --help') | `scripts/groundwork_cli.py` |
 | `groundwork doctor` | implemented | engineer runs `groundwork doctor` | read-only health check (identical to ./setup.sh --doctor) | `scripts/groundwork_cli.py` |
 | `groundwork integrations` | implemented | engineer runs `groundwork integrations` | Integration Catalog: list/show/refresh/doctor (see 'groundwork integrations --help') | `scripts/groundwork_cli.py` |
+| `groundwork policy` | implemented | engineer runs `groundwork policy` | central permission policy: show/doctor/apply/managed (see 'groundwork policy --help') | `scripts/groundwork_cli.py` |
 | `groundwork rollback` | implemented | engineer runs `groundwork rollback` | restore a prior installation from an existing backup (see 'groundwork rollback --help') | `scripts/groundwork_cli.py` |
 | `groundwork routines` | implemented | engineer runs `groundwork routines` | Routines: list/run/doctor/schedule (see 'groundwork routines --help') | `scripts/groundwork_cli.py` |
 | `groundwork statusline` | implemented | engineer runs `groundwork statusline` | statusline display settings: config list/get/set/unset (see 'groundwork statusline config --help') | `scripts/groundwork_cli.py` |
@@ -266,6 +343,8 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `groundwork_copilot` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork Copilot — read-only, context-aware help with a failure in YOUR terminal. | `scripts/groundwork_copilot.py` |
 | `groundwork_integrations` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork 2.1 Integration Catalog — a structured, code-defined catalog of the external-system integrations Groundwork knows about (see doc… | `scripts/groundwork_integrations.py` |
 | `groundwork_inventory` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | groundwork-inventory — generate docs/inventory.json from the files actually in the repository. | `scripts/groundwork_inventory.py` |
+| `groundwork_patterns` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Validate and list Groundwork patterns (stdlib plus PyYAML). | `scripts/groundwork_patterns.py` |
+| `groundwork_policy` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork central policy: the company base (policy/groundwork-policy.json) plus an optional personal layer (policy.personal.json beside th… | `scripts/groundwork_policy.py` |
 | `groundwork_report` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | groundwork-report — deterministic Groundwork health dashboard from local telemetry. | `scripts/groundwork_report.py` |
 | `groundwork_routines` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork 2.1 Routines — recurring/scheduled automation, distinct from a Playbook (task-routing.md §4). | `scripts/groundwork_routines.py` |
 | `groundwork_statusline` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork 2.1 statusLine — a Claude Code `statusLine` command rendering Groundwork-specific state. See openspec/changes/add-statusline/ fo… | `scripts/groundwork_statusline.py` |
@@ -277,10 +356,12 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `~/.claude/groundwork/briefs` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
 | `~/.claude/groundwork/briefs/.asked` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
 | `~/.claude/groundwork/config.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_shared.py` |
-| `~/.claude/groundwork/gateway/audit.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
+| `~/.claude/groundwork/gateway/audit.jsonl` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `gateway/audit.py` |
 | `~/.claude/groundwork/integrations/cache.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_integrations.py` |
 | `~/.claude/groundwork/inventory.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
 | `~/.claude/groundwork/investigations` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_session_snapshot.py` |
+| `~/.claude/groundwork/managed-settings.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_policy.py` |
+| `~/.claude/groundwork/policy.personal.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_policy.py` |
 | `~/.claude/groundwork/report.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
 | `~/.claude/groundwork/reports` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
 | `~/.claude/groundwork/reports/logs` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_routines.py` |

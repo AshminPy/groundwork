@@ -28,7 +28,7 @@ WHY: Deterministic code decides; the model only asks.
 TRADEOFFS: Every new operation needs a registry entry.
 VALIDATION METHOD: Tests prove a denied call never reaches `kubectl` (subprocess spy) and is audited.
 
-DECISION: Direct `kubectl` through Bash is denied by a PreToolUse hook when the gateway is installed, with a message that points to the gateway tools.
+DECISION: Direct `kubectl`, `helm` and `flux` write commands through Bash are denied by a PreToolUse hook when the gateway is installed, with a message that points to the gateway tools. Direct reads are still allowed and are not audited.
 WHY: One audited path. This is a supported-environment guard, not a tamper-proof boundary: an engineer can still run `kubectl` in their own terminal. Enterprise enforcement needs IAM, RBAC and credential isolation.
 
 DECISION: Company knowledge never enters the public Groundwork repository (AshminPy/groundwork is PUBLIC per `gh repo view`). Groundwork ships the pattern format and synthetic examples; company patterns go to the private `cloudops-harness` repository.
