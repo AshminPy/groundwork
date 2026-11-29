@@ -1,0 +1,12 @@
+{
+  "name": "groundwork-workflows",
+  "displayName": "Groundwork Workflows",
+  "version": "0.1.0",
+  "description": "Thin CloudOps workflow entry points that route into Groundwork playbooks, the task ledger and the workflow state engine",
+  "author": {
+    "name": "Groundwork maintainers"
+  },
+  "repository": "https://github.com/AshminPy/groundwork",
+  "license": "MIT",
+  "keywords": ["cloudops", "sre", "terraform", "kubernetes", "governance"]
+}
