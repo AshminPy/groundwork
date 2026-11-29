@@ -580,12 +580,14 @@ def redactor():
 
 
 def scrub(text: str, cap: int) -> str:
-    """One line of Claude-supplied record text with secret-shaped values redacted. Refuses (SystemExit) when the
-    redactor is unavailable: unredacted text never reaches a notes folder."""
+    """One line of Claude-supplied record text with secret-shaped values redacted and a leading `#` escaped, so the
+    line can never become a section heading. Refuses (SystemExit) when the redactor is unavailable: unredacted text
+    never reaches a notes folder."""
     redact = redactor()
     if redact is None:
         raise SystemExit("refusing to write: the secret redactor (groundwork_copilot.py) is unavailable")
-    return one_line(redact(clean(text))[0], cap)
+    line = one_line(redact(clean(text))[0], cap)
+    return "\\" + line if line.startswith("#") else line
 
 
 # ---------------------------------------------------------------------------------------------- rendering

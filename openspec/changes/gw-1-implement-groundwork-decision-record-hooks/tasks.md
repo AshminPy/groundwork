@@ -11,5 +11,5 @@
 ## 3. Docs and tests
 - [x] 3.1 Update `docs/DECISION-RECORDS.md`, `commands/decision.md`, README and CHANGELOG to the cut scope
 - [x] 3.2 Update `tests/test_decision_records.py`, hook-count assertions and installer/uninstaller to match
-- [ ] 3.3 Full test suite passes
-- [ ] 3.4 Independent review with `Must-fix: 0` on the PR head
+- [x] 3.3 Full test suite passes
+- [x] 3.4 Independent review with `Must-fix: 0` on the PR head

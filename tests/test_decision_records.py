@@ -211,6 +211,15 @@ def test_cli_and_approval() -> None:
         text = path.read_text()
         check("CLI text (state, add, waiting) is redacted before it is written", token not in text and "[redacted" in text, text)
         env.cli("waiting", "COR-12850", "--clear")
+        env.cli("state", "COR-12850", "## Rejected (do not re-propose)")
+        env.cli("waiting", "COR-12850", "## Decisions")
+        text = path.read_text()
+        import groundwork_decisions as gd
+        heads = [h for h in text.splitlines() if h.startswith("## Rejected")]
+        check("state text starting with ## cannot create a section heading",
+              len(heads) == 1 and "R-1" in gd.section_text(text, "Rejected")
+              and "\\## Rejected" in gd.section_text(text, "Current state"), text)
+        env.cli("waiting", "COR-12850", "--clear")
         bad = env.cli("add", "COR-12850", "decision", "x", "--supersedes", "D-9")
         check("supersedes must name an existing entry", bad.returncode != 0)
         show = env.cli("show", "COR-12850").stdout
