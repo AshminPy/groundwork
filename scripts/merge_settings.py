@@ -40,7 +40,10 @@ AND the current value still matches — never from value-equality alone. This is
 general settings-ownership framework: it exists for this one collision-prone key.
 
 Usage: python3 merge_settings.py [--agent-teams] [path to settings.json]
-       (default path: ~/.claude/settings.json)
+       (default path: $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json)
+
+Hook and statusLine commands name the config directory: `~/.claude` when CLAUDE_CONFIG_DIR is unset or points
+there, otherwise the absolute CLAUDE_CONFIG_DIR, so an install into another config directory runs its own hooks.
 """
 import json
 import os
@@ -49,6 +52,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from groundwork_policy import (  # noqa: E402,F401  (re-exported for unmerge_settings.py)
+    CONFIG_PREFIX,
+    DEFAULT_CONFIG_DIR,
     LEGACY_DENY,
     PolicyError,
     add_policy_rules,
@@ -60,14 +65,15 @@ from groundwork_policy import (  # noqa: E402,F401  (re-exported for unmerge_set
     write_owned,
 )
 
-PUSH_CMD = "python3 ~/.claude/hooks/block_protected_push.py"
-REVIEW_CMD = "python3 ~/.claude/hooks/require_material_review.py"
-SNAPSHOT_CMD = "python3 ~/.claude/hooks/groundwork_session_snapshot.py"
-TELEMETRY_CMD = "python3 ~/.claude/hooks/groundwork_telemetry.py"
+
+PUSH_CMD = f"python3 {CONFIG_PREFIX}/hooks/block_protected_push.py"
+REVIEW_CMD = f"python3 {CONFIG_PREFIX}/hooks/require_material_review.py"
+SNAPSHOT_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_session_snapshot.py"
+TELEMETRY_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_telemetry.py"
 # Task tracking (openspec/changes/add-task-lifecycle-gate/): one script on four events. UserPromptSubmit records the
 # task; PreToolUse asks the owner before a sensitive action (matcher "" so a new tool cannot slip past); PostToolUse
 # and PostToolUseFailure record evidence. Older installs also registered UserPromptExpansion; merge removes it.
-TASK_GATE_CMD = "python3 ~/.claude/hooks/groundwork_task_gate.py"
+TASK_GATE_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_task_gate.py"
 TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("UserPromptSubmit", None, 30, "Groundwork task intake..."),
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
@@ -77,21 +83,46 @@ TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
 RETIRED_TASK_GATE_EVENTS = ("UserPromptExpansion",)
 # Reply format check (feature 6 of openspec/changes/core-evidence-continuity): a format reminder at prompt time and
 # a once-only check of the final reply at Stop.
-REPLY_CHECK_CMD = "python3 ~/.claude/hooks/groundwork_reply_check.py"
+REPLY_CHECK_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_reply_check.py"
 REPLY_CHECK_EVENTS = (  # (event, timeout seconds, status message)
     ("UserPromptSubmit", 5, "Groundwork reply format reminder..."),
     ("Stop", 10, "Checking Groundwork reply format..."),
 )
 # Per-task brief (feature 3 of openspec/changes/core-evidence-continuity): reload at session start, snapshot before
 # compaction and after tool-using turns, and one request per session for Goal/Next step.
-BRIEF_CMD = "python3 ~/.claude/hooks/groundwork_brief.py"
+BRIEF_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_brief.py"
 BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("SessionStart", 10, "Loading Groundwork task brief..."),
     ("PreCompact", 10, "Saving Groundwork task brief..."),
     ("Stop", 10, "Updating Groundwork task brief..."),
 )
-STATUSLINE_CMD = "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"
+STATUSLINE_CMD = f"python3 {CONFIG_PREFIX}/groundwork/bin/groundwork_statusline.py"
 STATUSLINE_VALUE = {"type": "command", "command": STATUSLINE_CMD}
+GROUNDWORK_HOOK_CMDS = (PUSH_CMD, REVIEW_CMD, SNAPSHOT_CMD, TELEMETRY_CMD, TASK_GATE_CMD, REPLY_CHECK_CMD, BRIEF_CMD)
+
+
+def default_form(command: str) -> str:
+    """The same command as written for the default config directory."""
+    return command.replace(f"python3 {CONFIG_PREFIX}/", f"python3 {DEFAULT_CONFIG_DIR}/", 1)
+
+
+def drop_default_forms(data: dict) -> list[str]:
+    """Outside the default config directory, remove Groundwork hook and statusLine entries that still name
+    `~/.claude` (for example in a settings.json copied from it); return what was removed."""
+    if CONFIG_PREFIX == DEFAULT_CONFIG_DIR:
+        return []
+    removed = []
+    hooks = data.get("hooks")
+    if isinstance(hooks, dict):
+        for command in GROUNDWORK_HOOK_CMDS:
+            stale = default_form(command)
+            for event in list(hooks):
+                if drop_command(hooks, event, stale):
+                    removed.append(f"hooks.{event}: removed {stale}")
+    if data.get("statusLine") == {"type": "command", "command": default_form(STATUSLINE_CMD)}:
+        del data["statusLine"]
+        removed.append(f"statusLine: removed {default_form(STATUSLINE_CMD)}")
+    return removed
 # Built-in Claude Code output style (code.claude.com/docs/en/output-styles) that leads with the
 # result and drops preamble/narration/recaps, while keeping full detail for anything needed to act
 # safely (errors, failing tests, security warnings, destructive-action confirmations). Case-sensitive.
@@ -186,7 +217,7 @@ def parse_args(argv: list[str]) -> tuple[bool, Path]:
         else:
             path = Path(arg)
     if path is None:
-        path = Path(os.path.expanduser("~/.claude/settings.json"))
+        path = Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or DEFAULT_CONFIG_DIR)) / "settings.json"
     return agent_teams, path
 
 
@@ -202,6 +233,7 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None, pol
             env0[PROFILE_ENV] = profile
             changed.append(f"env.{PROFILE_ENV}={profile}")
 
+    changed += drop_default_forms(data)
     hooks = data.setdefault("hooks", {})
 
     pre = hooks.setdefault("PreToolUse", [])

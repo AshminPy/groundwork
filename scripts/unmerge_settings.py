@@ -49,6 +49,7 @@ from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
     TASK_GATE_CMD,
     TASK_GATE_EVENTS,
     drop_command,
+    drop_default_forms,
     TELEMETRY_CMD,
     ownership_path,
     parse_args,
@@ -70,7 +71,7 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
     (main()) passes True only when the sidecar ownership record confirms Groundwork itself set
     outputStyle and the current value still matches it. owned_rules ({"ask": [...], "allow": [...]},
     from the same sidecar) names the ask/allow rules Groundwork added; only those are removed."""
-    removed: list = []
+    removed: list = drop_default_forms(data)
 
     hooks = data.get("hooks", {})
     remove_hook(hooks, "PreToolUse", PUSH_CMD, removed)
