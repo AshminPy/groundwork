@@ -8,7 +8,7 @@
     {
       "name": "groundwork-workflows",
       "source": "./plugins/groundwork-workflows",
-      "description": "CloudOps workflow commands (dev-ops, sre-agent, solution-design, agent-team, aws-readonly) that run on Groundwork governance"
+      "description": "CloudOps workflow commands (dev-ops, gke-factory, sre-agent, solution-design, agent-team, aws-readonly) that run on Groundwork governance"
     }
   ]
 }

@@ -223,7 +223,7 @@ python3 scripts/merge_settings.py --profile work ~/.claude/settings.json   # set
 ./uninstall.sh               # remove Groundwork (keeps telemetry and reports)
 ```
 
-It installs ECC (official plugin path), the OpenSpec CLI (official npm package), Groundwork's five rule files, seven hooks (plus their two helper modules), ten playbooks, the workflow definitions and the report generator into `~/.claude/`. It installs the `groundwork-workflows` plugin from this clone's marketplace and registers the `groundwork-gateway` MCP server (user scope). It merges into your existing `settings.json` without overwriting anything. It is safe to re-run.
+It installs ECC (official plugin path), the OpenSpec CLI (official npm package), Groundwork's five rule files, seven registered hooks (plus their helper modules, the workflow engine and the not-yet-registered gateway guard), ten playbooks, the workflow definitions and the report generator into `~/.claude/`. It installs the `groundwork-workflows` plugin from this clone's marketplace and registers the `groundwork-gateway` MCP server (user scope). It merges into your existing `settings.json` without overwriting anything. It is safe to re-run.
 
 ## What each tier actually requires
 
