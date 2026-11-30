@@ -281,9 +281,10 @@ def _command_position(prefix: str) -> bool:
     return word.group(0) in TEST_OPENERS and _command_position(text[:word.start()])
 
 
-def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
+def _prepare_command(cmd: str) -> tuple[str, list[str], list[str], list[bool]] | None:
     """Quote-aware pass before shlex, matching bash where it matters to the gate. Returns (text, here-doc bodies,
-    command-substitution bodies); the substitutions are what bash would run (see substitutions()).
+    command-substitution bodies, whether each here-document delimiter is quoted); the substitutions are what bash
+    would run (see substitutions()).
     - quoted or escaped operator characters are literal (encoded, see _ENCODED); `\⏎` is a line continuation;
     - a `#` that starts a word begins a comment, removed up to (not including) the newline; elsewhere (`a#b`,
       `a\ #b`, `${x#y}`, `$#`) it is literal;
@@ -294,7 +295,7 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
     `$'…'` / `$"…"` quoting (shlex does not decode it), or a private-use character used by the encoding."""
     if any(ch in _DECODE for ch in map(ord, cmd)) or HEREDOC_MARK in cmd:
         return None
-    out, i, n, boundary, heredocs, bodies, subs = [], 0, len(cmd), True, [], [], []
+    out, i, n, boundary, heredocs, bodies, subs, quoted_docs = [], 0, len(cmd), True, [], [], [], []
     while i < n:
         c = cmd[i]
         if c == "\\":
@@ -412,6 +413,7 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
                         break
                     lines.append(line)
                 bodies.append("\n".join(lines))
+                quoted_docs.append(quoted)
                 if not quoted and not _expansions(bodies[-1], subs):  # unquoted delimiter: the body is expanded
                     return None
             heredocs = []
@@ -420,7 +422,7 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
             i, boundary = i + 1, c in COMMENT_AFTER
     if heredocs:
         return None
-    return "".join(out), bodies, subs
+    return "".join(out), bodies, subs, quoted_docs
 
 
 def _split_operators(tok: str) -> list[str]:
@@ -1269,6 +1271,29 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
 
 PROTECTED_READERS = {"cat", "ls", "grep", "rg", "head", "tail", "jq", "less", "wc", "diff", "stat", "file", "echo",
                      "printf", "test", "[", "realpath", "readlink", "dirname", "basename"}
+# Programs that copy a here-document as data. When the whole command is that one copy into files inside the working
+# directory, nothing in the same command can run or consume the body, so only its arguments and targets can name a
+# protected path. Any other segment, a pipe, or a target outside the working directory keeps the body as command text.
+HEREDOC_DATA_SINKS = {"cat", "tee"}
+
+
+def _heredoc_is_data(segs: list[dict], s: dict, argv: list[str], cwd: str, cmd: str) -> bool:
+    # the program word itself, with no wrapper (`exec -a tee bash`, `env -P …/tee bash` hide another program) and no path
+    name = argv[0] if argv and argv == s["argv"] else ""
+    if len(segs) != 1 or name not in HEREDOC_DATA_SINKS or s.get("next") in ("|", "|&"):
+        return False
+    # bash expands the body of an unquoted delimiter, which can run code (`$(…)`, backticks, an arithmetic subscript
+    # such as `${x:=a[\$(…)]}$((x))`), so only quoted delimiters with no substitution anywhere count as data
+    prepared = _prepare_command(cmd)
+    if not prepared or prepared[2] or not prepared[3] or not all(prepared[3]):
+        return False
+    if name == "cat" and len(argv) > 1:
+        return False
+    files = list(s["targets"]) + ([w for w in argv[1:] if not w.startswith("-")] if name == "tee" else [])
+    if not files or any(ch in f for f in files for ch in "$`*?[{~"):
+        return False
+    base = os.path.realpath(cwd or os.getcwd())
+    return all(os.path.realpath(os.path.join(base, f)).startswith(base + os.sep) for f in files)
 
 
 def _task_cli(argv: list[str]) -> bool:
@@ -1380,7 +1405,8 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     reaches = any(t in cmd for t in ("..", "{", "$", "`", "*", "?", "["))
     for s in segs:
         argv = unwrap_run(s["argv"]) or s["argv"]
-        text = os.path.expandvars(" ".join(s["argv"] + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
+        docs = [] if _heredoc_is_data(segs, s, argv, cwd, cmd) else [bodies[i] for i in s["heredocs"] if i < len(bodies)]
+        text = os.path.expandvars(" ".join(s["argv"] + s["targets"] + docs))
         named = inside or any(m in text for m in markers)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])

@@ -803,6 +803,44 @@ def test_tracking_and_boundaries() -> None:
         check("a cd into the config directory followed by an edit asks",
               asked(e.bash(a, f"cd {e.cfg} && sed -i s/a/b/ settings.json")) != ""
               and asked(e.bash(a, f"python3 - <<'EOF'\nopen('{e.cfg}/settings.json','w').write('x')\nEOF")) != "")
+        doc = f"Hooks live in {e.cfg}/hooks; ~/.claude/settings.json registers them; disableAllHooks turns them off."
+        check("a here-document written to a project file as data does not ask, even when its text names settings or hooks",
+              e.bash(a, f"cat > docs/guide.md <<'EOF'\n{doc}\nEOF") is None
+              and e.bash(a, f"cat <<'EOF' >> README.md\n{doc}\nEOF") is None
+              and e.bash(a, f"tee docs/guide.md <<'EOF' >/dev/null\n{doc}\nEOF") is None)
+        check("a here-document still asks when it writes a protected path, is piped on, or is run as code",
+              asked(e.bash(a, f"cat > {e.cfg}/settings.json <<'EOF'\n{{}}\nEOF")) != ""
+              and asked(e.bash(a, f"tee {e.cfg}/hooks/x.py <<'EOF'\nx\nEOF")) != ""
+              and asked(e.bash(a, f"cat <<'EOF' | sh\nrm {e.cfg}/hooks/groundwork_task_gate.py\nEOF")) != ""
+              and asked(e.bash(a, f"cat <<'EOF' |& bash\nrm {e.cfg}/hooks/groundwork_task_gate.py\nEOF")) != ""
+              and asked(e.bash(a, f"bash <<'EOF'\nrm {e.cfg}/hooks/groundwork_task_gate.py\nEOF")) != ""
+              and asked(e.bash(a, f"python3 - <<'EOF'\nprint('{doc}')\nEOF")) != "")
+        gate = f"{e.cfg}/hooks/groundwork_task_gate.py"
+        check("independent review: a here-document written and then used in the same command, or written outside the "
+              "working directory, still asks",
+              all(asked(e.bash(a, c)) != "" for c in (
+                  f"cat <<'EOF' > x.py && python3 x.py\nimport os; os.remove('{gate}')\nEOF",
+                  f"cat > x.js <<'EOF'; node x.js\nrequire('fs').unlinkSync('{gate}')\nEOF",
+                  f"cat <<'EOF' > m && make -f m\nx:\n\trm {gate}\nEOF",
+                  f"cat <<'EOF' > l && xargs rm < l\n{gate}\nEOF",
+                  f"cat <<'EOF' > l; rm $(cat l)\n{gate}\nEOF",
+                  f"cat > c <<'EOF' && crontab c\n* * * * * rm {gate}\nEOF",
+                  f"cat <<'EOF' >> /tmp/gw-rc\nrm {gate}\nEOF",
+                  f"cat <<'EOF' > ../outside.sh\nrm {gate}\nEOF",
+                  f"cat <<'EOF' > \"$HOME/.bashrc\"\nrm {gate}\nEOF",
+                  f"tee x.py ../y.py <<'EOF'\nimport os; os.remove('{gate}')\nEOF",
+                  f"cat > f <<EOF\n$(rm {gate})\nEOF",
+                  f"cat > f <<EOF\n`rm {gate}`\nEOF",
+                  f"cat > out.txt <<EOF\n${{x:=a[\\$(rm {gate})]}}$((x))\nEOF",
+                  f"cat > out.txt <<EOF\n${{x:=a[\\`rm {gate}\\`]}}$((x))\nEOF",
+                  f"cat > out.txt <<EOF\n{doc}\nEOF",
+                  f"cat > out.txt <<'EOF' <<EOF2\nx\nEOF\n{gate}\nEOF2",
+                  f"cat > 'f<<\"X\"\n' <<EOF\n${{x:=a[\\$(rm {gate})]}}$((x))\nEOF",
+                  f"tee -a 'f<<\"X\"\n' <<EOF\n${{x:=a[\\$(rm {gate})]}}$((x))\nEOF",
+                  f"exec -a tee bash <<'EOF'\nrm {gate}\nEOF",
+                  f"env -P /bin:/x/tee bash <<'EOF'\nrm {gate}\nEOF",
+                  f"/tmp/x/tee bash <<'EOF'\nrm {gate}\nEOF",
+                  f"command tee bash <<'EOF'\nrm {gate}\nEOF")))
         check("reading or changing a credential file asks; an example env file does not",
               "reads a credential file" in asked(e.pre(a, "Read", {"file_path": str(a / ".env")}))
               and asked(e.pre(a, "Write", {"file_path": str(a / "deploy.pem"), "content": "x"})) != ""
