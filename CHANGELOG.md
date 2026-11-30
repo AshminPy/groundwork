@@ -5,6 +5,11 @@
 - **Compact reply shape.** Replies lead with a one-line result, up to three key points, one `Evidence` section
   (replacing `Technical details` and `Evidence & references`), an optional `Next:` line and the metadata line. The
   reply check accepts `Evidence` where it required `Technical details`; evidence and validation rules are unchanged.
+- **Fewer approval prompts for documentation.** A command that is only `cat` or `tee` writing a quoted here-document
+  into files inside the working directory is treated as text: naming Claude Code settings, hooks or the task ledger
+  inside it no longer asks. Anything else in the same command, a pipe, an unquoted delimiter, a substitution or a target
+  outside the working directory still asks. The workflow rule now says to change repository files with the Edit or
+  Write tools.
 
 ## 2.7.0 — 2026-11-20
 
