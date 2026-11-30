@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# Results must not depend on the caller's config directory; tests that need one set it explicitly.
+os.environ.pop("CLAUDE_CONFIG_DIR", None)
 SCRIPTS = REPO_ROOT / "scripts"
 POLICY_PY = SCRIPTS / "groundwork_policy.py"
 MERGE = SCRIPTS / "merge_settings.py"
@@ -371,6 +373,26 @@ def test_doctor_and_prune() -> None:
         check("doctor reports a settings env that sets HOME", "env sets HOME" in r.stdout, r.stdout[-300:])
 
 
+def test_doctor_other_config_dir() -> None:
+    print("doctor in a non-default config directory")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = {**sandbox(tmp), "CLAUDE_CONFIG_DIR": str(tmp / "cfg dir")}
+        settings = Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json"
+        r = run(MERGE, env=env)
+        check("merge into the config directory succeeds", r.returncode == 0 and settings.exists(), r.stderr[-300:])
+        r = run(POLICY_PY, "--settings", str(settings), "doctor", env=env)
+        check("doctor treats hooks naming this config directory as Groundwork's own",
+              "outside Groundwork" not in r.stdout, r.stdout[-600:])
+        data = json.loads(settings.read_text())
+        data["hooks"]["Stop"].append({"hooks": [{"type": "command",
+                                                 "command": "python3 ~/.claude/hooks/require_material_review.py"}]})
+        settings.write_text(json.dumps(data))
+        r = run(POLICY_PY, "--settings", str(settings), "doctor", env=env)
+        check("doctor treats a Groundwork hook naming ~/.claude as Groundwork's own",
+              "outside Groundwork" not in r.stdout, r.stdout[-600:])
+
+
 def test_uninstall_without_a_valid_policy() -> None:
     print("uninstall completes when the policy file is missing or invalid")
     with tempfile.TemporaryDirectory() as d:
@@ -444,7 +466,8 @@ def test_personal_layer() -> None:
 if __name__ == "__main__":
     for test in (test_policy_file, test_invalid_policy_writes_nothing, test_merge_and_unmerge_ownership,
                  test_uninstall_keeps_user_deny, test_setup_verify_survives_drift, test_managed_staging,
-                 test_doctor_and_prune, test_uninstall_without_a_valid_policy, test_personal_layer):
+                 test_doctor_and_prune, test_doctor_other_config_dir, test_uninstall_without_a_valid_policy,
+                 test_personal_layer):
         try:
             test()
         except Exception as e:  # a crash is a failure, never a silent pass

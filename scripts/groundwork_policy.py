@@ -44,7 +44,25 @@ GROUNDWORK_HOOK_FILES = frozenset({
     "block_protected_push.py", "require_material_review.py", "groundwork_session_snapshot.py",
     "groundwork_telemetry.py", "groundwork_task_gate.py", "groundwork_reply_check.py", "groundwork_brief.py",
 })
-GROUNDWORK_HOOK_COMMANDS = frozenset(f"python3 ~/.claude/hooks/{name}" for name in GROUNDWORK_HOOK_FILES)
+DEFAULT_CONFIG_DIR = "~/.claude"
+
+
+def config_prefix() -> str:
+    """Config directory as written into hook commands: `~/.claude` by default, else the absolute CLAUDE_CONFIG_DIR."""
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not configured:
+        return DEFAULT_CONFIG_DIR
+    path = os.path.abspath(os.path.expanduser(configured))
+    if path == os.path.abspath(os.path.expanduser(DEFAULT_CONFIG_DIR)):
+        return DEFAULT_CONFIG_DIR
+    return shlex.quote(path)
+
+
+CONFIG_PREFIX = config_prefix()
+GROUNDWORK_HOOK_COMMANDS = frozenset(f"python3 {CONFIG_PREFIX}/hooks/{name}" for name in GROUNDWORK_HOOK_FILES)
+# A Groundwork hook still naming the default config directory is Groundwork's own script, not a foreign hook.
+KNOWN_HOOK_COMMANDS = GROUNDWORK_HOOK_COMMANDS | frozenset(
+    f"python3 {DEFAULT_CONFIG_DIR}/hooks/{name}" for name in GROUNDWORK_HOOK_FILES)
 # The ten deny rules Groundwork 2.6 added without an ownership record; unmerge removes these as 2.6 did.
 LEGACY_DENY = (
     "Bash(sudo *)", "Bash(rm -rf /*)", "Bash(rm -rf ~*)", "Bash(chmod -R 777 *)", "Bash(chmod 777 *)",
@@ -314,8 +332,8 @@ def approved_hook_name(command: str) -> str | None:
 
 
 def is_groundwork_hook(command: str) -> bool:
-    """Exactly one of the commands merge_settings.py registers."""
-    return command.strip() in GROUNDWORK_HOOK_COMMANDS
+    """Exactly one of the commands merge_settings.py registers, for this or the default config directory."""
+    return command.strip() in KNOWN_HOOK_COMMANDS
 
 
 def plugins_with_hooks(data: dict, cdir: Path) -> list[str]:
