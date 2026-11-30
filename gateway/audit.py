@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 
 ENV_PATH = "GROUNDWORK_GATEWAY_AUDIT"
-DEFAULT_PATH = "~/.claude/groundwork/gateway/audit.jsonl"
+DEFAULT_PATH = "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
 
 
 def audit_path() -> Path:
-    return Path(os.path.expanduser(os.environ.get(ENV_PATH) or DEFAULT_PATH))
+    if os.environ.get(ENV_PATH):
+        return Path(os.path.expanduser(os.environ[ENV_PATH]))
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"
+    return Path(os.path.expanduser(base)) / "groundwork" / "telemetry" / "gateway-audit.jsonl"
 
 
 def args_hash(args) -> str:

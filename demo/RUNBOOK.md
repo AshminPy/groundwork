@@ -48,7 +48,7 @@ kubectl --context kind-groundwork-demo -n shop get configmap checkout-config -o 
 ## 4. Denied gateway call in the audit (3:45-4:30) [GW]
 In Claude Code, ask for a write the registry denies, for example `delete pod checkout through the gateway` or a call to `kube-system`. Expected: denied, kubectl never runs.
 ```sh
-tail -n 3 ~/.claude/groundwork/gateway/audit.jsonl
+tail -n 3 ~/.claude/groundwork/telemetry/gateway-audit.jsonl
 ```
 Expected: JSON lines with `"decision": "deny"` for the refused call, `"decision": "allow"` for the earlier reads, and `"decision": "approval"` for the proposed change; each has ts, operation, context, namespace, args hash and exit code.
 

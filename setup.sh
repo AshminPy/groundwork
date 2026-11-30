@@ -673,6 +673,12 @@ verify_install() {
         line "ECC" PASS "plugin ecc@ecc $ecc_v (pinned to $ECC_REF)"
       fi
     else line "ECC" "NOT CONFIGURED" "plugin ecc@ecc not listed by 'claude plugin list'"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
+    if printf '%s\n' "$ecc_list" | grep -q "groundwork-workflows@groundwork"; then
+      line "Workflows" PASS "plugin groundwork-workflows@groundwork installed"
+    else line "Workflows" "NOT CONFIGURED" "plugin groundwork-workflows@groundwork not listed (re-run install.sh)"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
+    if [ -f "$CLAUDE_DIR/groundwork/gateway/server.py" ] && claude mcp get groundwork-gateway >/dev/null 2>&1; then
+      line "Gateway" PASS "MCP server groundwork-gateway registered, code in $CLAUDE_DIR/groundwork/gateway"
+    else line "Gateway" "NOT CONFIGURED" "MCP server groundwork-gateway not registered or its code is missing (re-run install.sh)"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
   else line "ECC" FAIL "'claude' not on PATH"; fi
   line "Node" $(node_ok && echo PASS || echo FAIL) "$(command -v node >/dev/null 2>&1 && node --version || echo 'not found'), need >= $NODE_MIN_MAJOR.$NODE_MIN_MINOR.0 (OpenSpec's own requirement)"
   if command -v openspec >/dev/null 2>&1; then

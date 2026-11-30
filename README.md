@@ -17,14 +17,20 @@ Built and validated by Ashmin ([@AshminPy](https://github.com/AshminPy)). See [C
 | Review gate and CI `review-check` | A MATERIAL change needs a fresh independent review reporting `Must-fix: 0` on the current fingerprint; a PR description must carry that review for the PR head | Enforced locally (Stop hook, `gh pr create` check); the CI job fails a mismatched PR, and making it a required check is an owner step | `groundwork task fingerprint`, then a reviewer subagent | [.github/workflows/review-check.yml](.github/workflows/review-check.yml) |
 | Status line | Claude Code `statusLine` showing Groundwork state under a LIVE / LAST-COMPLETED-TURN / CACHED / UNAVAILABLE contract | Display only | `groundwork statusline config list` / `get` / `set` / `unset` | [docs/RELEASE-REPORT-2.2.md](docs/RELEASE-REPORT-2.2.md) |
 | Dashboard and telemetry | Local JSONL records per turn and per tool call; a self-contained HTML dashboard, including outcomes grouped by context-window band | Records and reports only; never blocks | `python3 ~/.claude/groundwork/bin/groundwork_report.py generate` | [Health dashboard](#health-dashboard-local-no-server-no-llm) |
-| `groundwork` CLI | 10 subcommands: `version`, `doctor`, `integrations`, `update`, `rollback`, `routines`, `copilot`, `statusline`, `usage`, `task` | Tooling | `groundwork --help` | [The `groundwork` command](#the-groundwork-command) |
+| `groundwork` CLI | 12 subcommands: `version`, `doctor`, `integrations`, `update`, `rollback`, `routines`, `copilot`, `statusline`, `usage`, `task`, `policy`, `workflow` | Tooling | `groundwork --help` | [The `groundwork` command](#the-groundwork-command) |
+| Workflow engine | Runs a workflow as explicit run and step states; validate and review steps complete only on evidence for the current code; append-only transition log per run | Enforced in the engine (illegal moves refused); approval is refused inside a Claude Code session, a local deterrent only | `groundwork workflow list` / `start` / `status` / `approve` | [workflows/](workflows/) |
+| Workflows plugin | 6 commands: `dev-ops`, `sre-agent`, `solution-design`, `agent-team`, `aws-readonly`, `gke-factory`, each mapped to an engine workflow | Steps enforced by the engine; `sre-agent` and `aws-readonly` add a Bash guard | `/groundwork-workflows:dev-ops <KEY>` | [plugin README](plugins/groundwork-workflows/README.md) |
+| Knowledge note | Last step of every workflow: a note in a configured folder naming the task key and run id | Enforced by the engine | `knowledge_notes.roots` in `~/.claude/groundwork/config.json` | [Requirements](plugins/groundwork-workflows/README.md#requirements) |
+| Gateway | MCP server `groundwork-gateway`: default-deny, audited Kubernetes reads on allowed kind contexts; change requests return a command and never run | Enforced in the gateway; the direct-`kubectl` guard hook ships but is not registered yet | `/groundwork-workflows:sre-agent`; audit log `~/.claude/groundwork/telemetry/gateway-audit.jsonl` | [docs/PLATFORM-ARCHITECTURE.md](docs/PLATFORM-ARCHITECTURE.md) |
+| Patterns | Approved, sourced "how we do X here" entries that workflows read before planning | Schema-validated | `python3 scripts/groundwork_patterns.py list` | [intelligence/README.md](intelligence/README.md) |
+| Inventory | Every component derived from the files on disk; feeds the architecture page | Generated; a test fails when stale | `python3 scripts/groundwork_inventory.py` | [docs/inventory.json](docs/inventory.json) |
 | 6 routines | Scheduled headless runs: `jira_eod`, `news`, `weekly_status`, `pr_followup`, `work_digest`, `doc_drift` | Off by default; the safety contract is enforced in code | `groundwork routines list` | [docs/ROUTINES.md](docs/ROUTINES.md) |
 | Integration catalog | Truthful available / configured / connected / used observations for external systems; installs and stores nothing | Read-only | `groundwork integrations list` / `show` / `doctor` | [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) |
 | Copilot | Read-only help with the output of the terminal it is typed in | Read-only; no tools offered to the model | `groundwork copilot explain` | [docs/RELEASE-REPORT-2.4.md](docs/RELEASE-REPORT-2.4.md) |
 | Install modes | `setup.sh` (guided, with backup) and its `--verify`, `--doctor`, `--configure`, `--routines`, `--rollback`, `--uninstall`, `--non-interactive` modes; `install.sh` (direct, optional `--agent-teams`); `uninstall.sh` | Tooling | `./setup.sh` | [Quick start](#quick-start) |
 | Central policy | One file for every permission rule Groundwork installs: deny, ask, read-only allow and approved extensions, as a company base plus a personal layer; the deny list can be staged as managed settings | Enforced through Claude Code permission rules; managed install needs `sudo` | `groundwork policy doctor` / `apply` / `managed` | [docs/POLICY.md](docs/POLICY.md) |
 
-Platform architecture: see docs/PLATFORM-ARCHITECTURE.md
+Platform architecture: [docs/PLATFORM-ARCHITECTURE.md](docs/PLATFORM-ARCHITECTURE.md). Local demo: [demo/RUNBOOK.md](demo/RUNBOOK.md).
 
 Version history: see [CHANGELOG.md](CHANGELOG.md) (current release 2.7) and the release reports in `docs/RELEASE-REPORT-*.md`.
 
@@ -159,6 +165,10 @@ groundwork statusline config set show_cost true   # change one setting (`config 
 groundwork task list                 # open tasks in this repository (--all: every repository)
 groundwork task show COR-123         # one task: phase, progress, verification, review, history
 groundwork task complete COR-123     # complete a task (MATERIAL: only on evidence)
+groundwork policy doctor             # central policy: drift between policy and settings.json
+groundwork workflow list             # workflow definitions the engine can run
+groundwork workflow status           # open runs: current step, state, gates
+groundwork workflow approve RUN STEP # owner approval of an approval step (refused inside a Claude Code session)
 
 groundwork copilot explain           # read-only: what went wrong in THIS terminal (tmux), and what to check next
 groundwork copilot explain --dry-run # show exactly what would be sent; send nothing
@@ -175,6 +185,8 @@ forwards to the existing Routines execution/scheduling engine unchanged. See
 [docs/ROUTINES.md](docs/ROUTINES.md) for the full truth model and the six shipped routines.
 `groundwork statusline config` views and changes the statusLine's display settings (mode, symbols, separator, which items show).
 `groundwork task` forwards to the task ledger. See [Task tracking](#task-tracking).
+`groundwork policy` forwards to the central policy. See [docs/POLICY.md](docs/POLICY.md).
+`groundwork workflow` forwards to the workflow engine. See the [plugin README](plugins/groundwork-workflows/README.md).
 
 `groundwork copilot explain` is **read-only** help with a failure in the terminal you typed it in. In a tmux pane it reads a bounded slice of that pane's recent output (default 120 lines, at most 400 lines / 16,000 characters). It proves the pane is yours with three checks: `$TMUX_PANE`, your process's own controlling tty, and the pane's process being an ancestor of yours. There is no option to read another pane, and a spoofed pane id is refused. It removes control, bidi and zero-width characters. It redacts secret-shaped text, in the output and in the git facts it adds, before cutting to the window. Then it makes one `claude -p --safe-mode --tools ""` call, with the prompt on stdin and an empty scratch working directory.
 
@@ -205,13 +217,13 @@ That's it. Start a normal Claude Code session and give it an engineering task. O
 `install.sh` remains the source of truth. You can run it directly (no backup, no questions):
 
 ```bash
-./install.sh                 # ECC + OpenSpec + Groundwork rules/hooks/playbooks/telemetry/dashboard, merged into ~/.claude
+./install.sh                 # ECC + OpenSpec + Groundwork rules/hooks/playbooks/telemetry/dashboard + workflows plugin + gateway, merged into ~/.claude
 ./install.sh --agent-teams   # optional: also opt in to Claude Code's experimental Agent Teams
 python3 scripts/merge_settings.py --profile work ~/.claude/settings.json   # set the profile without setup.sh
 ./uninstall.sh               # remove Groundwork (keeps telemetry and reports)
 ```
 
-It installs ECC (official plugin path), the OpenSpec CLI (official npm package), Groundwork's five rule files, seven hooks (plus their two helper modules), ten playbooks and the report generator into `~/.claude/`. It merges into your existing `settings.json` without overwriting anything. It is safe to re-run.
+It installs ECC (official plugin path), the OpenSpec CLI (official npm package), Groundwork's five rule files, seven registered hooks (plus their helper modules, the workflow engine and the not-yet-registered gateway guard), ten playbooks, the workflow definitions and the report generator into `~/.claude/`. It installs the `groundwork-workflows` plugin from this clone's marketplace and registers the `groundwork-gateway` MCP server (user scope). It merges into your existing `settings.json` without overwriting anything. It is safe to re-run.
 
 ## What each tier actually requires
 
@@ -295,6 +307,13 @@ groundwork/
 │                                      full ~/.claude backup, profile / Agent Teams / schedule / capability questions, then install.sh;
 │                                      --verify, --rollback, --uninstall, --doctor, --configure, --routines, --non-interactive
 ├── install.sh / uninstall.sh          the actual installer/remover, idempotent, reversible (--agent-teams opt-in; ECC pinned to a tested ref)
+├── .claude-plugin/marketplace.json    the `groundwork` plugin marketplace (lists plugins/groundwork-workflows)
+├── plugins/groundwork-workflows/      workflow commands, skills and Bash guard (installed as a plugin)
+├── workflows/                         engine workflow definitions + schema.json (installed to ~/.claude/groundwork/workflows/)
+├── gateway/                           groundwork-gateway MCP server: operation registry, Kubernetes adapter, redaction, audit (installed to ~/.claude/groundwork/gateway/)
+├── intelligence/                      approved patterns (one directory each) and their schema
+├── policy/                            central permission policy and the personal-layer example
+├── demo/                              local kind cluster, sample infra repo, synthetic tickets, RUNBOOK.md
 ├── rules/                             always-loaded governance (installed to ~/.claude/rules/groundwork/)
 │   ├── engineering-workflow.md        tiers, execution order, autonomy, execution model, capability resolution (§6a), continuation, completion facts
 │   ├── architecture-quality.md        governing principle, dimensions as criteria, pre-MATERIAL questions, variation points
@@ -310,6 +329,8 @@ groundwork/
 │   ├── groundwork_task_gate.py        task tracking: intake on each prompt, Claude Code's permission prompt before sensitive actions, evidence recording
 │   ├── groundwork_reply_check.py      UserPromptSubmit: reply-format reminder; Stop: asks once for a missing result, Evidence section or metadata line
 │   ├── groundwork_brief.py            per-branch task brief and append-only decision log: reloaded at SessionStart, saved at PreCompact and Stop
+│   ├── groundwork_gateway_guard.py    PreToolUse(Bash): denies direct kubectl / helm / flux writes, points to the gateway (shipped, not yet registered)
+│   ├── groundwork_engine.py           workflow state engine and the `groundwork workflow` CLI; not a hook itself
 │   ├── groundwork_tasks.py            task ledger, plan reader and the `groundwork task` CLI; imported by the task gate, not a hook itself
 │   └── groundwork_shared.py           helpers shared by the hooks above (dirty-change detection, test-command detection); not a hook itself
 ├── scripts/
@@ -325,6 +346,9 @@ groundwork/
 │   ├── merge_settings.py              additive settings.json merge (hooks, deny rules, env, --profile, --agent-teams, statusLine)
 │   ├── unmerge_settings.py            settings.json cleanup (used by uninstall.sh)
 │   ├── review_check.py                CI check: the PR description records an independent review of the PR head
+│   ├── groundwork_policy.py           `groundwork policy`: central policy doctor / apply / managed
+│   ├── groundwork_inventory.py        generates docs/inventory.json and the architecture page tables from the files on disk
+│   ├── groundwork_patterns.py         validates and lists patterns
 │   └── migrate_legacy_rules.py        moves a pre-Groundwork rules/harness copy to a backup
 ├── tests/                             deterministic, no model calls: run any file directly or `python3 -m pytest tests -q`
 │   ├── test_hooks.py                  hooks, settings merge/unmerge, legacy migration
@@ -348,6 +372,13 @@ groundwork/
 │   ├── test_task_brief.py             task brief and decision log hook
 │   ├── test_usage.py                  usage record, `groundwork usage`, plan-usage segment
 │   ├── test_context_bands.py          context-window % at task end and the report's grouping by it
+│   ├── test_engine.py                 workflow engine (states, gates, stale invalidation, knowledge note, recovery)
+│   ├── test_gateway.py                gateway (registry, authorization, redaction, audit, MCP protocol)
+│   ├── test_gateway_guard.py          direct kubectl / helm / flux guard
+│   ├── test_workflows_plugin.py       plugin manifest, commands vs engine definitions, Bash guard
+│   ├── test_policy.py                 central policy
+│   ├── test_inventory.py              inventory generation and freshness
+│   ├── test_patterns.py               pattern schema and bundled patterns
 │   ├── routing_scenarios.json         the twelve reference scenarios used by scripts/check_routing.py
 │   ├── test_ca.crt                    fixture certificate for test_groundwork_update.py
 │   └── mutation/                      mutation checks for the copilot and the session snapshot
@@ -356,6 +387,10 @@ groundwork/
 ├── openspec/                          Groundwork's own spec-driven changes (dogfooding; archive/ holds finished ones)
 └── docs/
     ├── ARCHITECTURE.md
+    ├── PLATFORM-ARCHITECTURE.md       platform layers, workflows, gateway, generated component tables
+    ├── inventory.json                 generated component inventory (scripts/groundwork_inventory.py)
+    ├── POLICY.md                      central permission policy
+    ├── CAPABILITIES.md                capability profiles (with capabilities.json)
     ├── VALIDATION.md                  real test results and live runs, including the failures on the way
     ├── RELEASE-REPORT-2.0.md          Groundwork 2.0 release-readiness report: per-capability evidence, test results, known limitations
     ├── RELEASE-REPORT-2.1.md          Groundwork 2.1 release report: same shape, this version's evidence

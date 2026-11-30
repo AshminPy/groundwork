@@ -37,6 +37,8 @@ At least one knowledge-note folder, in `~/.claude/groundwork/config.json` (absol
 
 ## Install
 
+`./install.sh` (or `./setup.sh`) installs this plugin and registers the `groundwork-gateway` MCP server; `./uninstall.sh` removes both. `./setup.sh --verify` reports them as the Workflows and Gateway rows. Manual steps:
+
 ```sh
 claude plugin validate ./plugins/groundwork-workflows
 claude plugin validate .

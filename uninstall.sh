@@ -2,7 +2,8 @@
 # Groundwork uninstaller.
 #
 # Removes only what Groundwork added:
-#   - ~/.claude/rules/groundwork/ (the rule files), ~/.claude/groundwork/playbooks/, workflows/ and VERSION
+#   - the groundwork-workflows plugin, the groundwork marketplace and the groundwork-gateway MCP server
+#   - ~/.claude/rules/groundwork/ (the rule files), ~/.claude/groundwork/playbooks/, workflows/, gateway/ and VERSION
 #     (telemetry records under ~/.claude/groundwork/telemetry/ — including Routines' own run
 #      history, routines.jsonl — dashboards under reports/, and investigation-continuity notes
 #      under investigations/, and task briefs under briefs/ are all kept — they are your data; the launchd report job
@@ -69,7 +70,12 @@ doc_drift"
     fi
   done <<< "$routine_names"
 fi
-rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/workflows" "$CLAUDE_DIR/groundwork/bin"
+if command -v claude >/dev/null 2>&1; then
+  claude plugin uninstall groundwork-workflows@groundwork --scope user >/dev/null 2>&1 || true
+  claude plugin marketplace remove groundwork >/dev/null 2>&1 || true
+  claude mcp remove groundwork-gateway --scope user >/dev/null 2>&1 || true
+fi
+rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/workflows" "$CLAUDE_DIR/groundwork/bin" "$CLAUDE_DIR/groundwork/gateway"
 rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/groundwork/VERSION" \
       "$CLAUDE_DIR/groundwork/policy.json" \
