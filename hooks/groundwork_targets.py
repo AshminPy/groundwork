@@ -23,6 +23,7 @@ expire_days and are confirmed again.
   python3 groundwork_targets.py forget <key>
   python3 groundwork_targets.py channel <tool>=confirm|git [<tool>=…]
 """
+import hashlib
 import json
 import os
 import re
@@ -92,7 +93,7 @@ def _aws_state(env: dict) -> str:
         except OSError:
             parts.append("-")
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
-        parts.append(str(hash(env.get(k) or os.environ.get(k) or "")))
+        parts.append(hashlib.sha256((env.get(k) or os.environ.get(k) or "").encode()).hexdigest()[:12])
     return "-".join(parts)
 
 
@@ -120,6 +121,24 @@ def _flag(args: list[str], *names: str) -> str | None:
     return None
 
 
+GCLOUD_VALUE_FLAGS = {"--verbosity", "--configuration", "--account", "--billing-project", "--format", "--flags-file",
+                      "--flatten", "--impersonate-service-account", "--trace-token", "--project", "--region", "--zone",
+                      "--filter", "--limit", "--page-size", "--sort-by", "--uri"}
+
+
+def _gcloud_words(args: list[str]) -> list[str]:
+    """gcloud's positional words, skipping the values of its flags written with a space (`--verbosity debug`)."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            i += 2 if a in GCLOUD_VALUE_FLAGS else 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def _literal(value: str | None, what: str) -> str | None:
     if value is not None and ("$" in value or "`" in value):
         raise RuntimeError(f"the {what} comes from a variable or command output")
@@ -136,7 +155,9 @@ def resolve(tool: str, args: list[str], env: dict, cwd: str) -> dict:
         return {"key": f"aws:{ident['Account']}", "what": f"AWS account {ident['Account']} ({ident.get('Arn', '')})",
                 "local": False}
     if tool in ("gcloud", "gsutil", "bq"):
-        words = [a for a in args if not a.startswith("-")]
+        if tool == "gcloud" and (_flag(args, "--configuration") is not None or env.get("CLOUDSDK_ACTIVE_CONFIG_NAME")):
+            raise RuntimeError("the command chooses its gcloud configuration")
+        words = _gcloud_words(args) if tool == "gcloud" else [a for a in args if not a.startswith("-")]
         project = _flag(args, "--project", "--project_id") or env.get("CLOUDSDK_CORE_PROJECT") or (
             words[2] if tool == "gcloud" and words[:1] == ["projects"] and len(words) > 2 else None)
         project = _literal(project, "project")
@@ -191,10 +212,10 @@ def irreversible(tool: str, words: list[str], args: list[str]) -> bool:
         return any(w in ("delete", "purge", "remove", "reset", "stop") or w.startswith("remove-") for w in words)
     if tool in ("gsutil", "bq"):
         return words[:1] in (["rm"], ["rb"], ["mv"])
-    if tool == "kubectl":
-        return words[:1] in (["delete"], ["drain"], ["replace"]) or "--force" in args
+    if tool == "kubectl":  # any position: flag values (`-n prod delete …`) come before the verb
+        return any(w in ("delete", "drain", "replace") for w in words) or "--force" in args
     if tool == "helm":
-        return words[:1] in (["uninstall"], ["delete"])
+        return any(w in ("uninstall", "delete") for w in words)
     if tool in ("terraform", "tofu"):
         return True  # applies and state changes are not undone from a local backup
     return True

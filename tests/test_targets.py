@@ -205,6 +205,28 @@ def main() -> int:
                       "fresh")
         check("the project named in `gcloud projects <verb> <project>` is the one checked", "other-proj" in why, (d, why))
 
+        # ---- security re-review of 2.7.0
+        cache_clear()
+        check("helm with a global flag before the subcommand is still a change and gets its target check",
+              all(bash(c, "fresh")[0] == "deny" for c in ("helm -n prod uninstall web",
+                                                          "helm --namespace prod upgrade web ./chart",
+                                                          "helm --kube-context prod uninstall web")))
+        post("Bash", {"command": f"python3 -c \"open('{cfg}/settings.json','w')\""}, "cfg-s") \
+            if bash(f"python3 -c \"open('{cfg}/settings.json','w')\"", "cfg-s")[0] == "ask" else None
+        d, why = bash(f"cd {cfg}/groundwork && echo x > scopes/a.json", "cfg-s")
+        d2, _ = bash(f"cd {cfg}/groundwork; cp /dev/null stops.log", "cfg-s")
+        check("with `config` approved, writing Groundwork's records after a cd still asks every time",
+              d == "ask" and d2 == "ask" and "rest of this session" not in why, (d, why))
+
+        registry("confirm", "gcp:prod-x", "--as", "prod")
+        registry("channel", "gcloud=confirm")
+        d, why = bash("gcloud --verbosity debug projects add-iam-policy-binding prod-x --member=user:a --role=roles/owner",
+                      "fresh")
+        d2, why2 = bash("gcloud --configuration prodcfg compute instances add-labels vm-1 --labels=a=b", "fresh")
+        check("gcloud flags before the command group do not hide the production project; --configuration asks",
+              d == "ask" and "PRODUCTION" in why and d2 == "ask" and "configuration" in why2, (d, why, d2, why2))
+        registry("channel", "gcloud=git")
+
         # ---- nothing is hidden: every stop, prompt and approved use is logged
         log = subprocess.run([sys.executable, str(scope), "log", "100"], env=env, capture_output=True, text=True).stdout
         check("the log shows refusals, prompts, approvals and approved uses",

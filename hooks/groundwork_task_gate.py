@@ -662,6 +662,19 @@ def _claude_read_only(args: list[str]) -> bool:
             and not args[2].startswith("-"))
 
 
+HELM_VALUE_FLAGS = {"-n", "--namespace", "--kube-context", "--kubeconfig", "--kube-apiserver", "--kube-token",
+                    "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--registry-config", "--repository-config",
+                    "--repository-cache", "--burst-limit", "--qps", "--kube-tls-server-name"}
+
+
+def _helm_subcommand(args: list[str]) -> str:
+    """helm's subcommand after its global flags (`helm -n prod uninstall web` is `uninstall`)."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in HELM_VALUE_FLAGS else 1
+    return args[i] if i < len(args) else ""
+
+
 def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | None = None) -> str | None:
     """A label when the command needs the user's authorization: it changes cloud, cluster, production or data
     systems, deletes outside the working tree, discards Git history or work, handles credentials, runs with elevated
@@ -751,8 +764,10 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
                 (sub == "state" and words[1:2] and words[1] in ("rm", "mv", "push", "replace-provider")) or \
                 (sub == "workspace" and words[1:2] and words[1] in ("delete", "new")):
             return f"{name} {sub}"
-    if name == "helm" and words and words[0] in ("install", "upgrade", "uninstall", "delete", "rollback"):
-        return f"helm {words[0]}"
+    if name == "helm":
+        sub = _helm_subcommand(args)
+        if sub in ("install", "upgrade", "uninstall", "delete", "rollback"):
+            return f"helm {sub}"
     if name == "aws" and len(words) >= 2:
         if words[0] == "s3":
             if words[1] in ("cp", "mv", "rm", "sync", "mb", "rb"):
@@ -1306,6 +1321,17 @@ def check_file(tool: str, path: str, cwd: str) -> None:
 CLAUDE_WRITABLE_STATE = ("investigations", "briefs")
 # Groundwork state a command must never write, even with the session's `config` approval: each write asks.
 GROUNDWORK_STATE_RE = re.compile(r"groundwork/(?:scopes|cache|backups|targets\.json|stops\.log)")
+GROUNDWORK_STATE_PART_RE = re.compile(r"(?<![\w.-])(?:scopes|cache|backups|targets\.json|stops\.log|pending\.json)"
+                                      r"(?![\w-])")
+
+
+def _names_groundwork_state(cmd: str) -> bool:
+    """The command may write Groundwork's own records: their path in one piece, or split by a `cd` (`cd …/groundwork
+    && echo x > scopes/a.json`), so a `groundwork` directory and a state name anywhere in the command count."""
+    return bool(GROUNDWORK_STATE_RE.search(cmd) or (re.search(r"groundwork(?![\w-])", cmd)
+                                                    and GROUNDWORK_STATE_PART_RE.search(cmd)))
+
+
 # Groundwork's own approval and gate scripts: run only in the exact form the gate recognises.
 APPROVAL_SCRIPTS_RE = re.compile(r"groundwork_(?:targets|scope|task_gate)\.py")
 
@@ -1957,7 +1983,7 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     if _touches_protected(segs, cmd, cwd) and (prompting or WRITE_HINT_RE.search(BENIGN_REDIRECT_RE.sub(" ", cmd))):
         # a command that only reads them runs; one that may change them asks (approvable for the session)
         ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.",
-            kinds=None if GROUNDWORK_STATE_RE.search(cmd) else ["config"])  # Groundwork's own state asks every time
+            kinds=None if _names_groundwork_state(cmd) else ["config"])  # Groundwork's own state asks every time
     if unresolved:
         ask(f"this command deletes or overwrites a path that comes from a variable or command output ({unresolved}),"
             " so no backup can be taken first; approving makes it unrecoverable.")
