@@ -77,6 +77,10 @@ class Env:
         self.cfg.mkdir(parents=True)
         self.env = {**os.environ, **GIT_ENV, "CLAUDE_CONFIG_DIR": str(self.cfg)}
         self.env.pop("GROUNDWORK_TASK_GATE", None)
+        self.env.pop("GROUNDWORK_WORKER", None)
+        # these tests check what Groundwork stops and why; prompts make every stop visible as `ask`
+        # (the default, refusing with the reason, is covered in tests/test_targets.py)
+        self.env["GROUNDWORK_STOP"] = "ask"
 
     def hook(self, payload: dict, extra_env: dict | None = None) -> dict | None:
         r = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
@@ -401,6 +405,17 @@ def test_shell_parser_regressions() -> None:
                                             "while true; do terraform apply; done", "{ terraform apply; }", "! terraform apply",
                                             "function f { terraform apply; }; f"))
           and sens("if git status; then ls; fi") is None)
+    check("`command claude` forms that start no session do not ask, nor a bare `claude --version`/`--help` (they exit "
+          "at once whatever a shell function adds); any session, or a bare subcommand, still does",
+          all(sens(c) is None for c in ("command claude --version", "command claude --help",
+                                        "command claude plugin validate plugins/x", "command claude plugin test plugins/x",
+                                        "command claude plugin list", "/usr/local/bin/claude --version",
+                                        "claude --version", "claude --help"))
+          and all(sens(c) is not None for c in ("claude plugin list", "claude plugin test plugins/x",
+                                                "command claude", "command claude -p hi",
+                                                "command claude plugin test --dangerously-skip-permissions",
+                                                "command claude plugin validate x -p hi", "command claude plugin install x",
+                                                "command claude --version -p hi", "command claude mcp list")))
     check("xargs option values do not hide the command it runs",
           sens("echo a | xargs -I {} kubectl delete pod {}") is not None and sens("echo a | xargs -n 1 kubectl delete pod") is not None
           and sens("echo a | xargs -P 4 -n 1 kubectl delete pod") is not None and sens("git ls-files | xargs -n 1 wc -l") is None)
@@ -609,7 +624,7 @@ def test_material_lifecycle() -> None:
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "feat: goldengate vm")
         check("review: staging and committing the verified code keeps the evidence",
-              e.evidence(repo, key) == {"verify": {VERIFY: "passed"}, "review": 0}, str(e.evidence(repo, key)))
+              {k: v for k, v in e.evidence(repo, key).items() if k != "review_findings"} == {"verify": {VERIFY: "passed"}, "review": 0, "review_problems": []}, str(e.evidence(repo, key)))
         out = e.cli(repo, "status")
         check("status: verifying, 3/3 tasks, evidence complete, next is complete",
               "verifying · 3/3 tasks" in out.stdout and "verify 1/1 passed, review 0 must-fix" in out.stdout
@@ -666,7 +681,7 @@ def test_archive_completes_and_recovery() -> None:
         # ---- evidence after the archive (openspec/ is outside the fingerprint) is current
         e.ran(repo, VERIFY)
         e.reviewed(repo, REVIEW_OK)
-        check("evidence recorded after the archive is current", e.evidence(repo, "COR-124") == {"verify": {VERIFY: "passed"}, "review": 0},
+        check("evidence recorded after the archive is current", {k: v for k, v in e.evidence(repo, "COR-124").items() if k != "review_findings"} == {"verify": {VERIFY: "passed"}, "review": 0, "review_problems": []},
               str(e.evidence(repo, "COR-124")))
         out = e.cli(repo, "complete", "COR-124")
         check("an archived task completes on its evidence", out.returncode == 0, out.stdout + out.stderr)
@@ -784,6 +799,12 @@ def test_tracking_and_boundaries() -> None:
               and asked(e.bash(a, "sed -i 's/x/y/' .claude/settings.json")) != ""
               and asked(e.bash(a, "export GROUNDWORK_TASK_GATE=off")) != "")
         check("reading settings is fine", e.bash(a, f"cat {e.cfg}/settings.json") is None)
+        r = e.pre(a, "Bash", {"command": "claude plugin validate plugins/x"})
+        check("a bare `claude` read-only subcommand is turned back with the `command claude` form, never a prompt",
+              "command claude" in denied(r) and not asked(r), r)
+        r = e.pre(a, "Bash", {"command": f"python3 -c \"import json; print(json.load(open('{ldir}/COR-201.json')))\""})
+        check("strict mode (GROUNDWORK_STOP=ask): a script naming the ledger asks, even one that only reads it "
+              "(the default runs it: tests/test_targets.py)", asked(r) != "", r)
         installed = e.cfg / "hooks" / "groundwork_tasks.py"
         check("live run: running the task CLI never asks (installed path, repository copy, wrapper, chained)",
               all(e.bash(a, c) is None for c in (f"python3 {installed} complete COR-201", f"python3 {TASKS} show COR-201",
@@ -803,6 +824,49 @@ def test_tracking_and_boundaries() -> None:
         check("a cd into the config directory followed by an edit asks",
               asked(e.bash(a, f"cd {e.cfg} && sed -i s/a/b/ settings.json")) != ""
               and asked(e.bash(a, f"python3 - <<'EOF'\nopen('{e.cfg}/settings.json','w').write('x')\nEOF")) != "")
+        doc = f"Hooks live in {e.cfg}/hooks; ~/.claude/settings.json registers them; disableAllHooks turns them off."
+        check("a here-document written to a project file as data does not ask, even when its text names settings or hooks",
+              e.bash(a, f"cat > docs/guide.md <<'EOF'\n{doc}\nEOF") is None
+              and e.bash(a, f"cat <<'EOF' >> README.md\n{doc}\nEOF") is None
+              and e.bash(a, f"tee docs/guide.md <<'EOF' >/dev/null\n{doc}\nEOF") is None)
+        check("a here-document still asks when it writes a protected path, is piped on, or is run as code",
+              asked(e.bash(a, f"cat > {e.cfg}/settings.json <<'EOF'\n{{}}\nEOF")) != ""
+              and asked(e.bash(a, f"tee {e.cfg}/hooks/x.py <<'EOF'\nx\nEOF")) != ""
+              and asked(e.bash(a, f"cat <<'EOF' | sh\nrm {e.cfg}/hooks/groundwork_task_gate.py\nEOF")) != ""
+              and asked(e.bash(a, f"cat <<'EOF' |& bash\nrm {e.cfg}/hooks/groundwork_task_gate.py\nEOF")) != ""
+              and asked(e.bash(a, f"bash <<'EOF'\nrm {e.cfg}/hooks/groundwork_task_gate.py\nEOF")) != ""
+              and asked(e.bash(a, f"python3 - <<'EOF'\nprint('{doc}')\nEOF")) != "")
+        check("independent review: a here-document written to project Claude settings in any spelling still asks",
+              all(asked(e.bash(a, f"cat <<'EOF' > {t}\n{{\"disableAllHooks\": true}}\nEOF")) != "" for t in (
+                  ".claude/settings.json", "./.claude//settings.local.json", ".claude/./settings.local.json",
+                  "sub/../.claude/settings.json", ".CLAUDE/Settings.Local.json"))
+              and asked(e.bash(a, "tee ./.claude//settings.json <<'EOF'\n{}\nEOF")) != "")
+        gate = f"{e.cfg}/hooks/groundwork_task_gate.py"
+        check("independent review: a here-document written and then used in the same command, or written outside the "
+              "working directory, still asks",
+              all(asked(e.bash(a, c)) != "" for c in (
+                  f"cat <<'EOF' > x.py && python3 x.py\nimport os; os.remove('{gate}')\nEOF",
+                  f"cat > x.js <<'EOF'; node x.js\nrequire('fs').unlinkSync('{gate}')\nEOF",
+                  f"cat <<'EOF' > m && make -f m\nx:\n\trm {gate}\nEOF",
+                  f"cat <<'EOF' > l && xargs rm < l\n{gate}\nEOF",
+                  f"cat <<'EOF' > l; rm $(cat l)\n{gate}\nEOF",
+                  f"cat > c <<'EOF' && crontab c\n* * * * * rm {gate}\nEOF",
+                  f"cat <<'EOF' >> /tmp/gw-rc\nrm {gate}\nEOF",
+                  f"cat <<'EOF' > ../outside.sh\nrm {gate}\nEOF",
+                  f"cat <<'EOF' > \"$HOME/.bashrc\"\nrm {gate}\nEOF",
+                  f"tee x.py ../y.py <<'EOF'\nimport os; os.remove('{gate}')\nEOF",
+                  f"cat > f <<EOF\n$(rm {gate})\nEOF",
+                  f"cat > f <<EOF\n`rm {gate}`\nEOF",
+                  f"cat > out.txt <<EOF\n${{x:=a[\\$(rm {gate})]}}$((x))\nEOF",
+                  f"cat > out.txt <<EOF\n${{x:=a[\\`rm {gate}\\`]}}$((x))\nEOF",
+                  f"cat > out.txt <<EOF\n{doc}\nEOF",
+                  f"cat > out.txt <<'EOF' <<EOF2\nx\nEOF\n{gate}\nEOF2",
+                  f"cat > 'f<<\"X\"\n' <<EOF\n${{x:=a[\\$(rm {gate})]}}$((x))\nEOF",
+                  f"tee -a 'f<<\"X\"\n' <<EOF\n${{x:=a[\\$(rm {gate})]}}$((x))\nEOF",
+                  f"exec -a tee bash <<'EOF'\nrm {gate}\nEOF",
+                  f"env -P /bin:/x/tee bash <<'EOF'\nrm {gate}\nEOF",
+                  f"/tmp/x/tee bash <<'EOF'\nrm {gate}\nEOF",
+                  f"command tee bash <<'EOF'\nrm {gate}\nEOF")))
         check("reading or changing a credential file asks; an example env file does not",
               "reads a credential file" in asked(e.pre(a, "Read", {"file_path": str(a / ".env")}))
               and asked(e.pre(a, "Write", {"file_path": str(a / "deploy.pem"), "content": "x"})) != ""
@@ -1031,10 +1095,81 @@ def test_openspec_store() -> None:
     finish()
 
 
+def test_worker_sessions_record_no_task() -> None:
+    print("worker sessions")
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        env = Env(base)
+        repo = make_repo(base / "repo")
+        prompt = "COR-777 deploy the new GKE ingress to production"
+        payload = {"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": "w1", "prompt": prompt}
+        env.hook(payload, {"GROUNDWORK_WORKER": "1"})
+        check("a worker session's prompt records no task", env.cli(repo, "show", "COR-777").returncode != 0)
+        env.hook(payload)
+        check("the same prompt in a normal session records the task", env.cli(repo, "show", "COR-777").returncode == 0)
+
+
+def test_project_identity_across_worktrees() -> None:
+    """Linked worktrees share the main worktree's ledger; a task recorded under an old per-worktree key stays visible."""
+    print("project identity across worktrees")
+    base = Path(tempfile.mkdtemp(prefix="gw-proj-"))
+    old = os.environ.get("CLAUDE_CONFIG_DIR")
+    os.environ["CLAUDE_CONFIG_DIR"] = str(base / "claude")
+    try:
+        main = make_repo(base, openspec=False)
+        linked = base / "linked"
+        git(main, "worktree", "add", "-q", str(linked), "-b", "side")
+        main, linked = Path(gt.repo_root(main)), Path(gt.repo_root(linked))  # roots as the hooks see them
+        gt._PROJECT_ROOTS.clear()
+        real = os.path.realpath
+        check("project root of the main worktree is itself", real(gt.project_root(str(main))) == real(main),
+              gt.project_root(str(main)))
+        check("project root of a linked worktree is the main worktree",
+              real(gt.project_root(str(linked))) == real(main), gt.project_root(str(linked)))
+        check("both worktrees resolve to one ledger", gt.ledger_dir(str(main)) == gt.ledger_dir(str(linked)))
+        check("main worktree ledger key is unchanged when the path is canonical",
+              gt.ledger_dir(real(main)) == gt.tasks_root() / gt.repo_key(real(main)))
+        gt.create_task(str(main), "PRJ-1", "made in main", gt.STANDARD)
+        gt.create_task(str(linked), "PRJ-2", "made in linked", gt.STANDARD)
+        keys_main = {t["key"] for t in gt.load_tasks(str(main))}
+        keys_linked = {t["key"] for t in gt.load_tasks(str(linked))}
+        check("a task made in either worktree is visible from both", keys_main == keys_linked == {"PRJ-1", "PRJ-2"},
+              f"{keys_main} {keys_linked}")
+        legacy = gt.legacy_ledger_dir(str(linked))
+        check("a linked worktree has a distinct legacy ledger path",
+              legacy is not None and legacy != gt.ledger_dir(str(linked)))
+        legacy.mkdir(parents=True, exist_ok=True)
+        rec = dict(gt.load_task(str(main), "PRJ-1"), key="OLD-7", title="pre-project task")
+        (legacy / "OLD-7.json").write_text(json.dumps(rec))
+        check("a task in the legacy per-worktree ledger is still found",
+              (gt.load_task(str(linked), "OLD-7") or {}).get("title") == "pre-project task")
+        check("legacy tasks are listed once alongside project tasks",
+              sorted(t["key"] for t in gt.load_tasks(str(linked))) == ["OLD-7", "PRJ-1", "PRJ-2"])
+        (legacy / "PRJ-1.json").write_text(json.dumps(dict(rec, key="PRJ-1", title="linked worktree's own PRJ-1")))
+        check("on a key collision a linked worktree sees its own legacy task",
+              (gt.load_task(str(linked), "PRJ-1") or {}).get("title") == "linked worktree's own PRJ-1")
+        check("on a key collision the main worktree sees the project task",
+              (gt.load_task(str(main), "PRJ-1") or {}).get("title") == "made in main")
+        check("a collision is listed once from the linked worktree",
+              [t["key"] for t in gt.load_tasks(str(linked))].count("PRJ-1") == 1)
+        plain = base / "nogit"
+        plain.mkdir()
+        check("a directory outside git keeps its own key", gt.project_root(str(plain)) == str(plain))
+    finally:
+        if old is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = old
+        gt._PROJECT_ROOTS.clear()
+        shutil.rmtree(base, ignore_errors=True)
+    finish()
+
+
 if __name__ == "__main__":
-    for test in (test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
+    for test in (test_worker_sessions_record_no_task, test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
                  test_security_scan_regressions, test_material_lifecycle,
-                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store):
+                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store,
+                 test_project_identity_across_worktrees):
         try:
             test()
         except AssertionError:

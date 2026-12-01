@@ -551,6 +551,10 @@
         "every Claude Code session"
       ],
       "dependencies": [
+        "git",
+        "groundwork_backup",
+        "groundwork_scope",
+        "groundwork_targets",
         "groundwork_tasks",
         "require_material_review"
       ],
@@ -664,6 +668,30 @@
     {
       "consumers": [],
       "dependencies": [
+        "git",
+        "helm",
+        "kubectl"
+      ],
+      "evidence": "hooks/groundwork_backup.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_backup",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_backup",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/backups"
+      ],
+      "permissions": [],
+      "purpose": "Automatic backups taken by the task gate before an irreversible local action.",
+      "source": "hooks/groundwork_backup.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
         "block_protected_push"
       ],
       "evidence": "hooks/groundwork_gateway_guard.py; not registered by scripts/merge_settings.py",
@@ -680,6 +708,47 @@
       "permissions": [],
       "purpose": "PreToolUse hook (matcher: Bash) — deny direct kubectl / helm / flux commands that change a cluster.",
       "source": "hooks/groundwork_gateway_guard.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "groundwork_engine",
+        "groundwork_tasks"
+      ],
+      "evidence": "hooks/groundwork_progress.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_progress",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_progress",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/reports/progress.html"
+      ],
+      "permissions": [],
+      "purpose": "groundwork progress — one view of where a task stands, read from persisted state only.",
+      "source": "hooks/groundwork_progress.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "hooks/groundwork_scope.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_scope",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_scope",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Session approvals the owner grants once: a kind of action (changing Claude settings, reading credentials, …) asked about once, after which the same kind runs without a prompt for the rest of the session, and every use i…",
+      "source": "hooks/groundwork_scope.py",
       "status": "implemented",
       "trigger": "imported by other hooks or the groundwork CLI"
     },
@@ -705,6 +774,26 @@
       "permissions": [],
       "purpose": "Small helpers shared by Groundwork's own hooks. Not a hook itself — never registered in settings.json, never invoked directly by Claude Code. Installed alongside the hook files (install.sh copies all of hooks/*.py) so t…",
       "source": "hooks/groundwork_shared.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "hooks/groundwork_targets.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_targets",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_targets",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Where a cloud or cluster change lands, and whether the owner has confirmed that target.",
+      "source": "hooks/groundwork_targets.py",
       "status": "implemented",
       "trigger": "imported by other hooks or the groundwork CLI"
     },
@@ -2437,6 +2526,26 @@
     {
       "consumers": [],
       "dependencies": [],
+      "evidence": "plugins/groundwork-progress-pane/.claude-plugin/plugin.json; version 0.1.0",
+      "id": "plugin:groundwork-progress",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "plugin",
+      "layer": 5,
+      "name": "groundwork-progress",
+      "origin": "Groundwork",
+      "outputs": [
+        "provides hooks"
+      ],
+      "permissions": [],
+      "purpose": "A pane beside the chat showing the current Groundwork task: progress, now, next, approvals and workstreams",
+      "source": "plugins/groundwork-progress-pane/.claude-plugin/plugin.json",
+      "status": "implemented",
+      "trigger": "loaded at session start when enabled"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
       "evidence": "plugins/groundwork-workflows/.claude-plugin/plugin.json; version 0.1.0",
       "id": "plugin:groundwork-workflows",
       "inputs": [],
@@ -3055,6 +3164,24 @@
       "consumers": [],
       "dependencies": [],
       "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork progress",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork progress",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "where the current task stands: show / line / html / serve (see 'groundwork progress --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork progress`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
       "id": "cli_subcommand:groundwork rollback",
       "inputs": [],
       "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
@@ -3312,6 +3439,24 @@
     {
       "consumers": [],
       "dependencies": [],
+      "evidence": "scripts/groundwork_knowledge.py",
+      "id": "script:groundwork_knowledge",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_knowledge",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Company engineering knowledge repository: layout, validation and index (stdlib plus PyYAML).",
+      "source": "scripts/groundwork_knowledge.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
       "evidence": "scripts/groundwork_patterns.py",
       "id": "script:groundwork_patterns",
       "inputs": [],
@@ -3520,6 +3665,26 @@
       "source": "scripts/unmerge_settings.py",
       "status": "implemented",
       "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_backup.py"
+      ],
+      "evidence": "hooks/groundwork_backup.py",
+      "id": "telemetry_output:~/.claude/groundwork/backups",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/backups",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_backup.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
     },
     {
       "consumers": [],
@@ -3750,6 +3915,26 @@
     {
       "consumers": [],
       "dependencies": [
+        "hooks/groundwork_progress.py"
+      ],
+      "evidence": "hooks/groundwork_progress.py",
+      "id": "telemetry_output:~/.claude/groundwork/reports/progress.html",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/reports/progress.html",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_progress.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
         "scripts/groundwork_routines.py"
       ],
       "evidence": "scripts/groundwork_routines.py",
@@ -3964,7 +4149,7 @@
       "planned": 0
     },
     "cli_subcommand": {
-      "implemented": 12,
+      "implemented": 13,
       "planned": 0
     },
     "command": {
@@ -3984,7 +4169,7 @@
       "planned": 0
     },
     "hook_library": {
-      "implemented": 3,
+      "implemented": 7,
       "planned": 0
     },
     "mcp_server": {
@@ -4000,7 +4185,7 @@
       "planned": 0
     },
     "plugin": {
-      "implemented": 1,
+      "implemented": 2,
       "planned": 0
     },
     "policy": {
@@ -4016,7 +4201,7 @@
       "planned": 0
     },
     "script": {
-      "implemented": 15,
+      "implemented": 16,
       "planned": 0
     },
     "skill": {
@@ -4024,7 +4209,7 @@
       "planned": 0
     },
     "telemetry_output": {
-      "implemented": 21,
+      "implemented": 23,
       "planned": 0
     },
     "workflow_definition": {
@@ -4044,55 +4229,55 @@
   "note": "Generated from repository files. Do not edit by hand; run python3 scripts/groundwork_inventory.py.",
   "plan": [
     {
-      "done": 0,
+      "done": 2,
       "section": 1,
-      "title": "Governance — workstream GOV (session \"Groundwork A\", `~/cybertls/groundwork-v3`)",
+      "title": "Governance — workstream GOV (session \"Groundwork A\", `<governance worktree>`)",
       "total": 3
     },
     {
-      "done": 0,
+      "done": 5,
       "section": 2,
       "title": "Gateway — workstream GW (branch `feat/gateway`)",
       "total": 5
     },
     {
-      "done": 0,
+      "done": 2,
       "section": 3,
       "title": "Demo infrastructure — workstream DEMO (branch `feat/demo`)",
       "total": 3
     },
     {
-      "done": 0,
+      "done": 4,
       "section": 4,
       "title": "Intelligence — workstream INTEL",
       "total": 4
     },
     {
-      "done": 1,
+      "done": 2,
       "section": 5,
       "title": "Workflows plugin — workstream WF (branch `feat/workflows`)",
       "total": 5
     },
     {
-      "done": 0,
+      "done": 3,
       "section": 6,
       "title": "Architecture, inventory, dashboard — workstream ARCH (branch `feat/architecture`)",
       "total": 4
     },
     {
-      "done": 0,
+      "done": 1,
       "section": 7,
       "title": "Capability registry — workstream CAP (read-only research)",
       "total": 1
     },
     {
-      "done": 0,
+      "done": 2,
       "section": 8,
       "title": "Integration and acceptance (main session)",
       "total": 5
     },
     {
-      "done": 0,
+      "done": 10,
       "section": 9,
       "title": "State engine — workstream ENGINE (branch `feat/engine`)",
       "total": 10

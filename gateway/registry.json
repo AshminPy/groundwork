@@ -4,7 +4,8 @@
   "contexts": {
     "default": "kind-groundwork-demo",
     "allow_patterns": ["^kind-[A-Za-z0-9][A-Za-z0-9._-]*$"],
-    "allowed_server_hosts": ["127.0.0.1", "localhost", "::1"]
+    "allowed_server_hosts": ["127.0.0.1", "localhost", "::1"],
+    "expected_ca_sha256": {}
   },
   "limits": {
     "timeout_seconds": 20,
@@ -20,7 +21,6 @@
       "daemonsets": ["daemonset", "ds"],
       "services": ["service", "svc"],
       "configmaps": ["configmap", "cm"],
-      "secrets": ["secret"],
       "events": ["event", "ev"],
       "namespaces": ["namespace", "ns"],
       "nodes": ["node", "no"],
@@ -31,6 +31,7 @@
       "persistentvolumeclaims": ["persistentvolumeclaim", "pvc"],
       "serviceaccounts": ["serviceaccount", "sa"]
     },
+    "denied_kinds": ["secret", "secrets", "all"],
     "cluster_scoped_kinds": ["namespaces", "nodes"],
     "output_formats": ["", "wide", "name", "json"],
     "write_namespace_denylist": ["kube-system", "kube-public", "kube-node-lease"]

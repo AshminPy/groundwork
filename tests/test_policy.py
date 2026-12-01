@@ -226,6 +226,37 @@ def test_managed_staging() -> None:
               and not (tmp / "staged2.json").exists(), r.stdout + r.stderr)
 
 
+def with_config_dir(cfg, fn):
+    old = os.environ.get("CLAUDE_CONFIG_DIR")
+    os.environ["CLAUDE_CONFIG_DIR"] = str(cfg)
+    try:
+        return fn()
+    finally:
+        if old is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = old
+
+
+def test_credential_deny_follows_config_dir() -> None:
+    print("credential deny rules follow CLAUDE_CONFIG_DIR")
+    base = gp.load_policy(POLICY_FILE)
+    check("default config dir: only the ~/.claude credential rule", "Read(~/.claude/.credentials.json)" in base["deny"]
+          and not any(r.startswith("Read(//") for r in base["deny"]))
+    home_cfg = Path(os.path.expanduser("~")) / ".claude-alt-test"
+    p = with_config_dir(home_cfg, lambda: gp.load_policy(POLICY_FILE))
+    check("config dir under home: a ~/ rule for its credentials file",
+          "Read(~/.claude-alt-test/.credentials.json)" in p["deny"] and "Read(~/.claude/.credentials.json)" in p["deny"],
+          str([r for r in p["deny"] if "credentials.json" in r]))
+    with tempfile.TemporaryDirectory() as d:
+        p = with_config_dir(Path(d) / "cfg", lambda: gp.load_policy(POLICY_FILE))
+        want = f"Read(//{os.path.realpath(d).lstrip('/')}/cfg/.credentials.json)"
+        check("config dir outside home: the // absolute form", want in p["deny"],
+              str([r for r in p["deny"] if "credentials.json" in r]))
+    check("managed settings stay on the company base deny list", p["base_deny"] == base["base_deny"])
+    check("every derived rule is a valid rule", all(gp.RULE_RE.match(r) for r in p["deny"]))
+
+
 def test_doctor_and_prune() -> None:
     print("doctor drift and prune")
     policy = gp.load_policy(POLICY_FILE)
@@ -233,6 +264,7 @@ def test_doctor_and_prune() -> None:
         tmp = Path(d)
         env = sandbox(tmp)
         cfg = Path(env["CLAUDE_CONFIG_DIR"])
+        policy = with_config_dir(cfg, lambda: gp.load_policy(POLICY_FILE))  # what the CLI computes under env
         plugin_root = cfg / "plugins" / "cache" / "m" / "p" / "1.0"
         (plugin_root / "hooks").mkdir(parents=True)
         (plugin_root / "hooks" / "hooks.json").write_text("{}")
@@ -467,7 +499,7 @@ if __name__ == "__main__":
     for test in (test_policy_file, test_invalid_policy_writes_nothing, test_merge_and_unmerge_ownership,
                  test_uninstall_keeps_user_deny, test_setup_verify_survives_drift, test_managed_staging,
                  test_doctor_and_prune, test_doctor_other_config_dir, test_uninstall_without_a_valid_policy,
-                 test_personal_layer):
+                 test_personal_layer, test_credential_deny_follows_config_dir):
         try:
             test()
         except Exception as e:  # a crash is a failure, never a silent pass

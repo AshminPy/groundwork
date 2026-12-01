@@ -1,0 +1,5 @@
+# Approvers: a pull request that changes an artifact needs a review from its owners.
+# Replace the team with your approvers before enabling branch protection.
+*              @your-org/platform-approvers
+standards/     @your-org/platform-approvers @your-org/security
+validators/    @your-org/platform-approvers @your-org/security

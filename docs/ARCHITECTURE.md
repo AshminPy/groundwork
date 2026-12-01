@@ -162,7 +162,7 @@ On every `Stop` event:
 4. None found → block, naming the change and what's missing (unchanged from 1.x).
 5. **(2.0)** One or more found → for each, look for its own `REVIEW RESULT` block (`output-contract.md`) in its tool result. If the *most recent* reviewer subagent's own result reports `Must-fix: 0` and `Reviewed:` equals the current content fingerprint (`groundwork task fingerprint`, the task ledger's fingerprint) → allow. No parseable block, no `Reviewed:`, or a different fingerprint (the code changed after the review) → block with both fingerprints. If it reports `Must-fix: N > 0` → block, naming the count and whether a follow-up edit and a validation re-run (`groundwork_telemetry.py`'s own `TEST_CMD` pattern, reused) have been observed since — an edit and a re-test are not, by themselves, sufficient; only a *further*, fresh review-shaped call whose own result reports zero remaining findings clears the gate, because the check always evaluates the transcript's most recent review verdict.
 
-Claude Code stops re-running any Stop hook after 8 consecutive blocks, so the gate can never trap a session. Fails open only when the guard itself cannot run (no git, no `openspec/` directory, unreadable transcript, or a working tree that cannot be fingerprinted). A missing or unparseable review result blocks with a correctable message. Reviewer *selection* is untouched; the gate proves that a fresh-context reviewer subagent reported a verdict on exactly the current code, not that the review was thorough or that the fix is correct.
+Claude Code stops re-running any Stop hook after 8 consecutive blocks, so the gate can never trap a session. Allows without a review only when there is nothing to gate (no git, no `openspec/` directory, no complete uncommitted change, or an internal error before that is known). It fails closed on everything else: an unreadable transcript blocks unless the task ledger holds review evidence that clears the current code, and a working tree that cannot be fingerprinted blocks. The `gh pr create` check likewise refuses when the transcript or review evidence cannot be read, leaving a draft PR possible. A missing or unparseable review result blocks with a correctable message. Reviewer *selection* is untouched; the gate proves that a fresh-context reviewer subagent reported a verdict on exactly the current code, not that the review was thorough or that the fix is correct.
 
 ## `groundwork_session_snapshot.py` — what continuation is built on
 
@@ -226,6 +226,44 @@ The Integration Catalog (`scripts/groundwork_integrations.py`) tells a session w
 - **UNAVAILABLE, never displayed** — review/MUST-FIX state (recomputed per-Stop-event by `hooks/require_material_review.py`, never persisted anywhere), role/persona (a prompt-level convention only, no data source), and evidence-label counts (VERIFIED/UNVERIFIED/etc. are prose, never parsed or stored). No amount of demand for these fields creates a source for them; adding one is future work, not something this statusLine infers.
 
 Session isolation follows the same rule as everywhere else in this document: `session_id` (stable across resumes, present on every telemetry record already) is the sole authoritative session identifier — never a single shared "current state" file. Integration Catalog readiness is the one exception, and deliberately so: it reflects machine/credential state (is `gh` authenticated right now), not task/session state, so one shared cache file is correct there. Full rationale, the bounded-scan trade-off, and the VERSION/`## Unreleased` versioning note: `openspec/changes/archive/*-add-statusline/design.md` (once archived) or `openspec/changes/add-statusline/design.md` while active.
+
+## State engine, progress tracker, War Room and knowledge repository (GW-1)
+
+Change record: `openspec/changes/gw-1-groundwork-unified-cloudops-platform-engineering/` (design.md D1-D10). Each
+component has one owner and reads or writes the existing task ledger; none adds a second store, a daemon or a framework.
+
+```mermaid
+flowchart LR
+    subgraph Ledger["Task ledger: <config dir>/groundwork/tasks/<project key>/"]
+        T[KEY.json tasks]
+        R[runs/*.json + transitions.jsonl]
+        P[plans/*.json]
+        W[warroom/<room>/]
+    end
+    E[hooks/groundwork_engine.py<br/>groundwork workflow] -->|writes| R
+    E -->|writes| P
+    G[hooks/groundwork_task_gate.py<br/>require_material_review.py] -->|evidence, per-role reviews| T
+    E -->|reads completion check| T
+    PR[hooks/groundwork_progress.py<br/>groundwork progress] -->|reads| R
+    PR -->|reads| T
+    PR -->|reads| TM[openspec tasks.md]
+    PR --> SL[statusline segment]
+    PR --> PANE[plugins/groundwork-progress-pane]
+    WR[warroom/server.py] -->|writes| W
+    WR -->|claude -p per role, GROUNDWORK_WORKER=1| CC[Claude Code sessions]
+    K[scripts/groundwork_knowledge.py] -->|validates| KR[(private knowledge repository)]
+```
+
+| Component | Owns | Doc | Status |
+|---|---|---|---|
+| State engine | run and step state, plans, claims, gates, transition log | [STATE-ENGINE.md](STATE-ENGINE.md) | implemented and tested; dispatch and reconcile planned |
+| Project identity | one ledger per repository across linked worktrees (git common dir) | [TASK-LIFECYCLE.md](TASK-LIFECYCLE.md#where-state-lives) | implemented and tested |
+| Per-role review | `code` and `security` review evidence, fail closed | [TASK-LIFECYCLE.md](TASK-LIFECYCLE.md#per-role-review) | implemented and tested |
+| Progress tracker and pane | nothing (read-only views) | [STATE-ENGINE.md](STATE-ENGINE.md#progress-tracker) | implemented and tested; pane verified in the terminal |
+| War Room | `warroom/<room>/` in the ledger | [WAR-ROOM.md](WAR-ROOM.md) | implemented and tested; owner approval pending |
+| Knowledge repository | schemas and template here; content in a private repository | [intelligence/README.md](../intelligence/README.md#company-knowledge-repository) | layout and validation implemented; resolver and validator execution planned |
+| Gateway hardening | Secret kinds denied in every spelling, optional cluster CA pin, read-only demo identity | [PERMISSIONS.md](PERMISSIONS.md#boundaries-added-in-gw-1) | implemented and tested |
+| Credential deny rules | policy file rules follow `CLAUDE_CONFIG_DIR` | [PERMISSIONS.md](PERMISSIONS.md#boundaries-added-in-gw-1) | implemented and tested |
 
 ## Autonomy — when Groundwork asks versus proceeds
 

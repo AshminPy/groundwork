@@ -76,6 +76,8 @@ def main(argv) -> int:
 
     res, _ = client.call("k8s_get", {"context": DENIED_CONTEXT, "kind": "pods", "namespace": "default"})
     check("deny non-kind context", res["decision"] == "deny" and res["command"] is None, res["reason"])
+    res, _ = client.call("k8s_get", {"context": "kind-groundwork-demo", "kind": "secrets", "namespace": "default"})
+    check("deny secret read", res["decision"] == "deny" and res["command"] is None, res["reason"])
     res, _ = client.call("k8s_request_change", {"context": "kind-groundwork-demo", "namespace": "default",
                                                 "operation": "rollout_restart", "kind": "deployment",
                                                 "name": "demo-app"})

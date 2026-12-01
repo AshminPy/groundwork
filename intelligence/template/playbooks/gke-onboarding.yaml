@@ -1,0 +1,35 @@
+kind: playbook
+id: gke-onboarding
+title: Onboard an application to GKE
+version: 0.1.0
+owner: replace-with-owning-team
+approval:
+  state: candidate
+applicability:
+  platforms: [gcp]
+  resources: [gke]
+  environments: [development, non-production, production]
+inputs:
+  - name: app_name
+    provided_by: ai
+  - name: gcp_project_id
+    provided_by: person
+steps:
+  - id: discover
+    title: Read the target repositories and the approved pattern
+    uses: [pattern:gke-app-onboarding]
+    gate: none
+  - id: plan
+    title: Plan the change against the standards
+    uses: [standard:naming, standard:security, standard:tagging]
+    gate: review
+  - id: validate
+    title: Run the validators on the changed files
+    uses: [validator:naming, validator:labels]
+    gate: validation
+  - id: approve
+    title: Owner approves the plan before any apply
+    uses: []
+    gate: approval
+limitations:
+  - Template content; replace the steps with your organisation's sequence.

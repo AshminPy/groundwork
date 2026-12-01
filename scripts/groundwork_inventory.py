@@ -7,7 +7,10 @@ hand-written, so counts in the architecture document and the dashboard cannot dr
 
 Commands
   (default)       write docs/inventory.json and rewrite the generated sections of docs/PLATFORM-ARCHITECTURE.md
-  --check         exit 1 when docs/inventory.json or a generated doc section is stale; write nothing
+  --check         exit 1 when docs/inventory.json or a generated doc section is stale, or when documentation
+                  drifts: an owned CLI subcommand or flag the owning doc never names, a hooks/ or scripts/ file or a
+                  component directory README.md and docs/ARCHITECTURE.md never name, or no "## Unreleased" in
+                  CHANGELOG.md; write nothing
   --installed     print what is installed on this machine (~/.claude/settings.json and
                   ~/.claude/plugins/installed_plugins.json): names only, never values; write nothing
   --stdout        print the inventory JSON instead of writing it
@@ -448,7 +451,12 @@ def scan_policy(root: Path) -> list:
     out = []
     ms = root / "scripts" / "merge_settings.py"
     if ms.exists():
-        mod = load_module(ms, "gw_inv_merge_settings_p")
+        saved = os.environ.pop("CLAUDE_CONFIG_DIR", None)  # the inventory lists the default rules, not this machine's
+        try:
+            mod = load_module(ms, "gw_inv_merge_settings_p")
+        finally:
+            if saved is not None:
+                os.environ["CLAUDE_CONFIG_DIR"] = saved
         for rule in getattr(mod, "GROUNDWORK_DENY", []):
             out.append(entry("policy", f"deny {rule}", purpose="destructive command denied by Claude Code permissions",
                              source="scripts/merge_settings.py", installed_scope="user (~/.claude/settings.json permissions.deny)",
@@ -872,6 +880,63 @@ def installed(claude_dir: Path) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ cli
+DOC_OWNERS = (
+    ("hooks/groundwork_engine.py", "docs/STATE-ENGINE.md", "subcommands"),
+    ("hooks/groundwork_progress.py", "docs/STATE-ENGINE.md", "subcommands"),
+    ("scripts/groundwork_knowledge.py", "intelligence/README.md", "subcommands"),
+    ("warroom/server.py", "docs/WAR-ROOM.md", "flags"),
+)
+OVERVIEW_DOCS = ("README.md", "docs/ARCHITECTURE.md")
+COMPONENT_DIRS = ("gateway", "warroom", "intelligence")
+USAGE_CHOICES_RE = re.compile(r"\{([a-z][a-z0-9,-]*)\}")
+LONG_FLAG_RE = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
+
+
+def cli_surface(root: Path, rel_path: str, what: str) -> list:
+    """Subcommand names, or long flags, read from the script's own --help output."""
+    r = subprocess.run([sys.executable, str(root / rel_path), "--help"], cwd=str(root), capture_output=True, text=True,
+                       timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError(f"{rel_path} --help exited {r.returncode}")
+    if what == "subcommands":
+        m = USAGE_CHOICES_RE.search(r.stdout)
+        return sorted(set(m.group(1).split(","))) if m else []
+    return sorted(set(LONG_FLAG_RE.findall(r.stdout)) - {"--help"})
+
+
+def doc_drift(root: Path) -> list:
+    """Documentation that no longer matches the files on disk. A check runs only when its document exists."""
+    problems = []
+    for src, doc, what in DOC_OWNERS:
+        if not (root / src).is_file() or not (root / doc).is_file():
+            continue
+        text = read(root / doc)
+        try:
+            names = cli_surface(root, src, what)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            problems.append(f"{src}: cannot read its {what} ({exc})")
+            continue
+        for name in names:
+            if not re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text):
+                problems.append(f"{doc}: does not mention {src} {what[:-1]} '{name}'")
+    overview = [read(root / d) for d in OVERVIEW_DOCS if (root / d).is_file()]
+    if overview:
+        joined = "\n".join(overview)
+        files = sorted(p for d in ("hooks", "scripts") for p in (root / d).glob("*.py"))
+        for p in files:
+            if p.name not in joined:
+                problems.append(f"{' or '.join(OVERVIEW_DOCS)}: does not mention {rel(root, p)}")
+        dirs = [d for d in COMPONENT_DIRS if (root / d).is_dir()]
+        dirs += sorted(rel(root, p) for p in (root / "plugins").glob("*") if p.is_dir()) if (root / "plugins").is_dir() else []
+        for d in dirs:
+            if d + "/" not in joined:
+                problems.append(f"{' or '.join(OVERVIEW_DOCS)}: does not mention component directory {d}/")
+    changelog = root / "CHANGELOG.md"
+    if changelog.is_file() and not re.search(r"^## Unreleased\s*$", read(changelog), re.MULTILINE):
+        problems.append("CHANGELOG.md: has no '## Unreleased' section")
+    return problems
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="groundwork-inventory", description=__doc__.split("\n")[0])
     ap.add_argument("--check", action="store_true", help="exit 1 when docs/inventory.json or a generated doc section is stale")
@@ -898,10 +963,14 @@ def main(argv=None) -> int:
             stale.append(INVENTORY_REL)
         if doc_old and doc_new != doc_old:
             stale.append(DOC_REL)
+        drift = doc_drift(root)
         if stale:
             print("stale: " + ", ".join(stale) + " (run: python3 scripts/groundwork_inventory.py)", file=sys.stderr)
+        for problem in drift:
+            print("doc drift: " + problem, file=sys.stderr)
+        if stale or drift:
             return 1
-        print(f"inventory current: {len(inv['components'])} components")
+        print(f"inventory current: {len(inv['components'])} components; documentation mentions every command and component")
         return 0
     inv_path.parent.mkdir(parents=True, exist_ok=True)
     inv_path.write_text(text, encoding="utf-8")

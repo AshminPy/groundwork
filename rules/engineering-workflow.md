@@ -49,6 +49,7 @@ Hard rules: **MERGED ≠ COMPLETE · TESTED ≠ DEPLOYED · DEPLOYED ≠ LIVE VA
   - required information cannot be determined independently (not in the repo, not in official docs, not derivable from evidence).
   Never use a question as a substitute for investigation, and never ask merely to confirm a plan that evidence already supports.
 - Git: work on a branch, open a PR, never push to `main`/`master` directly (a hook enforces this); no force-push. Commit only when the task or project convention calls for it.
+- Change repository files with the Edit or Write tools, not an interpreter or shell script. The task gate checks a file tool by its path, but reads a script's text as code and asks for approval when that text names Claude Code settings, hooks or the task ledger.
 - Do not weaken security controls, tests, linters or hooks to make something pass. Never default to `--dangerously-skip-permissions`; do not raise a subagent's or teammate's permission mode just to avoid prompts.
 
 ## 5. Speed rule

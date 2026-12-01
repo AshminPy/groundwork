@@ -206,8 +206,75 @@ def test_pr_review() -> None:
     test_hooks.finish()
 
 
+def test_review_roles() -> None:
+    print("review roles — one role never clears another; contradictions and stale claims fail closed")
+    sys.path.insert(0, str(HOOKS))
+    import groundwork_tasks as gt
+    import require_material_review as rmr
+    fp, old = "a" * 16, "b" * 16
+
+    def rv(reviewer, must_fix, verdict="approve", claimed=fp, rec=fp, role=None):
+        return {"reviewer": reviewer, "must_fix": must_fix, "verdict": verdict, "claimed_fp": claimed, "fp": rec,
+                **({"role": role} if role else {})}
+
+    both = ["code", "security"]
+    sec_must = rv("ecc:security-reviewer", 2, "changes-required")
+    code_ok = rv("ecc:code-reviewer", 0)
+    probs = gt.review_problems([sec_must, code_ok], fp, both)
+    check("security MUST FIX then code approve -> still blocked", any("security" in p and "MUST FIX" in p for p in probs),
+          str(probs))
+    check("a security MUST FIX blocks even when only code review is required",
+          any("security" in p for p in gt.review_problems([sec_must, code_ok], fp, ["code"])))
+    sec_ok = rv("ecc:security-reviewer", 0)
+    check("both roles approve the current code -> clear", gt.review_problems([sec_must, code_ok, sec_ok], fp, both) == [])
+    check("a required role with no review -> blocked",
+          any("security reviewer" in p for p in gt.review_problems([code_ok], fp, both)))
+    contra = rv("ecc:code-reviewer", 0, "changes-required")
+    check("Verdict changes-required with Must-fix 0 is contradictory -> blocked",
+          any("contradictory" in p for p in gt.review_problems([contra], fp, ["code"])))
+    claimed_old = rv("ecc:code-reviewer", 0, claimed=old, rec=fp)
+    check("a review recorded now but claiming older code -> stale",
+          any("stale" in p for p in gt.review_problems([claimed_old], fp, ["code"])))
+    task = {"tier": gt.MATERIAL, "change": "c", "evidence": {}}
+    summary = lambda st: gt.evidence_summary("/nonexistent", task, state={"verify": {}, **st})  # noqa: E731
+    check("a missing role is summarised as not cleared, not as a must-fix count",
+          summary({"review": 1, "review_problems": ["no security reviewer"], "review_findings": 0}).endswith("review not cleared"))
+    check("real findings are summarised as a count",
+          summary({"review": 2, "review_problems": ["x"], "review_findings": 2}).endswith("review 2 must-fix"))
+    check("a cleared review is summarised as 0 must-fix",
+          summary({"review": 0, "review_problems": [], "review_findings": 0}).endswith("review 0 must-fix"))
+    check("an explicit Role line overrides the reviewer name",
+          gt.review_role("reviewer", {"role": "security"}) == "security" and gt.review_role("ecc:code-reviewer") == "code")
+    check("REVIEW RESULT parses a Role line",
+          rmr.parse_review_result("REVIEW RESULT\nVerdict: approve\nMust-fix: 0\nRole: security\nReviewed: " + fp)
+          .get("role") == "security")
+    check("security-sensitive tasks need code and security review",
+          gt.required_review_roles({"risk": {"categories": ["security"]}}) == both
+          and gt.required_review_roles({"risk": {"categories": ["cloud"]}}) == ["code"])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        repo = make_repo(tmp)
+        (repo / "app.py").write_text("print('v1')\n")
+        write_tasks(repo, done=True)
+        cur = repo_fp(repo)
+        must = f"REVIEW RESULT\nVerdict: changes-required\nMust-fix: 1\nReviewed: {cur}\n"
+        t = write_review_events(tmp, "roles.jsonl", [
+            {"kind": "review", "id": "s1", "input": {"subagent_type": "ecc:security-reviewer", "prompt": "audit"},
+             "result": must},
+            {"kind": "review", "id": "c1", "input": {"subagent_type": "ecc:code-reviewer", "prompt": "review"},
+             "result": approve(cur)}])
+        out = gate(repo, t)
+        check("Stop gate: a later code approval does not mask a security MUST FIX", '"decision": "block"' in out
+              and "security" in out, out)
+        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(tmp / "missing.jsonl")})
+        check("Stop gate: unreadable transcript with no ledger evidence -> block (fail closed)",
+              '"decision": "block"' in out and "cannot be read" in out, out)
+    test_hooks.finish()
+
+
 if __name__ == "__main__":
-    for fn in (test_review_independence, test_pr_review):
+    for fn in (test_review_independence, test_pr_review, test_review_roles):
         try:
             fn()
         except AssertionError:

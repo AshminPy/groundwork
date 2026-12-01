@@ -45,15 +45,18 @@ class Spy:
     """Stands in for subprocess.run; records every argv and answers like kubectl."""
 
     def __init__(self, server="https://127.0.0.1:6443", stdout="NAME READY\nweb 1/1\n", code=0, stderr="",
-                 raise_exc=None):
+                 raise_exc=None, ca_b64="Y2EtYnl0ZXM="):
         self.calls, self.kwargs = [], []
         self.server, self.stdout, self.code, self.stderr, self.raise_exc = server, stdout, code, stderr, raise_exc
+        self.ca_b64 = ca_b64
 
     def __call__(self, argv, **kwargs):
         self.calls.append(list(argv))
         self.kwargs.append(kwargs)
         if self.raise_exc:
             raise self.raise_exc
+        if argv[1:3] == ["config", "view"] and "--raw" in argv:
+            return subprocess.CompletedProcess(argv, 0, self.ca_b64, "")
         if argv[1:3] == ["config", "view"]:
             body = json.dumps({"clusters": [{"name": "c", "cluster": {"server": self.server}}]})
             return subprocess.CompletedProcess(argv, 0, body, "")
@@ -255,19 +258,13 @@ def test_redaction():
         "kind": "Secret", "metadata": {"name": "db", "annotations": {
             "kubectl.kubernetes.io/last-applied-configuration": '{"data":{"password":"c2VjcmV0"}}'}},
         "data": {"password": "c3VwZXJzZWNyZXQ=", "user": "YWRtaW4="}, "stringData": {"token": "plain"}}]}
-    spy = Spy(stdout=json.dumps(secret))
-    res = with_spy(spy, lambda: core.call_tool("k8s_get", {"context": "kind-demo", "kind": "secrets",
-                                                           "output": "json"}))
-    out = res["output"]
+    out = redact.redact_json_text(json.dumps(secret), secrets=True)
     check("secret data values redacted", "c3VwZXJzZWNyZXQ=" not in out and "YWRtaW4=" not in out
           and "plain" not in out, out[:300])
     check("secret keys kept", '"password": "<redacted>"' in out and '"user": "<redacted>"' in out, out[:400])
     check("last-applied annotation redacted", "c2VjcmV0" not in out)
-    spy = Spy(code=1, stdout=json.dumps({"kind": "Secret", "data": {"tls.key": "QUJDREVGRw=="}}),
-              stderr="Error from server (NotFound): secrets \"x\" not found")
-    res = with_spy(spy, lambda: core.call_tool("k8s_get", {"context": "kind-demo", "kind": "secrets",
-                                                           "output": "json"}))
-    check("secret JSON redacted when kubectl exits non-zero", "QUJDREVGRw==" not in res["output"], res["output"])
+    got = redact.redact_json_text(json.dumps({"kind": "Secret", "data": {"tls.key": "QUJDREVGRw=="}}))
+    check("secret JSON redacted by kind", "QUJDREVGRw==" not in got, got)
     env_json = {"kind": "Pod", "spec": {"containers": [{"env": [{"name": "DB_PASSWORD", "value": "s3cr3tvalue"},
                                                                  {"name": "DB_PASS", "value": "hunter2pass"},
                                                                  {"name": "LOG_LEVEL", "value": "info"}]}]}}
@@ -279,9 +276,10 @@ def test_redaction():
     check("env secret values redacted inside last-applied annotation", "s3cr3tvalue" not in got, got)
     got = redact.redact_text("DATABASE_URL=postgres://app:pa55word@db:5432/app")
     check("URL password redacted", "pa55word" not in got and "app:" in got, got)
-    spy = Spy(stdout=json.dumps({"apiVersion": "v1", "items": [{"metadata": {"name": "x"}, "data": {"k": "Wk1aMQ=="}}]}))
-    res = with_spy(spy, lambda: core.call_tool("k8s_get", {"context": "kind-demo", "kind": "secret", "output": "json"}))
-    check("secret items without kind redacted", "Wk1aMQ==" not in res["output"], res["output"])
+    got = redact.redact_json_text(json.dumps({"apiVersion": "v1", "items": [{"metadata": {"name": "x"},
+                                                                             "data": {"k": "Wk1aMQ=="}}]}),
+                                  secrets=True)
+    check("secret items without kind redacted", "Wk1aMQ==" not in got, got)
     got = redact.redact_text("Environment:\n  DB_PASS:  hunter22\n")
     check("text DB_PASS redacted", "hunter22" not in got, got)
     check("invalid JSON withheld", redact.redact_json_text("{not json password=x").startswith("<redacted>"))
@@ -306,6 +304,108 @@ def test_redaction():
     spy = Spy(stdout="2026 level=info msg=start api_key=sk-livekeyvalue1234567890abcd\n")
     res = with_spy(spy, lambda: core.call_tool("k8s_logs", {"context": "kind-demo", "pod": "web"}))
     check("logs redacted", "livekeyvalue" not in res["output"], res["output"])
+
+
+SECRET_KIND_SPELLINGS = ["secret", "secrets", "Secrets", "SECRET", "secret/name", "secrets/name", "secrets.v1",
+                         "secrets.v1.", "secret.v1.core", "Secrets.V1", "secrets/db-creds", "all"]
+
+
+def test_secret_denial():
+    print("secret reads are denied for every spelling and operation")
+    reg = core.load_registry()
+    check("registry no longer lists secrets as a readable kind", "secrets" not in reg["kubernetes"]["resource_kinds"])
+    check("registry deny-list names secrets", {"secret", "secrets"} <= set(reg["kubernetes"].get("denied_kinds", [])))
+    for kind in SECRET_KIND_SPELLINGS:
+        for label, tool, args in (
+                ("get", "k8s_get", {"context": "kind-demo", "kind": kind}),
+                ("get -o json", "k8s_get", {"context": "kind-demo", "kind": kind, "output": "json"}),
+                ("get by name", "k8s_get", {"context": "kind-demo", "kind": kind, "name": "db-creds"}),
+                ("describe", "k8s_describe", {"context": "kind-demo", "kind": kind, "name": "db-creds"}),
+                ("events for", "k8s_events", {"context": "kind-demo", "for_kind": kind, "for_name": "db-creds"})):
+            spy = Spy()
+            res = with_spy(spy, lambda: core.call_tool(tool, args))
+            check(f"deny {label}: {kind!r}", res["decision"] == "deny" and not spy.calls and res["command"] is None,
+                  f"decision={res['decision']} calls={spy.calls}")
+    # a later registry edit that re-adds an alias is still denied while denied_kinds names the kind
+    readded = core.load_registry()
+    readded["kubernetes"]["resource_kinds"]["secrets"] = ["secret"]
+    for kind in ("secret", "secrets", "Secrets.v1."):
+        spy = Spy()
+        res = with_spy(spy, lambda: core.call_tool("k8s_get", {"context": "kind-demo", "kind": kind}, readded))
+        check(f"deny re-added alias {kind!r}", res["decision"] == "deny" and not spy.calls, str(spy.calls))
+    bad = json.loads(json.dumps(core.load_registry()))
+    bad["kubernetes"].pop("denied_kinds", None)
+    p = TMP / "no-denied-kinds.json"
+    p.write_text(json.dumps(bad))
+    try:
+        core.load_registry(p)
+        check("registry without denied_kinds is rejected", False, "loaded")
+    except ValueError:
+        check("registry without denied_kinds is rejected", True)
+    path = Path(os.environ["GROUNDWORK_GATEWAY_AUDIT"])
+    if path.exists():
+        path.unlink()
+    with_spy(Spy(), lambda: core.call_tool("k8s_get", {"context": "kind-demo", "kind": "Secrets/db-creds",
+                                                       "name": "db-creds", "output": "json"}))
+    lines = audit_lines()
+    check("denied secret attempt is audited", len(lines) == 1 and lines[0]["decision"] == "deny"
+          and lines[0]["operation"] == "k8s.get" and lines[0]["exit_code"] is None, str(lines))
+    check("audit records the normalised kind", lines and "'secrets'" in lines[0]["reason"], str(lines))
+    check("audit carries no payload", lines and "db-creds" not in json.dumps(lines[0])
+          and lines[0]["args_hash"].startswith("sha256:"), str(lines))
+    check("non-secret kinds still readable", with_spy(Spy(), lambda: core.call_tool(
+        "k8s_get", {"context": "kind-demo", "kind": "ConfigMaps".lower()}))["decision"] == "allow")
+
+
+CA_BYTES = b"ca-bytes"
+CA_SHA = __import__("hashlib").sha256(CA_BYTES).hexdigest()
+
+
+def test_target_verification():
+    print("target verification: server host and cluster CA hash")
+    args = {"context": "kind-demo", "kind": "pods"}
+    reg = core.load_registry()
+    spy = Spy()
+    res = with_spy(spy, lambda: core.call_tool("k8s_get", args, reg))
+    check("host allowed, no CA configured: one config view then the read",
+          res["decision"] == "allow" and len(spy.calls) == 2 and len(spy.op_calls()) == 1, str(spy.calls))
+    spy = Spy(server="https://203.0.113.9:6443")
+    res = with_spy(spy, lambda: core.call_tool("k8s_get", args, reg))
+    check("host denied: no CA read and no operation", res["decision"] == "deny" and len(spy.calls) == 1
+          and not spy.op_calls(), str(spy.calls))
+    reg["contexts"]["expected_ca_sha256"] = {"kind-demo": CA_SHA}
+    spy = Spy()
+    res = with_spy(spy, lambda: core.call_tool("k8s_get", args, reg))
+    raw = [c for c in spy.calls if "--raw" in c]
+    check("CA match: allowed", res["decision"] == "allow" and len(spy.op_calls()) == 1, str(res["reason"]))
+    check("CA read uses jsonpath on the minified context only", len(raw) == 1 and "--minify" in raw[0]
+          and "--context" in raw[0] and any("certificate-authority-data" in a for a in raw[0]), str(raw))
+    spy = Spy(ca_b64=__import__("base64").b64encode(b"other-ca").decode())
+    res = with_spy(spy, lambda: core.call_tool("k8s_get", args, reg))
+    check("CA mismatch: denied before the operation", res["decision"] == "deny" and not spy.op_calls(),
+          str(spy.calls))
+    check("only hashes appear in the denial", "other-ca" not in json.dumps(res) and "b3RoZXItY2E" not in json.dumps(res)
+          and CA_SHA[:12] in res["reason"], res["reason"])
+    spy = Spy(ca_b64="")
+    res = with_spy(spy, lambda: core.call_tool("k8s_get", args, reg))
+    check("CA expected but cluster has no embedded CA: denied", res["decision"] == "deny" and not spy.op_calls())
+    spy = Spy()
+    res = with_spy(spy, lambda: core.call_tool("k8s_get", {"context": "kind-other", "kind": "pods"}, reg))
+    check("context without an expected hash is not CA-checked", res["decision"] == "allow"
+          and not [c for c in spy.calls if "--raw" in c], str(spy.calls))
+    for ctx in ("gke_example_prod", "kind-demo;x"):
+        spy = Spy()
+        res = with_spy(spy, lambda: core.call_tool("k8s_get", {"context": ctx, "kind": "pods"}, reg))
+        check(f"bad context {ctx!r} spawns nothing", res["decision"] == "deny" and not spy.calls, str(spy.calls))
+    bad = json.loads(json.dumps(core.load_registry()))
+    bad["contexts"]["expected_ca_sha256"] = {"kind-demo": "not-a-hash"}
+    p = TMP / "bad-ca.json"
+    p.write_text(json.dumps(bad))
+    try:
+        core.load_registry(p)
+        check("registry rejects a malformed CA hash", False, "loaded")
+    except ValueError:
+        check("registry rejects a malformed CA hash", True)
 
 
 def test_audit():
@@ -468,7 +568,8 @@ def test_live_kind():
 
 if __name__ == "__main__":
     tests = [test_registry, test_denied_never_spawn, test_approval, test_allowed_and_pinning,
-             test_unavailable_and_errors, test_redaction, test_audit, test_protocol, test_stdio_end_to_end]
+             test_unavailable_and_errors, test_redaction, test_secret_denial, test_target_verification,
+             test_audit, test_protocol, test_stdio_end_to_end]
     if "--no-live" not in sys.argv:
         tests.append(test_live_kind)
     for t in tests:

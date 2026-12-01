@@ -2,52 +2,240 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/AshminPy/groundwork/blob/main/workflows/schema.json",
   "title": "Groundwork workflow definition",
-  "description": "A workflow is a DAG of steps. hooks/groundwork_engine.py validates every definition against this schema, then checks ids, needs, cycles and kind-specific criteria.",
+  "description": "A workflow is a DAG of steps. hooks/groundwork_engine.py validates every definition against this schema, then checks ids, needs, cycles and kind-specific criteria. A plan (kind: plan) adds objective, scope and per-step role, mode, risk, files and deliverables.",
   "type": "object",
-  "required": ["name", "version", "title", "tier", "steps"],
+  "required": [
+    "name",
+    "version",
+    "title",
+    "tier",
+    "steps"
+  ],
   "additionalProperties": false,
   "properties": {
-    "$schema": {"type": "string"},
-    "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$"},
-    "version": {"type": "integer", "minimum": 1},
-    "title": {"type": "string", "minLength": 1},
-    "description": {"type": "string"},
-    "tier": {"enum": ["MATERIAL", "STANDARD"]},
-    "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}
+    "$schema": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,40}$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "tier": {
+      "enum": [
+        "MATERIAL",
+        "STANDARD"
+      ]
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "kind": {
+      "enum": [
+        "workflow",
+        "plan"
+      ],
+      "description": "plan: a project-specific task graph generated from an objective"
+    },
+    "objective": {
+      "type": "string",
+      "minLength": 1
+    },
+    "groups": {
+      "type": "object",
+      "description": "plan: display names of workstreams, keyed by the step id prefix letter (a1-x is in group a)"
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "paths"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "out_of_scope": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "base_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    }
   },
   "$defs": {
     "step": {
       "type": "object",
-      "required": ["id", "kind", "title", "owner", "needs", "acceptance", "retry", "timeout_s"],
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "owner",
+        "needs",
+        "acceptance",
+        "retry",
+        "timeout_s"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,40}$"},
-        "kind": {"enum": ["work", "validate", "review", "approval"]},
-        "title": {"type": "string", "minLength": 1},
-        "description": {"type": "string"},
-        "owner": {"type": "string", "minLength": 1},
-        "needs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,40}$"}},
-        "acceptance": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/criterion"}},
-        "retry": {
-          "type": "object",
-          "required": ["max", "idempotent"],
-          "additionalProperties": false,
-          "properties": {
-            "max": {"type": "integer", "minimum": 0, "maximum": 10},
-            "idempotent": {"type": "boolean"}
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,40}$"
+        },
+        "kind": {
+          "enum": [
+            "work",
+            "validate",
+            "review",
+            "approval"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "needs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,40}$"
           }
         },
-        "timeout_s": {"type": "integer", "minimum": 60, "maximum": 86400}
+        "acceptance": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/criterion"
+          }
+        },
+        "retry": {
+          "type": "object",
+          "required": [
+            "max",
+            "idempotent"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "max": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "idempotent": {
+              "type": "boolean"
+            }
+          }
+        },
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9:._-]{0,60}$"
+        },
+        "mode": {
+          "enum": [
+            "main",
+            "subagent",
+            "background",
+            "team"
+          ]
+        },
+        "risk": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "files": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "deliverables": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "criterion": {
       "type": "object",
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": {"enum": ["submission", "openspec_tasks", "verification", "command", "review", "approval", "knowledge_note"]},
-        "run": {"type": "string", "minLength": 3},
-        "description": {"type": "string"}
+        "type": {
+          "enum": [
+            "submission",
+            "openspec_tasks",
+            "verification",
+            "command",
+            "review",
+            "approval",
+            "knowledge_note"
+          ]
+        },
+        "run": {
+          "type": "string",
+          "minLength": 3
+        },
+        "description": {
+          "type": "string"
+        }
       }
     }
   }

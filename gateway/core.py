@@ -1,14 +1,16 @@
 """Gateway authorization and dispatch: registry, input validation, allow / deny / approval, audit.
 
 Every tool call goes through `call_tool`. Nothing is executed unless the registry operation's decision is `allow`,
-the input validates, the context matches an allowed pattern and points to an allowed API server host, and the audit
-log is writable. Approval decisions return the exact command and never execute it; k8s_request_change can only
+the input validates, the kind is not on the registry deny-list (Secrets are never readable), the context matches an
+allowed pattern, points to an allowed API server host and, when configured, a cluster CA with the expected hash,
+and the audit log is writable. Approval decisions return the exact command and never execute it; k8s_request_change can only
 return approval or deny.
 
 Residual risks: the API server host check cannot tell a kind cluster from a tunnel to another cluster on a
 loopback address, and the kubeconfig can change between the check and the run. If the audit write fails after a
 read has run, the result carries `audit_error`.
 """
+import hmac
 import json
 import os
 import re
@@ -23,6 +25,7 @@ ENV_REGISTRY = "GROUNDWORK_GATEWAY_REGISTRY"
 REGISTRY_PATH = Path(__file__).resolve().parent / "registry.json"
 DECISIONS = ("allow", "deny", "approval")
 MAX_STRING = 512
+CA_HASH_RE = re.compile(r"[0-9a-f]{64}")
 CHANGE_TOOL = "k8s_request_change"  # never executes, whatever the registry says
 
 _STR = {"type": "string", "maxLength": 253}
@@ -92,6 +95,12 @@ def load_registry(path=None) -> dict:
         if not isinstance(p, str) or not p.startswith("^"):
             raise ValueError(f"context allow pattern must be anchored with '^': {p!r}")
         re.compile(p)
+    denied = (reg.get("kubernetes") or {}).get("denied_kinds")
+    if not isinstance(denied, list) or not denied or not all(isinstance(k, str) and k for k in denied):
+        raise ValueError("registry kubernetes.denied_kinds must be a non-empty list of strings")
+    pins = reg.get("contexts", {}).get("expected_ca_sha256") or {}
+    if not isinstance(pins, dict) or not all(isinstance(v, str) and CA_HASH_RE.fullmatch(v) for v in pins.values()):
+        raise ValueError("contexts.expected_ca_sha256 must map context names to lowercase sha256 hex digests")
     for name, op in (reg.get("operations") or {}).items():
         if op.get("decision") not in DECISIONS:
             raise ValueError(f"operation {name}: invalid decision {op.get('decision')!r}")
@@ -147,8 +156,17 @@ def _match(regex, value: str, what: str) -> str:
     return value
 
 
+def _normalise_kind(value: str) -> list:
+    """Lower-case each comma-separated part and drop any `/name` and `.version.group` suffix."""
+    return [part.strip().split("/")[0].split(".")[0] for part in value.lower().split(",")]
+
+
 def _kind(reg: dict, value: str, allowed=None) -> str:
     kinds = reg["kubernetes"]["resource_kinds"]
+    denied = {_normalise_kind(d)[0] for d in reg["kubernetes"]["denied_kinds"]}
+    for part in _normalise_kind(value):
+        if part in denied:
+            raise Denied(f"resource kind {part!r} is denied by the registry")
     low = value.lower()
     canonical = next((k for k, aliases in kinds.items() if low == k or low in aliases), None)
     if canonical is None:
@@ -170,6 +188,21 @@ def _context(reg: dict, args: dict) -> str:
     if not any(re.match(p, ctx) for p in reg["contexts"]["allow_patterns"]):
         raise Denied(f"context {ctx!r} is not allowed (allowed patterns: {reg['contexts']['allow_patterns']})")
     return ctx
+
+
+def _verify_target(reg: dict, ctx: str, timeout: int) -> None:
+    """Deny unless the context's API server host is allowed and, when a hash is configured for the context, its
+    cluster CA matches. Each check runs only if the previous one passed."""
+    host = k8s.context_server_host(ctx, min(timeout, 10))
+    allowed_hosts = [h.lower() for h in reg["contexts"].get("allowed_server_hosts", [])]
+    if host not in allowed_hosts:
+        raise Denied(f"context {ctx!r} points to API server host {host!r}, which is not allowed")
+    expected = (reg["contexts"].get("expected_ca_sha256") or {}).get(ctx)
+    if expected:
+        actual = k8s.context_ca_sha256(ctx, min(timeout, 10))
+        if not actual or not hmac.compare_digest(actual, expected):
+            raise Denied(f"context {ctx!r} cluster CA hash {actual[:12] or '<none>'} does not match the expected "
+                         f"{expected[:12]}")
 
 
 def _namespace(args: dict):
@@ -304,10 +337,7 @@ def call_tool(tool, args, reg=None) -> dict:
                           reason="Human approval required. The command was not executed.")
             return result
         timeout = int(reg["limits"].get("timeout_seconds", 20))
-        host = k8s.context_server_host(ctx, min(timeout, 10))
-        allowed_hosts = [h.lower() for h in reg["contexts"].get("allowed_server_hosts", [])]
-        if host not in allowed_hosts:
-            raise Denied(f"context {ctx!r} points to API server host {host!r}, which is not allowed")
+        _verify_target(reg, ctx, timeout)
         result["decision"] = "allow"
         code, out, err = k8s.run(argv, timeout)
         result["exit_code"] = code

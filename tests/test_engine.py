@@ -68,11 +68,12 @@ class Sandbox:
         self.repo.mkdir()
         self.notes = base / "notes"
         self.notes.mkdir()
-        self.saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "GROUNDWORK_AGENT", *ge.CLAUDE_MARKERS,
+        self.saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "GROUNDWORK_AGENT", "GROUNDWORK_STOP", *ge.CLAUDE_MARKERS,
                                                      "GROUNDWORK_KNOWLEDGE_NOTE_ROOTS", *GIT_ENV)}
         os.environ.update(GIT_ENV)
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
         os.environ["GROUNDWORK_KNOWLEDGE_NOTE_ROOTS"] = str(self.notes)
+        os.environ["GROUNDWORK_STOP"] = "ask"  # hard denials stay distinguishable from ordinary stops
         for m in ge.CLAUDE_MARKERS:
             os.environ.pop(m, None)
         self.git("init", "-q", "-b", "main")
@@ -705,11 +706,225 @@ def test_cli_wiring() -> None:
     finish()
 
 
+def _plan(**over) -> dict:
+    """A minimal valid project plan: two independent work steps, a validate gate, a review gate and the note."""
+    work = lambda sid, files, needs=(): {  # noqa: E731
+        "id": sid, "kind": "work", "title": sid, "owner": "implementer", "role": "implementer", "mode": "background",
+        "risk": "low", "needs": list(needs), "files": files, "deliverables": [f"{sid} done"],
+        "acceptance": [{"type": "submission"}], "retry": {"max": 1, "idempotent": True}, "timeout_s": 600}
+    plan = {"name": "proj-x", "kind": "plan", "version": 1, "title": "Project X", "tier": "STANDARD",
+            "objective": "Ship X", "scope": {"paths": ["src/**", "tests/**"]},
+            "steps": [work("a", ["src/a/**"]), work("b", ["src/b.py"]),
+                      {"id": "check", "kind": "validate", "title": "check", "owner": "qa", "needs": ["a", "b"],
+                       "acceptance": [{"type": "command", "run": VERIFY}], "retry": {"max": 1, "idempotent": True},
+                       "timeout_s": 600},
+                      {"id": "note", "kind": "work", "title": "note", "owner": "main", "needs": ["check"],
+                       "acceptance": [{"type": "knowledge_note"}], "retry": {"max": 0, "idempotent": True},
+                       "timeout_s": 600}]}
+    plan.update(over)
+    return plan
+
+
+def test_project_plans() -> None:
+    print("project plans")
+    check("a valid plan passes", ge.validate_definition(_plan()) == [], str(ge.validate_definition(_plan())))
+    for name in ("agent-team", "dev-ops", "solution-design", "sre-agent", "aws-readonly"):
+        check(f"predefined {name} still validates unchanged", ge.validate_definition(ge.load_definition(name)) == [])
+
+    def bad(label, plan, needle):
+        errs = ge.validate_definition(plan)
+        check(label, any(needle in e for e in errs), str(errs))
+
+    p = _plan()
+    p["steps"][1]["files"] = ["src/a/x.py"]
+    bad("concurrent steps owning the same file are rejected", p, "can run concurrently")
+    p = _plan()
+    p["steps"][1]["files"] = ["src/**"]
+    bad("a wildcard covering another concurrent step's files is rejected", p, "can run concurrently")
+    p = _plan()
+    p["steps"][1]["files"] = ["src/a/x.py"]
+    p["steps"][1]["needs"] = ["a"]
+    check("the same file is allowed when one step needs the other", ge.validate_definition(p) == [],
+          str(ge.validate_definition(p)))
+    p = _plan()
+    p["steps"][0]["files"] = ["docs/x.md"]
+    bad("a file outside the scope is rejected", p, "outside the plan scope")
+    p = _plan()
+    p["steps"][0]["files"] = []
+    bad("a background step without files is rejected", p, "must declare the `files`")
+    p = _plan()
+    p["steps"][0]["needs"] = ["b"]
+    p["steps"][1]["needs"] = ["a"]
+    bad("a cycle is rejected", p, "cycle")
+    p = _plan()
+    p["steps"][1]["id"] = "a"
+    bad("duplicate ids are rejected", p, "not unique")
+    p = _plan()
+    p["steps"][2]["needs"] = ["a", "zz"]
+    bad("a missing dependency is rejected", p, "unknown step zz")
+    p = _plan()
+    p["steps"][0]["acceptance"] = []
+    bad("a step without acceptance criteria is rejected", p, "fewer than 1")
+    p = _plan()
+    p["steps"][2]["acceptance"] = [{"type": "command", "run": "echo <placeholder>"}]
+    bad("an invalid acceptance command is rejected", p, "one exact, simple command")
+    p = _plan()
+    del p["objective"]
+    bad("a plan without an objective is rejected", p, "needs `objective`")
+    p = _plan(base_commit="abc")
+    bad("a malformed base commit is rejected", p, "base_commit")
+    p = _plan()
+    p["steps"][0]["mode"] = "swarm"
+    bad("an unknown execution mode is rejected", p, "mode")
+    check("glob overlap: disjoint literal files", not ge.globs_overlap("src/a.py", "src/b.py"))
+    check("glob overlap: directory glob covers file", ge.globs_overlap("src/**", "src/b.py"))
+    check("glob overlap: sibling directory globs", not ge.globs_overlap("src/a/**", "src/b/**"))
+
+    with Sandbox() as sb:
+        path = sb.repo.parent / "plan.json"
+        path.write_text(json.dumps(_plan()))
+        ok, msg, run = ge.start(sb.root, "", "PRJ-1", A1, "Project X", plan=str(path))
+        check("a plan starts as a run", ok and run and run["kind"] == "plan", msg)
+        head = subprocess.run(["git", "-C", str(sb.repo), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        check("the run records the base commit (HEAD when the plan has none)", run["base_commit"] == head)
+        check("the plan is copied into the ledger", any(ge.plans_dir(sb.root).glob("proj-x-*.json")))
+        ready = sorted(s["step"] for s in ge.next_steps(sb.root, A1, run["run_id"]))
+        check("independent steps are ready together", ready == ["a", "b"], str(ready))
+        ok, msg, _ = ge.claim(sb.root, run["run_id"], "a", A1, {"worktree": "relative/path"})
+        check("a relative worktree path is refused", not ok and "absolute" in msg, msg)
+        ok, msg, _ = ge.claim(sb.root, run["run_id"], "a", A1, {"base_sha": "nothex!"})
+        check("a malformed base SHA is refused", not ok and "SHA" in msg, msg)
+        wt = str(sb.repo.parent / "wt-a")
+        ok, msg, run = ge.claim(sb.root, run["run_id"], "a", A1, {"worktree": wt, "branch": "gw/a",
+                                                                   "base_sha": head, "native_session": "bg-123"})
+        ex = run["steps"]["a"].get("execution", {})
+        check("claim records the execution record with plan defaults",
+              ok and ex == {"role": "implementer", "mode": "background", "worktree": wt, "branch": "gw/a",
+                            "base_sha": head, "native_session": "bg-123"}, str(ex))
+        log = ge.read_log(sb.root, run["run_id"])
+        ids = [e.get("op_id") for e in log]
+        check("every transition has a unique operation id", all(ids) and len(set(ids)) == len(ids))
+        bad_path = sb.repo.parent / "bad.json"
+        p = _plan()
+        p["steps"][1]["files"] = ["src/a/x.py"]
+        bad_path.write_text(json.dumps(p))
+        ok, msg, _ = ge.start(sb.root, "", "PRJ-2", A1, "bad", plan=str(bad_path))
+        check("an invalid plan never starts", not ok and "can run concurrently" in msg, msg)
+        r = subprocess.run([sys.executable, str(HOOKS / "groundwork_engine.py"), "plan", "validate",
+                            str(bad_path)], capture_output=True, text=True, env=os.environ)
+        check("CLI plan validate exits 1 on an invalid plan", r.returncode == 1 and "concurrently" in r.stderr,
+              r.stderr)
+        r = subprocess.run([sys.executable, str(HOOKS / "groundwork_engine.py"), "plan", "validate",
+                            str(path)], capture_output=True, text=True, env=os.environ)
+        check("CLI plan validate exits 0 on a valid plan", r.returncode == 0 and "valid" in r.stdout, r.stderr)
+    finish()
+
+
+def test_progress_view() -> None:
+    print("progress view")
+    import groundwork_progress as gp
+    with Sandbox() as sb:
+        path = sb.repo.parent / "plan.json"
+        plan = _plan()
+        plan["steps"][0]["id"], plan["steps"][1]["id"] = "a1-first", "b1-second"
+        plan["steps"][0]["title"], plan["steps"][1]["title"] = "First step", "Second step"
+        plan["steps"][2]["needs"] = ["a1-first", "b1-second", "b2-owner"]
+        plan["steps"].insert(2, {"id": "b2-owner", "kind": "approval", "title": "Owner decides", "owner": "owner",
+                                 "needs": ["a1-first"], "acceptance": [{"type": "approval"}],
+                                 "retry": {"max": 0, "idempotent": True}, "timeout_s": 600})
+        plan["groups"] = {"a": "Alpha"}
+        path.write_text(json.dumps(plan))
+        ok, msg, run = ge.start(sb.root, "", "PRJ-1", A1, "Project X", plan=str(path))
+        check("progress fixture plan starts", ok, msg)
+        ok, msg, _ = ge.claim(sb.root, run["run_id"], "a1-first", A1)
+        check("progress fixture claims a1-first", ok, msg)
+        snap = gp.snapshot(str(sb.repo))
+        r = snap["runs"][0]
+        check("a claimed step is shown as working now", [s["id"] for s in r["now"]] == ["a1-first"], str(r["now"]))
+        check("a READY step is shown as next", [s["id"] for s in r["next"]] == ["b1-second"], str(r["next"]))
+        check("a future approval is a decision ahead, not waiting now",
+              [s["id"] for s in r["decisions_ahead"]] == ["b2-owner"] and r["waiting_for_you"] == [], str(r))
+        ok, msg, _ = ge.submit(sb.root, run["run_id"], "a1-first", A1, "done", ["evidence line"])
+        check("progress fixture submits a1-first", ok, msg)
+        r = gp.snapshot(str(sb.repo))["runs"][0]
+        check("percent counts completed steps", r["done"] == 1 and r["percent"] == round(100 / r["total"]), str(r))
+        check("an approval whose needs are met waits for the person",
+              [s["id"] for s in r["waiting_for_you"]] == ["b2-owner"], str(r["waiting_for_you"]))
+        names = {g["key"]: g["name"] for g in r["groups"]}
+        check("groups come from the step id prefix, named by the plan",
+              names.get("A") == "Alpha" and names.get("B") == "Workstream B" and "·" in names, str(names))
+        check("steps keep their plan titles", r["steps"][0]["title"] == "First step", str(r["steps"][0]))
+        check("recent activity lists the newest transition first", r["recent"][0]["step"] in ("a1-first", "b2-owner"),
+              str(r["recent"][:2]))
+        task = gt.load_task(sb.root, "PRJ-1")
+        check("the progress fixture has a ledger task", task is not None)
+        d = gt.change_dir(sb.root, task)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "tasks.md").write_text("## A. Alpha\n- [x] A.1 First thing (files: x)\n- [ ] A.9 Extra item (status: "
+                                    "waiting on owner; files: y)\n## B. Beta\n- [x] B.1 Second thing\n")
+        r = gp.snapshot(str(sb.repo), light=True)["runs"][0]
+        sec = {x["key"]: x for x in r["outline"]}
+        a1 = sec["A"]["items"][0]
+        check("an item takes the engine state of its plan step", a1["steps"] == ["a1-first"] and a1["state"] == "COMPLETED"
+              and not a1["mismatch"], str(a1))
+        a9 = sec["A"]["items"][1]
+        check("an item without a plan step keeps its checkbox and says so", not a9["in_plan"] and a9["state"] == "TODO"
+              and a9["note"] == "waiting on owner", str(a9))
+        b1 = sec["B"]["items"][0]
+        check("a checked item whose step is not done is flagged", b1["mismatch"] and b1["state"] != "COMPLETED", str(b1))
+        check("plan steps no item names are listed, not dropped", any(x["name"] == "Other plan steps"
+                                                                     for x in r["outline"]), str(list(sec)))
+        owner = next(x for x in r["steps"] if x["id"] == "b2-owner")
+        check("a step lists the unfinished steps it waits for", owner["blocked_by"] == [] and
+              next(x for x in r["steps"] if x["id"] == "check")["blocked_by"], str(owner))
+        line = gp.render_line(gp.snapshot(str(sb.repo), light=True))
+        check("the status line names the task, count and the person's pending approval",
+              line.startswith("PRJ-1 1/") and "need your approval" in line, line)
+        text = gp.render_text(gp.snapshot(str(sb.repo)))
+        check("the checklist names the repository and config directory",
+              str(sb.cfg) in text and "[x] A.1 First thing" in text and "step a1-first" in text, text)
+        snap = gp.snapshot(str(sb.repo))
+        snap["runs"][0]["objective"] = "</script><script>alert(1)</script>"
+        page = gp.render_html(snap, False)
+        check("embedded data cannot close the script element", "</script><script>alert" not in page)
+        check("a written page is static; a served page refreshes", "const LIVE=false" in page
+              and "const LIVE=true" in gp.render_html(snap, True))
+        r = subprocess.run([sys.executable, str(HOOKS / "groundwork_engine.py"), "status", "nope"],
+                           capture_output=True, text=True, cwd=sb.repo, env=os.environ)
+        check("a missing run names the ledger it looked in", r.returncode != 0 and "looked in" in r.stderr + r.stdout
+              and str(sb.cfg) in r.stderr + r.stdout, r.stderr + r.stdout)
+        import http.client
+        import threading
+        from http.server import ThreadingHTTPServer
+        port_ref = {"port": 0}
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), gp.make_handler(str(sb.repo), None, port_ref))
+        port_ref["port"] = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def get(host: str) -> int:
+                c = http.client.HTTPConnection("127.0.0.1", port_ref["port"], timeout=10)
+                c.request("GET", "/api/progress", headers={"Host": host})
+                status = c.getresponse().status
+                c.close()
+                return status
+            check("progress serve answers its own Host", get(f"127.0.0.1:{port_ref['port']}") == 200)
+            check("progress serve refuses another Host (DNS rebinding)", get(f"evil.example:{port_ref['port']}") == 403)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        r = subprocess.run([sys.executable, str(CLI), "progress", "line"], capture_output=True, text=True,
+                           cwd=sb.repo, env=os.environ)
+        check("groundwork progress line runs through the CLI", r.returncode == 0 and r.stdout.startswith("PRJ-1"),
+              r.stderr)
+    finish()
+
+
 if __name__ == "__main__":
     for test in (test_definitions_and_schema, test_knowledge_note_gate, test_transition_table, test_scheduling_and_claims,
                  test_failed_validation_and_retry_limit, test_stale_review_after_code_change, test_interrupt_and_resume,
                  test_idempotent_submit, test_approval_is_human_only, test_completion_requires_every_gate,
-                 test_cli_wiring):
+                 test_cli_wiring, test_project_plans, test_progress_view):
         try:
             test()
         except AssertionError:
