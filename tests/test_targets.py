@@ -231,7 +231,10 @@ def main() -> int:
               d == "ask" and "cannot be determined" in why, (d, why))
         registry("channel", "gcloud=git")
         quoted = [f"cd {cfg}/groundwork && echo x > sc''opes/a.json", f"cd {cfg}/groundwork && cp /tmp/x target*.json",
-                  f"cd {cfg} && cd ground''work && echo x > scopes/a.json"]
+                  f"cd {cfg} && cd ground''work && echo x > scopes/a.json",
+                  f"sh -c 'cd {cfg}/ground\"\"work && echo x > scopes/a.json'",
+                  f"bash -c 'echo x > {cfg}/ground\"\"work/scopes/a.json'",
+                  f"eval 'echo x > {cfg}/ground\"\"work/scopes/a.json'"]
         check("quoting, globs or a cd cannot make a write to Groundwork's records covered by the `config` approval",
               all(bash(c, "cfg-s")[0] == "ask" and "rest of this session" not in bash(c, "cfg-s")[1] for c in quoted),
               [bash(c, "cfg-s") for c in quoted])

@@ -1339,8 +1339,12 @@ def _plain_protected_write(segs: list[dict]) -> bool:
     quoting, globs or a cd cannot steer a write into Groundwork's own records (fails closed)."""
     for s in segs:
         words = list(s["argv"]) + list(s.get("targets") or [])
-        if any("groundwork" in w.lower() or any(c in w for c in "*?[") for w in words):
+        if any("groundwork" in w.lower() or any(c in w for c in "*?[$`'\"") for w in words):
             return False
+        core = unwrap_run(s["argv"])
+        if core and (os.path.basename(core[0]) in SHELLS | {"eval", "xargs", "find", "env"}
+                     or re.match(r"^(python[0-9.]*|node|perl|ruby|php|osascript)$", os.path.basename(core[0]))):
+            return False  # a command string or script inside: its words are not checked here
         if _cd_target(s["argv"]) is not None or _wrapper_chdir(s["argv"]) is not None:
             return False
     return True
