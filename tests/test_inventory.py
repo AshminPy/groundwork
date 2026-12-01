@@ -72,6 +72,16 @@ def test_inventory() -> None:
     check("--check passes on the committed inventory and doc", r.returncode == 0, r.stderr.strip())
     a, b = inv_mod.dumps(inv_mod.build(REPO_ROOT)), inv_mod.dumps(inv_mod.build(REPO_ROOT))
     check("output is deterministic", a == b)
+    saved = os.environ.get("CLAUDE_CONFIG_DIR")
+    os.environ["CLAUDE_CONFIG_DIR"] = os.path.expanduser("~/.claude-zz-other")
+    try:
+        c = inv_mod.dumps(inv_mod.build(REPO_ROOT))
+    finally:
+        if saved is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = saved
+    check("output does not depend on this machine's CLAUDE_CONFIG_DIR", a == c and ".claude-zz-other" not in c)
     check("no absolute or home paths in the inventory", str(REPO_ROOT) not in a and os.path.expanduser("~") not in a)
     inv = json.loads(a)
     comps = inv["components"]
@@ -240,6 +250,52 @@ def test_inventory() -> None:
               and (t / "out3" / "architecture.html").exists(), r.stderr)
         check("generate keeps records= as its last line", r.stdout.strip().splitlines()[-1].startswith("records="))
         check("missing inventory is reported, not fatal", rep.load_inventory(t / "missing.json") is None)
+
+    print("documentation drift")
+    check("the repository's documentation has no drift", inv_mod.doc_drift(REPO_ROOT) == [], str(inv_mod.doc_drift(REPO_ROOT)))
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for d in ("hooks", "scripts", "warroom", "intelligence", "gateway", "plugins"):
+            if (REPO_ROOT / d).is_dir():
+                shutil.copytree(REPO_ROOT / d, root / d, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+        (root / "docs").mkdir()
+        for f in ("README.md", "CHANGELOG.md", "docs/ARCHITECTURE.md", "docs/STATE-ENGINE.md", "docs/WAR-ROOM.md"):
+            shutil.copy2(REPO_ROOT / f, root / f)
+        check("a copy starts without drift", inv_mod.doc_drift(root) == [], str(inv_mod.doc_drift(root)))
+
+        se = root / "docs" / "STATE-ENGINE.md"
+        se.write_text(se.read_text().replace("resume", "restart"))
+        d = inv_mod.doc_drift(root)
+        check("an engine subcommand the state engine doc never names is drift",
+              any("STATE-ENGINE.md" in p and "'resume'" in p for p in d), str(d))
+        se.write_text((REPO_ROOT / "docs" / "STATE-ENGINE.md").read_text())
+
+        wr = root / "docs" / "WAR-ROOM.md"
+        wr.write_text(wr.read_text().replace("--roles", "--role-file"))
+        d = inv_mod.doc_drift(root)
+        check("a War Room flag its doc never names is drift", any("'--roles'" in p for p in d), str(d))
+        wr.write_text((REPO_ROOT / "docs" / "WAR-ROOM.md").read_text())
+
+        (root / "scripts" / "groundwork_zz_new.py").write_text('"""New script."""\n')
+        d = inv_mod.doc_drift(root)
+        check("a new script the overview docs never name is drift", any("scripts/groundwork_zz_new.py" in p for p in d), str(d))
+        (root / "scripts" / "groundwork_zz_new.py").unlink()
+
+        (root / "plugins" / "zz-new-plugin").mkdir(parents=True)
+        d = inv_mod.doc_drift(root)
+        check("a new plugin directory the overview docs never name is drift", any("plugins/zz-new-plugin/" in p for p in d), str(d))
+        (root / "plugins" / "zz-new-plugin").rmdir()
+
+        cl = root / "CHANGELOG.md"
+        cl.write_text(cl.read_text().replace("## Unreleased", "## Next", 1))
+        d = inv_mod.doc_drift(root)
+        check("a changelog without an Unreleased section is drift", any("Unreleased" in p for p in d), str(d))
+        cl.write_text((REPO_ROOT / "CHANGELOG.md").read_text())
+        check("drift clears once the docs are restored", inv_mod.doc_drift(root) == [], str(inv_mod.doc_drift(root)))
+
+        (root / "docs" / "STATE-ENGINE.md").unlink()
+        d = inv_mod.doc_drift(root)
+        check("a check is skipped when its owning doc is absent", not any("STATE-ENGINE.md" in p for p in d), str(d))
     finish()
 
 

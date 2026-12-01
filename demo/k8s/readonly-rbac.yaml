@@ -1,0 +1,52 @@
+# Read-only identity for the Groundwork gateway on the demo cluster.
+# ServiceAccount shop/groundwork-readonly; get/list/watch on the gateway registry kinds plus pods/log.
+# Secrets are not granted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: groundwork-readonly
+  namespace: shop
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: groundwork-readonly
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - services
+      - configmaps
+      - events
+      - namespaces
+      - nodes
+      - endpoints
+      - persistentvolumeclaims
+      - serviceaccounts
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: [jobs, cronjobs]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: [ingresses]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["events.k8s.io"]
+    resources: [events]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: groundwork-readonly
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: groundwork-readonly
+subjects:
+  - kind: ServiceAccount
+    name: groundwork-readonly
+    namespace: shop

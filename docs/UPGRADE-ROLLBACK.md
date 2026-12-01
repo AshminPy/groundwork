@@ -38,6 +38,20 @@ Every `./setup.sh` run — whether invoked directly or via `groundwork update` �
 
 After upgrading ECC specifically, check `claude plugin details ecc@ecc` for changes to its hook list or context cost before assuming nothing else needs attention — see [docs/VALIDATION.md](VALIDATION.md) for what "normal" looks like.
 
+### State engine, progress tracker, War Room and knowledge repository (unreleased)
+
+| Piece | Installed by `install.sh`? | How to use it today | How to remove it |
+|---|---|---|---|
+| Engine plans, per-role review, project identity, worker sessions | yes (`hooks/*.py`) | `groundwork workflow ...` | `groundwork rollback`, or re-run an older release's installer |
+| `groundwork progress` and the status-line segment | yes (`hooks/groundwork_progress.py`, `scripts/groundwork_statusline.py`) | `groundwork progress show`; segment on by default | `groundwork statusline config set show_progress false` |
+| Progress pane | no (planned, E.4) | `claude --plugin-dir <checkout>/plugins/groundwork-progress-pane`, or `CLAUDE_CODE_PLUGIN_DIRS` in `settings.json` `env`; set `GROUNDWORK_PROGRESS_SCRIPT` too when Groundwork is not installed | remove the `env` entries and start a new session |
+| War Room | no (planned, E.4) | `python3 <checkout>/warroom/server.py` | stop the server; rooms stay in the ledger until deleted |
+| Knowledge repository CLI | no (planned, E.4) | `python3 <checkout>/scripts/groundwork_knowledge.py` | nothing installed |
+
+The ledger key now comes from the main worktree, so linked worktrees share one ledger. Existing ledgers keep working:
+the main worktree's key is unchanged and records under an older per-worktree key are still read. Rolling back to a
+release before this change makes each linked worktree use its own ledger again; nothing is deleted.
+
 ### Upgrading from 1.0.0 (or from the pre-Groundwork personal harness)
 
 `install.sh` now looks for the pre-Groundwork copy of the two rules under `~/.claude/rules/harness/`. If found, they are **moved, not deleted**, to `~/.claude/backups/groundwork-legacy-<timestamp>/`, because Claude Code loads every `*.md` under `~/.claude/rules/` recursively and would otherwise load each rule twice. The installer prints a notice if `~/.claude/CLAUDE.md` still points at `rules/harness` — update that pointer yourself to `~/.claude/rules/groundwork/`; the installer never edits a user-authored file.

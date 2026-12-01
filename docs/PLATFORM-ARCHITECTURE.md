@@ -70,7 +70,7 @@ Component counts per layer and kind:
 | Native capabilities | 1 Native Claude Code | 19 | 0 |
 | State engine | 2 Governance | 1 | 0 |
 | Hooks | 2 Governance | 8 | 0 |
-| Hook libraries | 2 Governance | 3 | 0 |
+| Hook libraries | 2 Governance | 7 | 0 |
 | Playbooks | 2 Governance | 10 | 0 |
 | Policy | 2 Governance | 45 | 0 |
 | Rules | 2 Governance | 5 | 0 |
@@ -78,27 +78,27 @@ Component counts per layer and kind:
 | MCP servers | 3 Gateway | 1 | 0 |
 | Patterns | 4 Intelligence | 2 | 0 |
 | Slash commands | 5 Workflows | 12 | 0 |
-| Plugins | 5 Workflows | 1 | 0 |
+| Plugins | 5 Workflows | 2 | 0 |
 | Routines | 5 Workflows | 6 | 0 |
 | Skills | 5 Workflows | 10 | 0 |
 | Workflow definitions | 5 Workflows | 5 | 0 |
-| CLI subcommands | 6 Observability | 12 | 0 |
-| Scripts | 6 Observability | 15 | 0 |
-| Telemetry and runtime state | 6 Observability | 21 | 0 |
+| CLI subcommands | 6 Observability | 13 | 0 |
+| Scripts | 6 Observability | 16 | 0 |
+| Telemetry and runtime state | 6 Observability | 23 | 0 |
 
 OpenSpec plan progress (checkboxes in `openspec/changes/cloudops-platform-mvp/tasks.md`; ticked means the plan says done, not that it was verified):
 
 | Section | Done | Total |
 |---|---|---|
-| 1. Governance — workstream GOV (session "Groundwork A", `~/cybertls/groundwork-v3`) | 0 | 3 |
-| 2. Gateway — workstream GW (branch `feat/gateway`) | 0 | 5 |
-| 3. Demo infrastructure — workstream DEMO (branch `feat/demo`) | 0 | 3 |
-| 4. Intelligence — workstream INTEL | 0 | 4 |
-| 5. Workflows plugin — workstream WF (branch `feat/workflows`) | 1 | 5 |
-| 6. Architecture, inventory, dashboard — workstream ARCH (branch `feat/architecture`) | 0 | 4 |
-| 7. Capability registry — workstream CAP (read-only research) | 0 | 1 |
-| 8. Integration and acceptance (main session) | 0 | 5 |
-| 9. State engine — workstream ENGINE (branch `feat/engine`) | 0 | 10 |
+| 1. Governance — workstream GOV (session "Groundwork A", `<governance worktree>`) | 2 | 3 |
+| 2. Gateway — workstream GW (branch `feat/gateway`) | 5 | 5 |
+| 3. Demo infrastructure — workstream DEMO (branch `feat/demo`) | 2 | 3 |
+| 4. Intelligence — workstream INTEL | 4 | 4 |
+| 5. Workflows plugin — workstream WF (branch `feat/workflows`) | 2 | 5 |
+| 6. Architecture, inventory, dashboard — workstream ARCH (branch `feat/architecture`) | 3 | 4 |
+| 7. Capability registry — workstream CAP (read-only research) | 1 | 1 |
+| 8. Integration and acceptance (main session) | 2 | 5 |
+| 9. State engine — workstream ENGINE (branch `feat/engine`) | 10 | 10 |
 <!-- inventory:end:summary -->
 
 ## B. Repository tree by layer
@@ -111,14 +111,14 @@ flowchart LR
   repo["groundwork/ (source repository)"]
   repo --> d_rules["rules/<br/>5 built, 0 planned<br/>on disk"]:::L2
   repo --> d_playbooks["playbooks/<br/>10 built, 0 planned<br/>on disk"]:::L2
-  repo --> d_hooks["hooks/<br/>21 built, 0 planned<br/>on disk"]:::L2
+  repo --> d_hooks["hooks/<br/>27 built, 0 planned<br/>on disk"]:::L2
   repo --> d_policy["policy/<br/>2 built, 0 planned<br/>on disk"]:::L2
   repo --> d_workflows["workflows/<br/>5 built, 0 planned<br/>on disk"]:::L5
-  repo --> d_plugins["plugins/<br/>12 built, 0 planned<br/>on disk"]:::L5
+  repo --> d_plugins["plugins/<br/>13 built, 0 planned<br/>on disk"]:::L5
   repo --> d__claude_plugin[".claude-plugin/<br/>0 built, 0 planned<br/>on disk"]:::L5
   repo --> d_intelligence["intelligence/<br/>2 built, 0 planned<br/>on disk"]:::L4
   repo --> d_gateway["gateway/<br/>10 built, 0 planned<br/>on disk"]:::L3
-  repo --> d_scripts["scripts/<br/>85 built, 0 planned<br/>on disk"]:::L6
+  repo --> d_scripts["scripts/<br/>87 built, 0 planned<br/>on disk"]:::L6
   repo --> d_docs["docs/<br/>19 built, 0 planned<br/>on disk"]:::L6
   repo --> d_tests["tests/<br/>0 built, 0 planned<br/>on disk"]:::L6
   repo --> d_openspec["openspec/<br/>0 built, 0 planned<br/>on disk"]:::L6
@@ -142,14 +142,14 @@ flowchart LR
 |---|---|---|---|---|---|---|
 | `rules/` | 2 Governance | on disk (5 components) | always-loaded rule files | one engineering contract for every session | every session start | every playbook, hook and workflow |
 | `playbooks/` | 2 Governance | on disk (10 components) | task-category playbooks | consistent handling per kind of request | when routing selects a category | rules/task-routing.md, workflow commands |
-| `hooks/` | 2 Governance | on disk (21 components) | hook scripts plus shared libraries | deterministic enforcement the model cannot skip | on Claude Code hook events | settings.json wiring from scripts/merge_settings.py |
+| `hooks/` | 2 Governance | on disk (27 components) | hook scripts plus shared libraries | deterministic enforcement the model cannot skip | on Claude Code hook events | settings.json wiring from scripts/merge_settings.py |
 | `policy/` | 2 Governance | on disk (2 components) | central policy (deny list, company and personal layers) | one policy for all engineers | install and policy checks | setup.sh, managed settings |
 | `workflows/` | 5 Workflows | on disk (5 components) | workflow definitions for the state engine | explicit, resumable steps with gates | groundwork workflow start | hooks/groundwork_engine.py, plugin commands |
-| `plugins/` | 5 Workflows | on disk (12 components) | the groundwork-workflows plugin: commands and skills | shared entry points for repeatable CloudOps work | engineer types a slash command | playbooks, gateway, patterns |
+| `plugins/` | 5 Workflows | on disk (13 components) | the groundwork-workflows plugin: commands and skills | shared entry points for repeatable CloudOps work | engineer types a slash command | playbooks, gateway, patterns |
 | `.claude-plugin/` | 5 Workflows | on disk (0 components) | marketplace manifest | lets Claude Code install the plugin from this repository | plugin install and update | setup.sh |
 | `intelligence/` | 4 Intelligence | on disk (2 components) | pattern schema and synthetic demo patterns | approved patterns with source and limits | read by workflow commands | /dev-ops, scripts/groundwork_patterns.py |
 | `gateway/` | 3 Gateway | on disk (10 components) | MCP server, operation registry, adapters | one audited, default-deny path to infrastructure | Claude Code starts it over stdio | /sre-agent, guard hook, audit log |
-| `scripts/` | 6 Observability | on disk (85 components) | installer helpers, CLI, dashboard, routines, inventory | install, operate and observe the platform | install, CLI, launchd or by hand | install.sh, setup.sh |
+| `scripts/` | 6 Observability | on disk (87 components) | installer helpers, CLI, dashboard, routines, inventory | install, operate and observe the platform | install, CLI, launchd or by hand | install.sh, setup.sh |
 | `docs/` | 6 Observability | on disk (19 components) | architecture, inventory, operations docs | one entry point that matches the code | read by people; inventory regenerated on change | README, dashboard |
 | `tests/` | 6 Observability | on disk (0 components) | stdlib test files | prove behaviour before merge | before every commit and in CI | release process |
 | `openspec/` | 6 Observability | on disk (0 components) | change proposals, designs and task lists | decision record and plan | planning and review | planned items in the inventory |
@@ -177,8 +177,12 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `groundwork_telemetry` | implemented | PostToolUse(matcher=''); PostToolUseFailure(matcher=''); Stop | Stop / PostToolUse / PostToolUseFailure hook — Groundwork's only audit/telemetry mechanism. | `hooks/groundwork_telemetry.py` |
 | `require_material_review` | implemented | Stop | Stop hook — deterministically require an independent fresh-context review before a MATERIAL (spec-driven) change is allowed to finish, and … | `hooks/require_material_review.py` |
 | `workflow_guard` | implemented | registered by /aws-readonly (PreToolUse), /sre-agent (PreToolUse) | PreToolUse(Bash) guard for groundwork-workflows commands. | `plugins/groundwork-workflows/scripts/workflow_guard.py` |
+| `groundwork_backup` | implemented | imported by other hooks or the groundwork CLI | Automatic backups taken by the task gate before an irreversible local action. | `hooks/groundwork_backup.py` |
 | `groundwork_gateway_guard` | implemented | imported by other hooks or the groundwork CLI | PreToolUse hook (matcher: Bash) — deny direct kubectl / helm / flux commands that change a cluster. | `hooks/groundwork_gateway_guard.py` |
+| `groundwork_progress` | implemented | imported by other hooks or the groundwork CLI | groundwork progress — one view of where a task stands, read from persisted state only. | `hooks/groundwork_progress.py` |
+| `groundwork_scope` | implemented | imported by other hooks or the groundwork CLI | Session approvals the owner grants once: a kind of action (changing Claude settings, reading credentials, …) asked about once, after which … | `hooks/groundwork_scope.py` |
 | `groundwork_shared` | implemented | imported by other hooks or the groundwork CLI | Small helpers shared by Groundwork's own hooks. Not a hook itself — never registered in settings.json, never invoked directly by Claude Cod… | `hooks/groundwork_shared.py` |
+| `groundwork_targets` | implemented | imported by other hooks or the groundwork CLI | Where a cloud or cluster change lands, and whether the owner has confirmed that target. | `hooks/groundwork_targets.py` |
 | `groundwork_tasks` | implemented | imported by other hooks or the groundwork CLI | Groundwork task tracking around native OpenSpec (openspec/changes/add-task-lifecycle-gate/). | `hooks/groundwork_tasks.py` |
 | `audit` | implemented | read when task routing selects this category | Judge whether an implementation, configuration, policy or design safely meets a stated requirement, reporting only findings that matter and… | `playbooks/audit.md` |
 | `deploy` | implemented | read when task routing selects this category | Change a running system (cloud, Kubernetes, Docker, local) safely, prove it is healthy afterwards, and know how to roll it back. | `playbooks/deploy.md` |
@@ -259,6 +263,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `/opsx:update` | implemented | engineer types /opsx:update | Update a change - revise existing planning artifacts and keep them coherent (Experimental) | `.claude/commands/opsx/update.md` |
 | `/solution-design` | implemented | engineer types /solution-design | Solution design entry point - requirements, options and evidence-backed DECISION records through the DESIGN playbook and ecc:architect, dri… | `plugins/groundwork-workflows/commands/solution-design.md` |
 | `/sre-agent` | implemented | engineer types /sre-agent | Read-only Kubernetes incident investigation through the groundwork-gateway MCP tools - evidence table, hypotheses accepted or rejected with… | `plugins/groundwork-workflows/commands/sre-agent.md` |
+| `groundwork-progress` | implemented | loaded at session start when enabled | A pane beside the chat showing the current Groundwork task: progress, now, next, approvals and workstreams | `plugins/groundwork-progress-pane/.claude-plugin/plugin.json` |
 | `groundwork-workflows` | implemented | loaded at session start when enabled | Thin CloudOps workflow entry points that route into Groundwork playbooks, the task ledger and the workflow state engine | `plugins/groundwork-workflows/.claude-plugin/plugin.json` |
 | `independent-review` | implemented | model-invoked when the description matches, or by name | Get an independent fresh-context review of the current change through a reviewer subagent with the model set, ending in a REVIEW RESULT blo… | `plugins/groundwork-workflows/skills/independent-review/SKILL.md` |
 | `openspec-apply-change` | implemented | model-invoked when the description matches, or by name | Implement tasks from an OpenSpec change. Use when the user wants to start implementing, continue implementation, or work through tasks. | `.claude/skills/openspec-apply-change/SKILL.md` |
@@ -335,6 +340,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `groundwork doctor` | implemented | engineer runs `groundwork doctor` | read-only health check (identical to ./setup.sh --doctor) | `scripts/groundwork_cli.py` |
 | `groundwork integrations` | implemented | engineer runs `groundwork integrations` | Integration Catalog: list/show/refresh/doctor (see 'groundwork integrations --help') | `scripts/groundwork_cli.py` |
 | `groundwork policy` | implemented | engineer runs `groundwork policy` | central permission policy: show/doctor/apply/managed (see 'groundwork policy --help') | `scripts/groundwork_cli.py` |
+| `groundwork progress` | implemented | engineer runs `groundwork progress` | where the current task stands: show / line / html / serve (see 'groundwork progress --help') | `scripts/groundwork_cli.py` |
 | `groundwork rollback` | implemented | engineer runs `groundwork rollback` | restore a prior installation from an existing backup (see 'groundwork rollback --help') | `scripts/groundwork_cli.py` |
 | `groundwork routines` | implemented | engineer runs `groundwork routines` | Routines: list/run/doctor/schedule (see 'groundwork routines --help') | `scripts/groundwork_cli.py` |
 | `groundwork statusline` | implemented | engineer runs `groundwork statusline` | statusline display settings: config list/get/set/unset (see 'groundwork statusline config --help') | `scripts/groundwork_cli.py` |
@@ -348,6 +354,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `groundwork_copilot` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork Copilot — read-only, context-aware help with a failure in YOUR terminal. | `scripts/groundwork_copilot.py` |
 | `groundwork_integrations` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork 2.1 Integration Catalog — a structured, code-defined catalog of the external-system integrations Groundwork knows about (see doc… | `scripts/groundwork_integrations.py` |
 | `groundwork_inventory` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | groundwork-inventory — generate docs/inventory.json from the files actually in the repository. | `scripts/groundwork_inventory.py` |
+| `groundwork_knowledge` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Company engineering knowledge repository: layout, validation and index (stdlib plus PyYAML). | `scripts/groundwork_knowledge.py` |
 | `groundwork_patterns` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Validate and list Groundwork patterns (stdlib plus PyYAML). | `scripts/groundwork_patterns.py` |
 | `groundwork_policy` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Groundwork central policy: the company base (policy/groundwork-policy.json) plus an optional personal layer (policy.personal.json beside th… | `scripts/groundwork_policy.py` |
 | `groundwork_report` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | groundwork-report — deterministic Groundwork health dashboard from local telemetry. | `scripts/groundwork_report.py` |
@@ -358,6 +365,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `migrate_legacy_rules` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Move a pre-Groundwork copy of the rules out of the way so they are not loaded twice. | `scripts/migrate_legacy_rules.py` |
 | `review_check` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Pull request review check: the PR description must carry an independent reviewer's REVIEW RESULT block that reports Must-fix: 0 and names, … | `scripts/review_check.py` |
 | `unmerge_settings` | implemented | run by install, by the groundwork CLI, by launchd, or by hand | Reverse of merge_settings.py — removes exactly the entries Groundwork's installer added, leaving everything else in settings.json untouched… | `scripts/unmerge_settings.py` |
+| `~/.claude/groundwork/backups` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_backup.py` |
 | `~/.claude/groundwork/briefs` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
 | `~/.claude/groundwork/briefs/.asked` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_brief.py` |
 | `~/.claude/groundwork/config.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_engine.py` |
@@ -369,6 +377,7 @@ Hooks get their trigger from the real settings wiring (`scripts/merge_settings.p
 | `~/.claude/groundwork/report.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
 | `~/.claude/groundwork/reports` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_report.py` |
 | `~/.claude/groundwork/reports/logs` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_routines.py` |
+| `~/.claude/groundwork/reports/progress.html` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_progress.py` |
 | `~/.claude/groundwork/routines/results` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_routines.py` |
 | `~/.claude/groundwork/state/turns` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `hooks/groundwork_shared.py` |
 | `~/.claude/groundwork/statusline-config.json` | implemented | written or read at runtime | runtime state on the engineer's machine (never in the repo) | `scripts/groundwork_statusline.py` |

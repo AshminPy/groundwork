@@ -1,4 +1,7 @@
 """Kubernetes adapter: validated kubectl argv construction and execution (argv list, no shell, timeout)."""
+import base64
+import binascii
+import hashlib
 import json
 import os
 import re
@@ -71,6 +74,23 @@ def context_server_host(context: str, timeout: int):
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValidationError(f"context {context!r} has no cluster server in the kubeconfig") from exc
     return (urlparse(server).hostname or "").lower()
+
+
+def context_ca_sha256(context: str, timeout: int) -> str:
+    """Hex sha256 of the CA bytes embedded in the kubeconfig cluster entry of `context`, or "" when the cluster has
+    no embedded CA. Only the jsonpath-selected CA field is read; it is hashed in memory and never returned or
+    logged. Raises ValidationError."""
+    code, out, _ = run(["kubectl", "config", "view", "--minify", "--raw", "--context", context, "-o",
+                        "jsonpath={.clusters[0].cluster.certificate-authority-data}"], timeout)
+    if code != 0:
+        raise ValidationError(f"context {context!r} is not usable from the kubeconfig")
+    data = out.strip()
+    if not data:
+        return ""
+    try:
+        return hashlib.sha256(base64.b64decode(data, validate=True)).hexdigest()
+    except (binascii.Error, ValueError) as exc:
+        raise ValidationError(f"context {context!r} has an unreadable cluster CA") from exc
 
 
 def base(context: str, namespace, all_namespaces: bool = False):

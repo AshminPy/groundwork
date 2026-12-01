@@ -57,8 +57,9 @@ self-declaration, no findings database. Claude Code itself caps a Stop hook at 8
 consecutive blocks (docs/en/hooks §Stop), so a session can never be trapped; the
 transcript may also lag the in-memory turn, in which case the next Stop sees the call.
 
-Fail-open on any error (missing git, unreadable transcript, no repo): never block a
-session over a broken guard.
+Allows when there is nothing to gate (missing git, no repo, no complete uncommitted change, or an error before
+that is known). Once a change needs review it fails closed: an unreadable transcript blocks unless the task ledger
+clears the current code, and an unfingerprintable working tree blocks.
 """
 import json
 import os
@@ -198,6 +199,9 @@ def parse_review_result(text: str) -> dict:
     reviewed = re.search(r"\b[0-9a-f]{16}\b", fields.get("reviewed", "").lower())
     if reviewed:
         result["reviewed"] = reviewed.group()
+    role = fields.get("role", "").strip().lower()
+    if role:
+        result["role"] = role
     return result
 
 
@@ -222,8 +226,8 @@ def scan_transcript(transcript_path: str):
       edit_after / test_after — whether an Edit-family tool call / a TEST_CMD-shaped Bash call
         was observed after the most recent review that reported must_fix > 0 (diagnostic only,
         included in the block message; not itself part of the gating decision — see docstring).
-    Returns (None, False, False) when the transcript cannot be read — the caller fails open on
-    None, because the guard itself cannot run.
+    Returns (None, False, False) when the transcript cannot be read; the caller then allows only when the task
+    ledger holds review evidence that clears the current code, and blocks otherwise.
     """
     if not transcript_path or not os.path.isfile(transcript_path):
         return None, False, False
@@ -258,7 +262,9 @@ def scan_transcript(transcript_path: str):
                     if btype == "tool_use":
                         name = block_.get("name", "")
                         if is_review_call(name, block_.get("input")):
-                            reviews.append({"must_fix": None, "reviewed": None,
+                            ti = block_.get("input") if isinstance(block_.get("input"), dict) else {}
+                            reviews.append({"must_fix": None, "reviewed": None, "verdict": None, "role": None,
+                                            "reviewer": str(ti.get("subagent_type") or ti.get("name") or "reviewer"),
                                             "subagent": is_subagent_call(name)})
                             tid = block_.get("id")
                             if tid:
@@ -286,6 +292,8 @@ def scan_transcript(transcript_path: str):
                                 mf = 0
                             reviews[idx]["must_fix"] = mf
                             reviews[idx]["reviewed"] = parsed.get("reviewed")
+                            reviews[idx]["verdict"] = parsed.get("verdict")
+                            reviews[idx]["role"] = parsed.get("role")
                             if mf is not None and mf > 0:
                                 have_problem = True
                                 edit_after = False
@@ -348,15 +356,19 @@ def current_fingerprint(cwd: str) -> str | None:
 def pr_review_problem(transcript_path: str, root: str, rev: str = "HEAD") -> str | None:
     """Why a pull request for `rev` may not be opened yet, or None. Used by the task gate before `gh pr create`:
     the most recent reviewer subagent must report Must-fix: 0 on exactly the commit's content. Self-review and
-    inline Skill reviews do not count. Fails open (None) when the commit or the transcript cannot be read."""
+    inline Skill reviews do not count. Refuses when the transcript or the review evidence cannot be read (a draft
+    PR stays possible); None when there is no commit to publish."""
     try:
-        from groundwork_tasks import commit_fingerprint
+        from groundwork_tasks import commit_fingerprint, review_problems
         fp = commit_fingerprint(root, rev)
         reviews, _edit, _test = scan_transcript(transcript_path)
-    except Exception:
-        return None
-    if not fp or reviews is None:
-        return None
+    except Exception as exc:
+        return f"the review evidence could not be checked ({type(exc).__name__}); open a draft PR instead"
+    if not fp:
+        return None  # no commit to publish: nothing a review could be bound to
+    if reviews is None:
+        return ("this session's transcript cannot be read, so no independent review can be shown for the commit; "
+                "open a draft PR (`gh pr create --draft`) instead")
     how = (f"Dispatch a reviewer subagent (an Agent call, e.g. subagent_type ecc:code-reviewer) on the PR diff, give it "
            f"the commit fingerprint {fp} (`groundwork task fingerprint --commit {rev}`), and ask it to end with a "
            f"REVIEW RESULT block: Verdict, Must-fix: N, Reviewed: {fp}. Put that block in the PR description. "
@@ -368,14 +380,47 @@ def pr_review_problem(transcript_path: str, root: str, rev: str = "HEAD") -> str
     last = subagent_reviews[-1]
     if last["must_fix"] is None or last["reviewed"] is None:
         return f"the most recent reviewer's result has no REVIEW RESULT block with Must-fix and Reviewed. {how}"
-    if last["must_fix"] > 0:
-        return (f"the most recent review reported {last['must_fix']} unresolved MUST FIX finding(s). Fix them, commit, "
-                f"and get a fresh review. {how}")
-    if last["reviewed"] != fp:
-        return (f"the most recent review covered {last['reviewed']}, but the commit for this PR is {fp}: the approval "
-                "is stale, or the reviewed working tree had changes that are not committed. Commit exactly what was "
-                f"reviewed, or get a fresh review of the commit. {how}")
+    problems = review_problems(_as_ledger_reviews(subagent_reviews), fp, required_roles(root))
+    if problems:
+        return "; ".join(problems) + (". The approval must cover exactly the commit's content; commit exactly what "
+                                      f"was reviewed, or get a fresh review of the commit. {how}")
     return None
+
+
+def _as_ledger_reviews(reviews: list[dict]) -> list[dict]:
+    """Transcript reviews in the ledger's shape: bound to the fingerprint each reviewer named."""
+    from groundwork_tasks import review_role
+    return [{"reviewer": r.get("reviewer", "reviewer"), "must_fix": r.get("must_fix"), "verdict": r.get("verdict"),
+             "role": review_role(r.get("reviewer", ""), {"role": r.get("role")}),
+             "claimed_fp": r.get("reviewed"), "fp": r.get("reviewed")} for r in reviews]
+
+
+def required_roles(cwd: str) -> list[str]:
+    """Review roles the open MATERIAL tasks of this repository need; none when no such task is known (any
+    independent reviewer's approval of the current code then suffices)."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(cwd)
+        roles = set()
+        for t in gt.open_tasks(root) if root else []:
+            if t.get("tier") == gt.MATERIAL:
+                roles.update(gt.required_review_roles(t))
+        return sorted(roles, key=lambda r: (r != "code", r))
+    except Exception:
+        return ["code"]
+
+
+def ledger_clears(cwd: str, fp: str) -> bool:
+    """True when every open MATERIAL task of the repository has review evidence in the ledger that clears `fp`."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(cwd)
+        tasks = [t for t in (gt.open_tasks(root) if root else []) if t.get("tier") == gt.MATERIAL]
+        return bool(tasks) and all(
+            not gt.review_problems((t.get("evidence") or {}).get("reviews", []), fp, gt.required_review_roles(t))
+            for t in tasks)
+    except Exception:
+        return False
 
 
 def deny(reason: str) -> None:
@@ -407,10 +452,17 @@ def main() -> None:
     except Exception:
         sys.exit(0)
 
-    if reviews is None:
-        sys.exit(0)  # transcript unreadable/unparseable — fail open, as always
-
     names = ", ".join(candidates)
+    if reviews is None:
+        current = current_fingerprint(cwd)
+        if current and ledger_clears(cwd, current):
+            sys.exit(0)  # the ledger holds review evidence that clears the current code
+        deny(f"require_material_review: OpenSpec change(s) [{names}] are complete, but this session's transcript "
+             "cannot be read and the task ledger has no review evidence that clears the current code, so the "
+             "independent review cannot be shown. Dispatch a reviewer subagent with the output of "
+             "`groundwork task fingerprint` and ask it to end with a REVIEW RESULT block.")
+        return
+
     inline_only = bool(reviews) and not any(r["subagent"] for r in reviews)
     reviews = [r for r in reviews if r["subagent"]]
 
@@ -441,7 +493,10 @@ def main() -> None:
         reviewed = reviews[-1]["reviewed"]
         current = current_fingerprint(cwd)
         if current is None:
-            sys.exit(0)  # the working tree cannot be hashed: fail open rather than block on a broken guard
+            deny(f"require_material_review: OpenSpec change(s) [{names}] are complete, but the working tree cannot "
+                 "be fingerprinted, so no review can be tied to the current code. Run `groundwork task fingerprint` "
+                 "to see the error.")
+            return
         if most_recent_must_fix is None or reviewed is None:
             deny(
                 f"require_material_review: OpenSpec change(s) [{names}] are complete, but the most recent reviewer "
@@ -458,6 +513,14 @@ def main() -> None:
                 "Dispatch a fresh reviewer subagent on the current diff, ending with a REVIEW RESULT block that "
                 f"includes Reviewed: {current}."
             )
+            return
+        from groundwork_tasks import review_problems
+        problems = review_problems(_as_ledger_reviews(reviews), current, required_roles(cwd))
+        if problems:
+            deny(f"require_material_review: OpenSpec change(s) [{names}] are complete, but the reviews do not clear "
+                 "the current code: " + "; ".join(problems) + ". A review of one role never clears another role's "
+                 "findings; dispatch a fresh reviewer of each role named, ending with a REVIEW RESULT block "
+                 f"(Verdict, Must-fix: N, Role, Reviewed: {current}).")
             return
         sys.exit(0)
 

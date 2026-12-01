@@ -2,11 +2,85 @@
 
 ## Unreleased
 
+## 2.7.0 — 2026-12-01
+
+Groundwork 2.7.0 lets Claude work through a task without stopping the owner for routine commands, while keeping a
+backup or an explicit approval in front of anything that cannot be undone. Guide:
+[docs/TASK-LIFECYCLE.md](docs/TASK-LIFECYCLE.md#session-approvals-and-scopes).
+
+- **Automatic backup before irreversible actions** (VERIFIED). Before a command deletes or overwrites local files (any
+  command: `rm`, `>`, `mv`/`cp` onto a file, `sed -i`, `truncate`, `dd`, `tee`, `git checkout`/`restore`/`rm` of a path,
+  also inside `sh -c`, `eval` and `$(…)`), or an Edit/Write changes a file, the task gate saves what Git cannot restore:
+  untracked, ignored and modified files, nested repositories. Destructive Git saves uncommitted work and branch tips in
+  a bundle file (nothing left under `refs/`); `kubectl`, `helm`, `terraform` and `tofu` changes export the objects,
+  release or state first, using the environment the command sets. Limits: 50 MB, 20,000 files, 7 s; over them, or
+  when the target cannot be known, the prompt says NO BACKUP. Three independent reviews; 19 findings fixed.
+- **An action with a complete backup runs without a prompt** (VERIFIED). Local deletes and overwrites, and Git work
+  other than pushes, `gc` and `reflog expire`, run once their backup is saved.
+- **Session approvals and scopes** (VERIFIED). A kind of action (`config`, `credentials`, `claude-session`, `remote`,
+  `docker`, `database`, `ansible`, `sudo`) is asked once; approving it approves that kind for the rest of the session
+  (4 h). A whole scope can be approved up front in one prompt with `groundwork_scope.py request`. Approvals are
+  recorded by the hook after the approved call ran, never by Claude. Irreversible actions with no backup and production
+  changes still ask each time.
+- **Cloud and cluster targets** (VERIFIED; live checked on a local cluster and against a non-production cluster with a
+  dry run). Changes made with `aws`, `gcloud`, `gsutil`, `bq`, `az`, `kubectl`, `helm`, `terraform` or `tofu` are
+  checked against where they land: the AWS account ID, GCP project ID, Kubernetes API server or Terraform workspace. A
+  target is confirmed once as non-production or production (`groundwork_targets.py`, one prompt), and tools whose
+  changes go through Git (`channel <tool>=git`) are refused with "make the change in the repository". Non-production:
+  reversible changes run, irreversible ones ask each time; production: every change asks; a target that cannot be
+  checked (a flag such as `--server`, a failed login) asks each time. Writing Groundwork's own records asks every
+  time and no scope covers it. The only refusals left are the owner's rules (git-only tools, an unconfirmed target).
+  Two independent reviews of this release found 7 issues, all fixed.
+- **Every decision is logged** (VERIFIED). Refusals, prompts, approvals and approved uses go to
+  `$CLAUDE_CONFIG_DIR/groundwork/stops.log` (`groundwork_scope.py log`). `GROUNDWORK_STOP=ask` prompts for every stop;
+  `GROUNDWORK_STOP=deny` refuses instead of prompting.
+- **Fewer false prompts** (VERIFIED). A `sed -i`/`perl -i` script is no longer read as a file name; commands that only
+  read Claude settings, hooks or the ledger run; `claude --version`/`--help` run; a bare `claude` read-only subcommand
+  is pointed to `command claude`. Replaying 600 recent real commands: 12 prompts with session approvals, down from 60.
+- **Groundwork's own fixes:** the project-settings spelling check covers `./.claude//settings.json`; the
+  `command claude` read-only exemption; a pre-existing SyntaxWarning in the gate is gone.
+
 - **Compact reply shape.** Replies lead with a one-line result, up to three key points, one `Evidence` section
   (replacing `Technical details` and `Evidence & references`), an optional `Next:` line and the metadata line. The
   reply check accepts `Evidence` where it required `Technical details`; evidence and validation rules are unchanged.
+- **GW-1: unified CloudOps platform, first part.** Change record:
+  `openspec/changes/gw-1-groundwork-unified-cloudops-platform-engineering/` (12 of 47 plan steps complete; the rest is
+  planned for the next release). Status words: VERIFIED = tests pass; PARTIAL = built, something still unverified or pending; PLANNED = not built.
+  - **Project plans in the state engine** (VERIFIED). `kind: plan` definitions with objective, scope, `groups` and per-step
+    role, mode, risk, owned files and deliverables; `workflow plan validate` rejects cycles, files outside scope and
+    overlapping files on steps that can run together. Guide: [docs/STATE-ENGINE.md](docs/STATE-ENGINE.md).
+  - **Step execution record** (VERIFIED). `workflow claim` records role, mode, worktree, branch, base SHA and native session id.
+  - **One ledger per repository** (VERIFIED). Linked worktrees share the main worktree's ledger; older per-worktree
+    records are still read.
+  - **Per-role review evidence** (VERIFIED). `code` and `security` reviews are kept apart and both must clear when the
+    task needs them; a missing role fails closed. The Stop gate and the `gh pr create` check now also fail closed when
+    the transcript or review evidence cannot be read (the Stop gate still allows when the ledger clears the current
+    code); before, they allowed. Use a draft PR when the evidence cannot be read.
+  - **Not-found messages name the ledger** (VERIFIED). `workflow` and `progress` say which ledger they searched and
+    whether `CLAUDE_CONFIG_DIR` is set.
+  - **Progress tracker** (VERIFIED). `groundwork progress show / line / html / serve` and a status-line segment
+    (`show_progress`, on by default): percent, running, needs approval, next, workstreams with items, steps and what each
+    waits for, recent activity; checklist/engine mismatches are flagged.
+  - **Progress pane** (PARTIAL). Claude Code mod in `plugins/groundwork-progress-pane` with `/progress`; verified in the
+    terminal and in the desktop app's side panel (local sessions; not Remote Control views); not installed by `install.sh` yet.
+  - **War Room** (PARTIAL). `warroom/server.py`: local chat with one `claude -p` session per role, Finalize writes a
+    DECISION record. QA is limited to Read/Grep/Glob and four exact read-only commands. Tests pass and one live room ran; the plan step awaits owner approval. Guide: [docs/WAR-ROOM.md](docs/WAR-ROOM.md).
+  - **Worker sessions** (VERIFIED). `GROUNDWORK_WORKER=1` skips task intake, so role sessions create no tasks.
+  - **Company knowledge repository** (VERIFIED for layout and validation; resolver and validator execution PLANNED).
+    `scripts/groundwork_knowledge.py init / validate / index / list`, four schemas, approval rules and a synthetic template.
+  - **Credential deny follows `CLAUDE_CONFIG_DIR`** (VERIFIED). Policy file rules for `~/.claude/...` are also written for
+    the configured config directory.
+  - **Gateway hardening** (VERIFIED). Secrets denied in every kind spelling (`denied_kinds`); optional cluster CA pin
+    (`contexts.expected_ca_sha256`); read-only demo ServiceAccount and kubeconfig script in `demo/k8s/`.
+  - **Documentation drift checks** (VERIFIED). `groundwork_inventory.py --check` also fails when an owned CLI subcommand
+    or flag, a `hooks/` or `scripts/` file, or a component directory is missing from its document, or when this
+    changelog has no Unreleased section.
+- **Here-documents written as data no longer ask.** A single `cat` or `tee` that copies a quoted here-document into
+  files inside the working directory is no longer treated as a command when its text names settings or hooks. Piping
+  the body on, running it, an unquoted delimiter, a target outside the working directory, and project Claude settings
+  in any spelling still ask. The workflow rule now says to change repository files with the Edit or Write tools.
 
-## 2.7.0 — 2026-11-20
+### One permission policy file (also in 2.7.0)
 
 Groundwork 2.7.0 keeps every permission rule it installs in one file, `policy/groundwork-policy.json`, and adds
 `groundwork policy` to check and apply it. See [docs/POLICY.md](docs/POLICY.md) and

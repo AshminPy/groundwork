@@ -138,6 +138,38 @@ def read_layer(path: Path) -> dict:
     return layer
 
 
+CONFIG_DIR_RULE = re.compile(r"^(Read|Edit|Write)\(~/\.claude/(.+)\)$")
+
+
+def config_dir_pattern() -> str | None:
+    """The permission-rule path prefix for a non-default CLAUDE_CONFIG_DIR: `~/x` under the home directory, else the
+    `//abs` absolute form (code.claude.com/docs/en/permissions, "How path patterns match"); None for ~/.claude."""
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not configured:
+        return None
+    path = os.path.realpath(os.path.expanduser(configured))
+    home = os.path.realpath(os.path.expanduser("~"))
+    if path == os.path.realpath(os.path.expanduser(DEFAULT_CONFIG_DIR)):
+        return None
+    if path.startswith(home + os.sep):
+        return "~/" + os.path.relpath(path, home)
+    return "/" + path
+
+
+def config_dir_rules(rules: list[str]) -> list[str]:
+    """For each file rule naming ~/.claude/..., the same rule for the configured config directory, so a credential
+    deny follows CLAUDE_CONFIG_DIR."""
+    prefix = config_dir_pattern()
+    if not prefix:
+        return []
+    out = []
+    for rule in rules:
+        m = CONFIG_DIR_RULE.match(rule)
+        if m:
+            out.append(f"{m.group(1)}({prefix}/{m.group(2)})")
+    return out
+
+
 def load_policy(path: Path | None = None, personal: Path | None = None) -> dict:
     """The company base (required) plus the personal layer (optional: a missing file adds nothing, an invalid one is
     an error). The personal layer only adds rules and approvals; it cannot remove or move a base rule. Managed
@@ -159,6 +191,13 @@ def load_policy(path: Path | None = None, personal: Path | None = None) -> dict:
                     merged[name].append(rule)
         for key in ("hooks", "plugins"):
             merged[key] += [x for x in layer[key] if x not in merged[key]]
+    for name in LISTS:
+        for rule in config_dir_rules(merged[name]):
+            if rule in seen and seen[rule] != name:
+                raise PolicyError(f"rule {rule!r} is in both '{seen[rule]}' and '{name}'")
+            if rule not in seen:
+                seen[rule] = name
+                merged[name].append(rule)
     return {name: merged[name] for name in LISTS} | {
         "approved_hooks": merged["hooks"], "approved_plugins": merged["plugins"],
         "base_deny": list(layers[0][1]["deny"]), "path": str(path),

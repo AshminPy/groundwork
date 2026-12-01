@@ -17,8 +17,11 @@ Built and validated by Ashmin ([@AshminPy](https://github.com/AshminPy)). See [C
 | Review gate and CI `review-check` | A MATERIAL change needs a fresh independent review reporting `Must-fix: 0` on the current fingerprint; a PR description must carry that review for the PR head | Enforced locally (Stop hook, `gh pr create` check); the CI job fails a mismatched PR, and making it a required check is an owner step | `groundwork task fingerprint`, then a reviewer subagent | [.github/workflows/review-check.yml](.github/workflows/review-check.yml) |
 | Status line | Claude Code `statusLine` showing Groundwork state under a LIVE / LAST-COMPLETED-TURN / CACHED / UNAVAILABLE contract | Display only | `groundwork statusline config list` / `get` / `set` / `unset` | [docs/RELEASE-REPORT-2.2.md](docs/RELEASE-REPORT-2.2.md) |
 | Dashboard and telemetry | Local JSONL records per turn and per tool call; a self-contained HTML dashboard, including outcomes grouped by context-window band | Records and reports only; never blocks | `python3 ~/.claude/groundwork/bin/groundwork_report.py generate` | [Health dashboard](#health-dashboard-local-no-server-no-llm) |
-| `groundwork` CLI | 12 subcommands: `version`, `doctor`, `integrations`, `update`, `rollback`, `routines`, `copilot`, `statusline`, `usage`, `task`, `policy`, `workflow` | Tooling | `groundwork --help` | [The `groundwork` command](#the-groundwork-command) |
-| Workflow engine | Runs a workflow as explicit run and step states; validate and review steps complete only on evidence for the current code; append-only transition log per run | Enforced in the engine (illegal moves refused); approval is refused inside a Claude Code session, a local deterrent only | `groundwork workflow list` / `start` / `status` / `approve` | [workflows/](workflows/) |
+| `groundwork` CLI | 13 subcommands: `version`, `doctor`, `integrations`, `update`, `rollback`, `routines`, `copilot`, `statusline`, `usage`, `task`, `policy`, `progress`, `workflow` | Tooling | `groundwork --help` | [The `groundwork` command](#the-groundwork-command) |
+| State engine | Runs a workflow definition or a project plan (`kind: plan`: objective, scope, workstream groups, per-step role, mode, risk and owned files) as explicit run and step states; atomic claims with an execution record; validate and review steps complete only on evidence for the current code, review kept per role; append-only transition log per run | Enforced in the engine (illegal moves refused); approval is refused inside a Claude Code session, a local deterrent only | `groundwork workflow list` / `start` / `plan validate` / `claim` / `approve` | [docs/STATE-ENGINE.md](docs/STATE-ENGINE.md) |
+| Progress tracker | Where a task stands: percent, what is running, what needs your approval, next steps, workstreams with items, plan steps and what each waits for; reads persisted state only | Display only | `groundwork progress show` / `line` / `html` / `serve`; status-line segment; `/progress` pane (Claude Code mod, terminal verified) | [Progress tracker](docs/STATE-ENGINE.md#progress-tracker) |
+| War Room | Local group chat between you and real `claude -p` sessions, one per role (architect, security, SRE, developer, QA); Finalize writes a DECISION record | Brainstorming roles in plan mode; QA limited to Read/Grep/Glob and four exact read-only commands; loopback server with token, Origin and Host checks | `python3 warroom/server.py --topic "..."` (runs from the checkout; not installed yet) | [docs/WAR-ROOM.md](docs/WAR-ROOM.md) |
+| Company knowledge repository | Layout and validator for standards, patterns, playbooks and validators with approval states and a generated registry; company content stays in a private repository | Schema and approval rules enforced by `validate`; validators are not executed yet | `python3 scripts/groundwork_knowledge.py init` / `validate` / `index` / `list` | [intelligence/README.md](intelligence/README.md#company-knowledge-repository) |
 | Workflows plugin | 6 commands: `dev-ops`, `sre-agent`, `solution-design`, `agent-team`, `aws-readonly`, `gke-factory`, each mapped to an engine workflow | Steps enforced by the engine; `sre-agent` and `aws-readonly` add a Bash guard | `/groundwork-workflows:dev-ops <KEY>` | [plugin README](plugins/groundwork-workflows/README.md) |
 | Knowledge note | Last step of every workflow: a note in a configured folder naming the task key and run id | Enforced by the engine | `knowledge_notes.roots` in `~/.claude/groundwork/config.json` | [Requirements](plugins/groundwork-workflows/README.md#requirements) |
 | Gateway | MCP server `groundwork-gateway`: default-deny, audited Kubernetes reads on allowed kind contexts; change requests return a command and never run | Enforced in the gateway; the direct-`kubectl` guard hook ships but is not registered yet | `/groundwork-workflows:sre-agent`; audit log `~/.claude/groundwork/telemetry/gateway-audit.jsonl` | [docs/PLATFORM-ARCHITECTURE.md](docs/PLATFORM-ARCHITECTURE.md) |
@@ -169,6 +172,7 @@ groundwork policy doctor             # central policy: drift between policy and 
 groundwork workflow list             # workflow definitions the engine can run
 groundwork workflow status           # open runs: current step, state, gates
 groundwork workflow approve RUN STEP # owner approval of an approval step (refused inside a Claude Code session)
+groundwork progress show             # where the current task stands: running, needs approval, next, workstreams
 
 groundwork copilot explain           # read-only: what went wrong in THIS terminal (tmux), and what to check next
 groundwork copilot explain --dry-run # show exactly what would be sent; send nothing
@@ -186,7 +190,8 @@ forwards to the existing Routines execution/scheduling engine unchanged. See
 `groundwork statusline config` views and changes the statusLine's display settings (mode, symbols, separator, which items show).
 `groundwork task` forwards to the task ledger. See [Task tracking](#task-tracking).
 `groundwork policy` forwards to the central policy. See [docs/POLICY.md](docs/POLICY.md).
-`groundwork workflow` forwards to the workflow engine. See the [plugin README](plugins/groundwork-workflows/README.md).
+`groundwork workflow` forwards to the workflow engine. See [docs/STATE-ENGINE.md](docs/STATE-ENGINE.md) and the [plugin README](plugins/groundwork-workflows/README.md).
+`groundwork progress` forwards to the progress tracker. See [Progress tracker](docs/STATE-ENGINE.md#progress-tracker).
 
 `groundwork copilot explain` is **read-only** help with a failure in the terminal you typed it in. In a tmux pane it reads a bounded slice of that pane's recent output (default 120 lines, at most 400 lines / 16,000 characters). It proves the pane is yours with three checks: `$TMUX_PANE`, your process's own controlling tty, and the pane's process being an ancestor of yours. There is no option to read another pane, and a spoofed pane id is refused. It removes control, bidi and zero-width characters. It redacts secret-shaped text, in the output and in the git facts it adds, before cutting to the window. Then it makes one `claude -p --safe-mode --tools ""` call, with the prompt on stdin and an empty scratch working directory.
 
@@ -309,9 +314,11 @@ groundwork/
 ├── install.sh / uninstall.sh          the actual installer/remover, idempotent, reversible (--agent-teams opt-in; ECC pinned to a tested ref)
 ├── .claude-plugin/marketplace.json    the `groundwork` plugin marketplace (lists plugins/groundwork-workflows)
 ├── plugins/groundwork-workflows/      workflow commands, skills and Bash guard (installed as a plugin)
+├── plugins/groundwork-progress-pane/  Claude Code mod: progress pane beside the chat and `/progress` (loaded with --plugin-dir or CLAUDE_CODE_PLUGIN_DIRS; not installed yet)
+├── warroom/                           War Room: local chat server, page and role file (run from the checkout)
 ├── workflows/                         engine workflow definitions + schema.json (installed to ~/.claude/groundwork/workflows/)
 ├── gateway/                           groundwork-gateway MCP server: operation registry, Kubernetes adapter, redaction, audit (installed to ~/.claude/groundwork/gateway/)
-├── intelligence/                      approved patterns (one directory each) and their schema
+├── intelligence/                      approved patterns (one directory each), knowledge schemas and the company repository template
 ├── policy/                            central permission policy and the personal-layer example
 ├── demo/                              local kind cluster, sample infra repo, synthetic tickets, RUNBOOK.md
 ├── rules/                             always-loaded governance (installed to ~/.claude/rules/groundwork/)
@@ -331,6 +338,10 @@ groundwork/
 │   ├── groundwork_brief.py            per-branch task brief and append-only decision log: reloaded at SessionStart, saved at PreCompact and Stop
 │   ├── groundwork_gateway_guard.py    PreToolUse(Bash): denies direct kubectl / helm / flux writes, points to the gateway (shipped, not yet registered)
 │   ├── groundwork_engine.py           workflow state engine and the `groundwork workflow` CLI; not a hook itself
+│   ├── groundwork_backup.py           automatic backup the task gate takes before irreversible local actions; not a hook itself
+│   ├── groundwork_scope.py            session approvals and scopes the owner grants once, and the log of every stop; not a hook itself
+│   ├── groundwork_targets.py          confirmed cloud and cluster targets (non-production / production) the task gate checks changes against; not a hook itself
+│   ├── groundwork_progress.py         progress tracker and the `groundwork progress` CLI (show / line / html / serve); read-only, not a hook itself
 │   ├── groundwork_tasks.py            task ledger, plan reader and the `groundwork task` CLI; imported by the task gate, not a hook itself
 │   └── groundwork_shared.py           helpers shared by the hooks above (dirty-change detection, test-command detection); not a hook itself
 ├── scripts/
@@ -349,6 +360,7 @@ groundwork/
 │   ├── groundwork_policy.py           `groundwork policy`: central policy doctor / apply / managed
 │   ├── groundwork_inventory.py        generates docs/inventory.json and the architecture page tables from the files on disk
 │   ├── groundwork_patterns.py         validates and lists patterns
+│   ├── groundwork_knowledge.py        company knowledge repository: init / validate / index / list
 │   └── migrate_legacy_rules.py        moves a pre-Groundwork rules/harness copy to a backup
 ├── tests/                             deterministic, no model calls: run any file directly or `python3 -m pytest tests -q`
 │   ├── test_hooks.py                  hooks, settings merge/unmerge, legacy migration
@@ -379,6 +391,8 @@ groundwork/
 │   ├── test_policy.py                 central policy
 │   ├── test_inventory.py              inventory generation and freshness
 │   ├── test_patterns.py               pattern schema and bundled patterns
+│   ├── test_knowledge.py              knowledge repository schemas, approval rules, registry
+│   ├── test_warroom.py                War Room server, moderator and request checks (stub claude binary)
 │   ├── routing_scenarios.json         the twelve reference scenarios used by scripts/check_routing.py
 │   ├── test_ca.crt                    fixture certificate for test_groundwork_update.py
 │   └── mutation/                      mutation checks for the copilot and the session snapshot
@@ -387,6 +401,8 @@ groundwork/
 ├── openspec/                          Groundwork's own spec-driven changes (dogfooding; archive/ holds finished ones)
 └── docs/
     ├── ARCHITECTURE.md
+    ├── STATE-ENGINE.md                state engine: task graphs, states, claims, gates, approvals, storage, progress tracker
+    ├── WAR-ROOM.md                    War Room: multi-role chat over real Claude Code sessions
     ├── PLATFORM-ARCHITECTURE.md       platform layers, workflows, gateway, generated component tables
     ├── inventory.json                 generated component inventory (scripts/groundwork_inventory.py)
     ├── POLICY.md                      central permission policy

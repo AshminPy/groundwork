@@ -1,0 +1,24 @@
+kind: standard
+id: security
+title: Security baseline
+version: 0.1.0
+owner: replace-with-owning-team
+approval:
+  state: candidate          # candidate | approved | deprecated; only a merged, reviewed PR approves
+applicability:
+  platforms: [gcp, aws, cloudflare, onprem]
+  resources: [all]
+  environments: [development, non-production, production]
+rules:
+  - id: no-public-buckets
+    severity: must
+    rule: "EXAMPLE — replace with your organisation's rule, or delete this file. Storage buckets are never publicly readable."
+    rationale: Why the rule exists, in one sentence.
+    validator: security
+  - id: least-privilege
+    severity: must
+    rule: "EXAMPLE — replace with your organisation's rule, or delete this file. Service accounts get the narrowest predefined role that works; no primitive roles."
+    rationale: Why the rule exists, in one sentence.
+evidence: []                # approved needs at least one: {repo, path, commit: <40-hex SHA>, note}
+limitations:
+  - Template content; it describes the format, not a real convention.

@@ -73,6 +73,8 @@ INSTALLED_TASKS_PY = CLAUDE_DIR / "hooks" / "groundwork_tasks.py"
 # installed, the installed copy does.
 CLONE_ENGINE_PY = Path(__file__).resolve().parent.parent / "hooks" / "groundwork_engine.py"
 INSTALLED_ENGINE_PY = CLAUDE_DIR / "hooks" / "groundwork_engine.py"
+CLONE_PROGRESS_PY = Path(__file__).resolve().parent.parent / "hooks" / "groundwork_progress.py"
+INSTALLED_PROGRESS_PY = CLAUDE_DIR / "hooks" / "groundwork_progress.py"
 
 
 def _read_version() -> str | None:
@@ -195,6 +197,15 @@ def cmd_task(extra_argv: list[str]) -> int:
     return result.returncode
 
 
+def cmd_progress(extra_argv: list[str]) -> int:
+    script = CLONE_PROGRESS_PY if CLONE_PROGRESS_PY.is_file() else INSTALLED_PROGRESS_PY
+    if not script.exists():
+        print(f"progress: {INSTALLED_PROGRESS_PY} not found — is Groundwork installed? "
+              "(re-run install.sh, or run hooks/groundwork_progress.py directly from a repo clone)", file=sys.stderr)
+        return 1
+    return subprocess.run([sys.executable, str(script), *extra_argv]).returncode
+
+
 def cmd_workflow(extra_argv: list[str]) -> int:
     engine = CLONE_ENGINE_PY if CLONE_ENGINE_PY.is_file() else INSTALLED_ENGINE_PY
     if not engine.exists():
@@ -270,6 +281,11 @@ def build_parser() -> argparse.ArgumentParser:
         add_help=False,
     )
     sub.add_parser(
+        "progress",
+        help="where the current task stands: show / line / html / serve (see 'groundwork progress --help')",
+        add_help=False,
+    )
+    sub.add_parser(
         "workflow",
         help="workflow state engine: list/start/status/next/claim/submit/fail/approve/resume/cancel/diagram "
              "(see 'groundwork workflow --help')",
@@ -302,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_policy(argv[1:])
     if argv and argv[0] == "workflow":
         return cmd_workflow(argv[1:])
+    if argv and argv[0] == "progress":
+        return cmd_progress(argv[1:])
     if argv and argv[0] == "usage":
         return cmd_usage(argv[1:])
     parser = build_parser()

@@ -4,7 +4,7 @@ Everything is local and disposable: a kind cluster `groundwork-demo`, a sample T
 
 ## Before the demo (once, not counted in the five minutes)
 ```sh
-cd ~/cybertls/groundwork
+cd <your groundwork checkout>
 bash demo/k8s/up.sh
 kubectl --context kind-groundwork-demo -n shop get pods
 ```
@@ -15,6 +15,17 @@ catalog-...                1/1     Running            0             1m
 checkout-...               0/1     CrashLoopBackOff   3 (20s ago)   1m
 ```
 Every kubectl command in the demo passes `--context kind-groundwork-demo`. Never switch contexts.
+
+### Read-only identity for the gateway (optional, recommended)
+The gateway denies Secret reads itself; this also removes the cluster permission. Create the ServiceAccount `shop/groundwork-readonly` (get/list/watch on the gateway's kinds plus `pods/log`, no Secrets) and a kubeconfig for it:
+```sh
+kubectl --context kind-groundwork-demo apply -f demo/k8s/readonly-rbac.yaml
+bash demo/k8s/readonly-kubeconfig.sh ~/.kube/groundwork-readonly.kubeconfig
+kubectl --context kind-groundwork-demo auth can-i get secrets --as=system:serviceaccount:shop:groundwork-readonly
+kubectl --context kind-groundwork-demo auth can-i list pods --as=system:serviceaccount:shop:groundwork-readonly
+```
+Expected: the script prints the file path (mode 0600) and the cluster CA sha256, never the token; `can-i get secrets` prints `no`; `can-i list pods` prints `yes`.
+To run the gateway as this identity, start Claude Code with `KUBECONFIG=~/.kube/groundwork-readonly.kubeconfig` and use context `kind-groundwork-readonly`. To pin the cluster, set `contexts.expected_ca_sha256` in `gateway/registry.json` to `{"kind-groundwork-readonly": "<printed sha256>"}`; a context whose CA hash differs is then denied before any read. Recreate the kubeconfig when the token expires (default 8h, `TOKEN_DURATION=` to change).
 
 ## 1. Governance tests (0:00-1:00)
 ```sh
@@ -57,6 +68,23 @@ Expected: JSON lines with `"decision": "deny"` for the refused call, `"decision"
 python3 scripts/groundwork_report.py
 ```
 Expected: the dashboard opens or its path prints; the gateway section shows the allow, deny and approval counts from step 4, plus task progress and the component registry.
+
+## Optional: progress tracker and War Room (not timed)
+Progress of a run, from persisted state only:
+```sh
+groundwork workflow start sre-agent --task DEMO-102 --title "checkout crash"
+groundwork progress show --task DEMO-102
+groundwork progress serve            # http://127.0.0.1:8765/, refreshes every 3 s; Ctrl-C to stop
+```
+Expected: a bar at 0% with `next: scope`, then each step with what it waits for. In Claude Code, start a session with
+`claude --plugin-dir plugins/groundwork-progress-pane` and type `/progress` for the same view beside the chat.
+
+A design discussion with real role sessions (uses your Claude Code quota):
+```sh
+python3 warroom/server.py --topic "How should checkout get PAYMENT_API_KEY_ID?" --task DEMO-102 --port 0
+```
+Expected: the printed `http://127.0.0.1:<port>/` page; ask `@Security @SRE` a question, then **Finalize**. Expected:
+replies one after another, then a DECISION record saved as `decision.md` in the room folder the server printed.
 
 ## After the demo
 ```sh

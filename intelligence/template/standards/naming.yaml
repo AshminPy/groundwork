@@ -1,0 +1,20 @@
+kind: standard
+id: naming
+title: Resource naming
+version: 0.1.0
+owner: replace-with-owning-team
+approval:
+  state: candidate          # candidate | approved | deprecated; only a merged, reviewed PR approves
+applicability:
+  platforms: [gcp, aws, cloudflare, onprem]
+  resources: [all]
+  environments: [development, non-production, production]
+rules:
+  - id: resource-name
+    severity: must
+    rule: "EXAMPLE — replace with your organisation's rule, or delete this file. Resource names are <env>-<app>-<resource>, lowercase, dashes only."
+    rationale: Why the rule exists, in one sentence.
+    validator: naming
+evidence: []                # approved needs at least one: {repo, path, commit: <40-hex SHA>, note}
+limitations:
+  - Template content; it describes the format, not a real convention.

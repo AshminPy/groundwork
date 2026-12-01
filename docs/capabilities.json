@@ -272,13 +272,15 @@
         "desktop": "UNKNOWN - the page covers the CLI; Desktop has its own sessions and background tasks pane"
       },
       "plan_admin": "Uses the user's subscription quota per session. Admin disable: disableAgentView setting or CLAUDE_CODE_DISABLE_AGENT_VIEW.",
-      "availability_here": "CONFIRMED in 'claude --help' (--bg, agents, attach, logs, respawn, rm, stop). Not started (would create a session).",
-      "groundwork_integration": "None required. The owner's one-task-per-session rule already isolates work. /ship watch does not start in a background session.",
+      "availability_here": "CONFIRMED: claude --help (2.1.316) lists --bg and agents/attach/logs/respawn/rm/stop; claude agents --json returned session JSON (cwd, kind, sessionId, status) on 2026-11-30.",
+      "groundwork_integration": "PLANNED (GW-1 A.5/A.6, not built): dispatch engine plan steps with mode background as native background sessions and reconcile step state from claude agents --json (the documented status interface; ~/.claude/jobs files are not a stable interface). Today a step's mode and native session id are recorded at claim. A session reporting done never completes a step: only submit with met acceptance does.",
       "security": "A background session moves into its own git worktree before editing; it is told never to publish to main/master, force-update or merge; it waits at permission prompts ('Needs input'). bypassPermissions needs the disclaimer accepted.",
-      "fallback": "Foreground sessions, or Agent-tool subagents run in the background. Verified: Agent tool present.",
+      "fallback": "Agent-tool subagents (isolation: worktree branches from the default branch, so the dispatcher passes the base SHA). Verified: Agent tool present.",
       "evidence": [
         "claude --help (2.1.316): '--bg, --background' and commands agents/attach/logs/respawn/rm/stop",
-        "WebFetch https://code.claude.com/docs/en/agent-view.md (first 100000 chars; limitations section not read)"
+        "WebFetch https://code.claude.com/docs/en/agent-view.md (first 100000 chars; limitations section not read)",
+        "claude agents --json (2.1.316, 2026-11-30): JSON array of sessions",
+        "https://code.claude.com/docs/en/agent-view.md: claude agents --json is the supported interface; states working/blocked/done/failed/stopped"
       ]
     },
     {

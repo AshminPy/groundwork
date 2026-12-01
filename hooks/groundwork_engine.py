@@ -22,6 +22,7 @@ decides what may happen next:
 Standard library only. CLI: python3 groundwork_engine.py --help (also `groundwork workflow ...`).
 """
 import argparse
+import fnmatch
 import getpass
 import hashlib
 import json
@@ -230,7 +231,104 @@ def validate_definition(defn, schema: dict | None = None) -> list[str]:
                     todo.extend(needs[sid])
             if ancestors != set(needs) - {notes[0]}:
                 errors.append("the knowledge-note step must be last: it must come after every other step")
+    if not errors and defn.get("kind") == "plan":
+        errors += plan_problems(defn)
     return errors
+
+
+PLAN_REQUIRED = ("objective", "scope")
+ISOLATED_MODES = frozenset({"background", "team"})
+
+
+def _glob_base(pattern: str) -> str:
+    """The literal directory prefix of a path glob: `hooks/**` -> `hooks`, `a/b.py` -> `a/b.py`."""
+    parts = []
+    for part in pattern.strip().strip("/").split("/"):
+        if any(ch in part for ch in "*?["):
+            break
+        parts.append(part)
+    return "/".join(parts)
+
+
+def globs_overlap(a: str, b: str) -> bool:
+    """True when two path globs can name the same file (conservative: a shared literal prefix counts)."""
+    a, b = a.strip().strip("/"), b.strip().strip("/")
+    if a == b or fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
+        return True
+    ba, bb = _glob_base(a), _glob_base(b)
+    if not ba or not bb:
+        return True
+    wild_a, wild_b = ba != a, bb != b
+    return (wild_a and (bb == ba or bb.startswith(ba + "/"))) or (wild_b and (ba == bb or ba.startswith(bb + "/")))
+
+
+def _within(path_glob: str, scope_glob: str) -> bool:
+    p, s = path_glob.strip().strip("/"), scope_glob.strip().strip("/")
+    if p == s or fnmatch.fnmatch(p, s):
+        return True
+    base = _glob_base(s)
+    return base != s and (not base or p == base or p.startswith(base + "/"))
+
+
+def _ancestors(steps: list[dict]) -> dict[str, set[str]]:
+    needs = {s["id"]: list(s["needs"]) for s in steps}
+    out: dict[str, set[str]] = {}
+    for sid in needs:
+        seen, todo = set(), list(needs[sid])
+        while todo:
+            n = todo.pop()
+            if n not in seen:
+                seen.add(n)
+                todo.extend(needs.get(n, []))
+        out[sid] = seen
+    return out
+
+
+def plan_problems(defn: dict) -> list[str]:
+    """Rules for a project plan beyond a definition's: an objective and scope, isolated steps declare their files,
+    every file is inside the scope, and steps that can run at the same time never share a file."""
+    errors = [f"a plan needs `{k}`" for k in PLAN_REQUIRED if k not in defn]
+    if errors:
+        return errors
+    scope = defn["scope"]["paths"]
+    steps = defn["steps"]
+    for k, v in (defn.get("groups") or {}).items():
+        if not (isinstance(k, str) and re.fullmatch(r"[A-Za-z]", k) and isinstance(v, str) and 0 < len(v) <= 80):
+            errors.append(f"groups: {k!r} must map one letter to a name of 1-80 characters")
+    for s in steps:
+        if s.get("mode") in ISOLATED_MODES and not s.get("files"):
+            errors.append(f"step {s['id']}: a {s['mode']} step must declare the `files` it may change")
+        for f in s.get("files", []):
+            if not any(_within(f, sc) for sc in scope):
+                errors.append(f"step {s['id']}: file {f} is outside the plan scope")
+    anc = _ancestors(steps)
+    for i, x in enumerate(steps):
+        for y in steps[i + 1:]:
+            if x["id"] in anc[y["id"]] or y["id"] in anc[x["id"]]:
+                continue
+            shared = sorted({f"{fa} ~ {fb}" for fa in x.get("files", []) for fb in y.get("files", [])
+                             if globs_overlap(fa, fb)})
+            if shared:
+                errors.append(f"steps {x['id']} and {y['id']} can run concurrently but both own {', '.join(shared)}; "
+                              "add a `needs` edge or split the files")
+    return errors
+
+
+def load_plan(path: str) -> dict:
+    """A plan file, validated like a definition plus plan rules. Raises ValueError with every problem."""
+    p = Path(path)
+    if p.is_symlink() or not p.is_file():
+        raise ValueError(f"no plan file {path}")
+    try:
+        defn = json.loads(p.read_text())
+    except Exception as exc:
+        raise ValueError(f"plan {path} is not JSON: {exc}") from None
+    if not isinstance(defn, dict) or defn.get("kind") != "plan":
+        raise ValueError(f"plan {path} must have \"kind\": \"plan\"")
+    errors = validate_definition(defn)
+    if errors:
+        raise ValueError(f"plan {path} is invalid: " + "; ".join(errors))
+    return defn
 
 
 def load_definition(name: str) -> dict:
@@ -291,14 +389,33 @@ def runs_dir(root: str) -> Path:
     return gt.ledger_dir(root) / "runs"
 
 
+def _legacy_runs_dir(root: str) -> Path | None:
+    legacy = gt.legacy_ledger_dir(root)
+    return legacy / "runs" if legacy is not None else None
+
+
+def _run_dir_of(root: str, run_id: str) -> Path:
+    """The project runs folder, or the pre-project per-worktree one when the run only exists there."""
+    legacy = _legacy_runs_dir(root)
+    if legacy is not None and not (runs_dir(root) / f"{run_id}.json").exists() and (legacy / f"{run_id}.json").is_file():
+        return legacy
+    return runs_dir(root)
+
+
 def _run_path(root: str, run_id: str) -> Path:
     if not RUN_ID_RE.match(run_id or ""):
         raise ValueError(f"not a run id: {run_id!r}")
-    return runs_dir(root) / f"{run_id}.json"
+    return _run_dir_of(root, run_id) / f"{run_id}.json"
 
 
 def log_path(root: str, run_id: str) -> Path:
-    return runs_dir(root) / f"{run_id}.transitions.jsonl"
+    return _run_dir_of(root, run_id) / f"{run_id}.transitions.jsonl"
+
+
+def where(root: str) -> str:
+    """Where runs are read from, so a 'not found' names the ledger and the config directory it came from."""
+    hint = "" if os.environ.get("CLAUDE_CONFIG_DIR") else "; CLAUDE_CONFIG_DIR is not set"
+    return f"looked in {runs_dir(root)}{hint}"
 
 
 def load_run(root: str, run_id: str) -> dict | None:
@@ -313,10 +430,11 @@ def load_run(root: str, run_id: str) -> dict | None:
 
 
 def load_runs(root: str) -> list[dict]:
-    d = runs_dir(root)
-    if not d.is_dir():
-        return []
-    runs = [r for r in (load_run(root, p.stem) for p in sorted(d.glob("*.json"))) if r]
+    ids = []
+    for d in (runs_dir(root), _legacy_runs_dir(root)):
+        if d is not None and d.is_dir():
+            ids += [p.stem for p in sorted(d.glob("*.json")) if p.stem not in ids]
+    runs = [r for r in (load_run(root, rid) for rid in ids) if r]
     runs.sort(key=lambda r: r.get("created_at", 0))
     return runs
 
@@ -370,7 +488,7 @@ class Ctx:
         _append(self.root, self.run, {
             "ts": gt.now(), "run_id": self.run["run_id"], "task_key": self.run["task_key"], "entity": entity,
             "step": step, "from": frm, "to": to, "session_id": self.actor.session_id, "agent": self.actor.agent,
-            "op": self.op, "reason": gt.clip(reason, 500), "evidence": [gt.clip(e, 200) for e in evidence][:20],
+            "op": self.op, "op_id": os.urandom(8).hex(), "reason": gt.clip(reason, 500), "evidence": [gt.clip(e, 200) for e in evidence][:20],
             "fingerprint": self.fp, "refused": refused})
         if refused:
             self.run["refusals"] = int(self.run.get("refusals", 0)) + 1
@@ -446,11 +564,9 @@ def _criterion_problems(ctx: Ctx, sid: str, c: dict) -> tuple[list[str], list[st
                                                  "never run (it must also be listed in the plan's `## Verification`)")
         return [f"command `{cmd}` has no passing run on the current code ({why})"], []
     if kind == "review":
-        mf = ctx.evidence["review"]
-        if mf is None:
-            return ["no independent review of the current code (REVIEW RESULT with Must-fix)"], []
-        if mf > 0:
-            return [f"the latest review reported {mf} MUST FIX finding(s)"], []
+        problems = ctx.evidence.get("review_problems", [])
+        if problems:
+            return list(problems), []
         reviews = [r for r in (ctx.task.get("evidence") or {}).get("reviews", []) if r.get("fp") == ctx.fp]
         return [], [f"review: {reviews[-1].get('reviewer')} Must-fix 0 @ {ctx.fp}"] if reviews else []
     if kind == "approval":
@@ -612,7 +728,7 @@ def _operate(root: str, run_id: str, actor: Actor, op: str, fn=None) -> tuple[bo
     with gt.locked(root):
         run = load_run(root, run_id)
         if run is None:
-            return False, f"no workflow run {run_id} in this repository", None
+            return False, f"no workflow run {run_id} in this repository ({where(root)})", None
         ctx = Ctx(root, run, actor, op)
         _refresh(ctx)
         ok, msg = fn(ctx) if fn else (True, "")
@@ -677,9 +793,16 @@ def _new_run_id(defn: str, key: str) -> str:
     return f"{defn}-{key.lower()}-{time.strftime('%Y%m%d%H%M%S', time.gmtime())}-{os.urandom(2).hex()}"
 
 
-def start(root: str, name: str, key: str, actor: Actor, title: str = "") -> tuple[bool, str, dict | None]:
+def plans_dir(root: str) -> Path:
+    return gt.ledger_dir(root) / "plans"
+
+
+def start(root: str, name: str, key: str, actor: Actor, title: str = "", plan: str = ""
+          ) -> tuple[bool, str, dict | None]:
+    """Start a run of a predefined definition `name`, or of the plan file `plan` (its own name is used)."""
     try:
-        defn = load_definition(name)
+        defn = load_plan(plan) if plan else load_definition(name)
+        name = defn["name"]
         gt.task_file(root, key)
     except ValueError as exc:
         return False, str(exc), None
@@ -696,12 +819,16 @@ def start(root: str, name: str, key: str, actor: Actor, title: str = "") -> tupl
         digest = hashlib.sha256(json.dumps(defn, sort_keys=True).encode()).hexdigest()[:16]
         run = {"schema": ENGINE_SCHEMA, "run_id": _new_run_id(name, key), "workflow": name, "task_key": key,
                "definition": defn, "definition_digest": digest, "order": topo_order(defn["steps"]), "state": None,
-               "created_at": gt.now(), "refusals": 0,
+               "created_at": gt.now(), "refusals": 0, "kind": defn.get("kind", "workflow"),
+               "base_commit": defn.get("base_commit") or (gt.git(root, "rev-parse", "HEAD") or "").strip() or None,
                "steps": {s["id"]: {"state": PENDING, "kind": s["kind"], "owner": s["owner"], "attempts": 0}
                          for s in defn["steps"]}}
         ctx = Ctx(root, run, actor, "start")
         run["state"] = PENDING
-        ctx.log("run", "", None, PENDING, f"started workflow {name} v{defn['version']} ({digest}) for {key}")
+        if plan:
+            gt._write_json(plans_dir(root) / f"{name}-{digest}.json", defn)
+        ctx.log("run", "", None, PENDING, f"started {'plan' if plan else 'workflow'} {name} v{defn['version']} "
+                f"({digest}) for {key}")
         _refresh(ctx)
         _save_run(root, run)
     return True, f"started {run['run_id']}", run
@@ -713,7 +840,30 @@ def _pick(ctx: Ctx, sid: str | None, want) -> str | None:
     return next((s for s in ctx.run["order"] if want(ctx.run["steps"][s])), None)
 
 
-def claim(root: str, run_id: str, sid: str | None, actor: Actor) -> tuple[bool, str, dict | None]:
+EXEC_FIELDS = ("role", "mode", "worktree", "branch", "base_sha", "native_session")
+SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def _exec_problems(execution: dict) -> list[str]:
+    bad = [f"unknown execution field {k}" for k in execution if k not in EXEC_FIELDS]
+    if execution.get("base_sha") and not SHA_RE.match(execution["base_sha"]):
+        bad.append(f"base_sha {execution['base_sha']!r} is not a commit SHA")
+    if execution.get("mode") and execution["mode"] not in ("main", "subagent", "background", "team"):
+        bad.append(f"mode {execution['mode']!r} is not main, subagent, background or team")
+    if execution.get("worktree") and not os.path.isabs(execution["worktree"]):
+        bad.append("worktree must be an absolute path")
+    return bad
+
+
+def claim(root: str, run_id: str, sid: str | None, actor: Actor, execution: dict | None = None
+          ) -> tuple[bool, str, dict | None]:
+    """Claim a READY step. `execution` records where it runs: role, mode, worktree, branch, base_sha and the native
+    session id (all optional; unset fields default from the plan step)."""
+    execution = {k: gt.clip(v, 300) for k, v in (execution or {}).items() if v}
+    bad = _exec_problems(execution)
+    if bad:
+        return False, "; ".join(bad), None
+
     def fn(ctx: Ctx):
         step = _pick(ctx, sid, lambda s: s["state"] == READY)
         if step is None:
@@ -733,6 +883,7 @@ def claim(root: str, run_id: str, sid: str | None, actor: Actor) -> tuple[bool, 
             return False, f"{step} is {st['state']}; only a READY step can be claimed"
         st.update({"agent": ctx.actor.agent, "session_id": ctx.actor.session_id, "claimed_at": gt.now(),
                    "lease_until": gt.now() + defn["timeout_s"], "attempts": int(st.get("attempts", 0)) + 1})
+        st["execution"] = {**{k: defn[k] for k in ("role", "mode") if defn.get(k)}, **execution}
         return True, f"claimed {step} ({st['kind']}) for {ctx.actor.agent}, attempt {st['attempts']}"
     return _operate(root, run_id, actor, "claim", fn)
 
@@ -1078,10 +1229,14 @@ def main(argv=None) -> int:
     _add = sub.add_parser
     sub.add_parser = lambda *args, **kw: _add(*args, parents=[common], **kw)
     sub.add_parser("list", help="workflow definitions and the runs in this repository")
-    s = sub.add_parser("start", help="start a run of a definition for a task")
-    s.add_argument("definition")
+    s = sub.add_parser("start", help="start a run of a definition (or of a plan file, --plan) for a task")
+    s.add_argument("definition", nargs="?", default="")
+    s.add_argument("--plan", default="", help="a project plan file (kind: plan) instead of a predefined definition")
     s.add_argument("--task", required=True)
     s.add_argument("--title", default="")
+    s = sub.add_parser("plan", help="validate a project plan file (kind: plan) without starting it")
+    s.add_argument("action", choices=["validate"])
+    s.add_argument("file")
     s = sub.add_parser("status", help="one run, or every run in this repository")
     s.add_argument("run", nargs="?")
     s = sub.add_parser("next", help="steps that can start now (READY, or awaiting approval)")
@@ -1089,6 +1244,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("claim", help="claim a READY step atomically (default: the first READY step)")
     s.add_argument("run")
     s.add_argument("step", nargs="?")
+    for f in EXEC_FIELDS:
+        s.add_argument("--" + f.replace("_", "-"), dest=f, default="", help=f"execution record: {f}")
     s = sub.add_parser("submit", help="submit a claimed step; it completes only when its acceptance is met")
     s.add_argument("run")
     s.add_argument("step")
@@ -1128,13 +1285,25 @@ def main(argv=None) -> int:
             for d in defs:
                 print(f"{d['name']}: " + ("valid" if d["valid"] else f"INVALID: {d['error']}"))
         return 0 if ok else 1
+    if a.cmd == "plan":
+        try:
+            defn = load_plan(a.file)
+        except ValueError as exc:
+            if a.json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(str(exc), file=sys.stderr)
+            return 1
+        msg = f"plan {defn['name']} is valid: {len(defn['steps'])} steps, order {' -> '.join(topo_order(defn['steps']))}"
+        print(json.dumps({"ok": True, "name": defn["name"], "steps": len(defn["steps"])}) if a.json else msg)
+        return 0
     root = gt.repo_root(os.getcwd())
     if a.cmd == "diagram" and NAME_RE.match(a.target) and not (root and load_run(root, a.target)):
         try:
             print(diagram(load_definition(a.target)))
             return 0
         except ValueError as exc:
-            print(str(exc), file=sys.stderr)
+            print(f"{exc}, and no run of that name" + (f" ({where(root)})" if root else ""), file=sys.stderr)
             return 1
     if not root:
         print("not inside a git repository: workflow runs are recorded per repository", file=sys.stderr)
@@ -1152,7 +1321,11 @@ def main(argv=None) -> int:
                     print(f"  run {r['run_id']}  {r['task_key']}  {r['state']}  {r['steps_completed']}/{r['steps_total']}")
             return 0
         if a.cmd == "start":
-            ok, msg, run = start(root, a.definition, a.task.upper(), actor, a.title)
+            if bool(a.definition) == bool(a.plan):
+                print("give either a definition name or --plan <file>", file=sys.stderr)
+                return 2
+            ok, msg, run = start(root, a.definition, a.task.upper(), actor, a.title,
+                                 os.path.abspath(a.plan) if a.plan else "")
         elif a.cmd == "status":
             if not a.run:
                 summary = [status(root, r["run_id"], actor)[2] for r in load_runs(root)]
@@ -1174,7 +1347,7 @@ def main(argv=None) -> int:
                     print("no step can start now")
             return 0
         elif a.cmd == "claim":
-            ok, msg, run = claim(root, a.run, a.step, actor)
+            ok, msg, run = claim(root, a.run, a.step, actor, {f: getattr(a, f) for f in EXEC_FIELDS})
         elif a.cmd == "submit":
             ok, msg, run = submit(root, a.run, a.step, actor, a.summary, a.evidence)
         elif a.cmd == "fail":
@@ -1188,7 +1361,7 @@ def main(argv=None) -> int:
         elif a.cmd == "diagram":
             run = load_run(root, a.target)
             if not run:
-                print(f"no definition or run {a.target}", file=sys.stderr)
+                print(f"no definition or run {a.target} ({where(root)})", file=sys.stderr)
                 return 1
             print(diagram(run["definition"], run))
             return 0
@@ -1200,6 +1373,8 @@ def main(argv=None) -> int:
                 for e in entries:
                     print(f"{gt.iso(e['ts'])}  {e['entity']:<4} {e['step'] or '-':<14} {e['from']} -> {e['to']}"
                           f"{'  REFUSED' if e['refused'] else ''}  {e['agent']}  {e['reason']}")
+            if not entries:
+                print(f"no transitions for run {a.run} ({where(root)})", file=sys.stderr)
             return 0 if entries else 1
     except ValueError as exc:
         print(str(exc), file=sys.stderr)

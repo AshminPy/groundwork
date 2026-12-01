@@ -1,0 +1,19 @@
+kind: validator
+id: security
+title: No public storage
+version: 0.1.0
+owner: replace-with-owning-team
+approval:
+  state: candidate
+applicability:
+  platforms: [gcp]
+  resources: [gcs]
+enforces: [security/no-public-buckets]
+checks:
+  - id: no-all-users
+    files: ["**/*.tf"]
+    type: forbid-regex
+    expr: 'allUsers|allAuthenticatedUsers'
+    message: "EXAMPLE — replace with your organisation's rule, or delete this file. Buckets are never public."
+limitations:
+  - IAM granted outside Terraform is not seen.
