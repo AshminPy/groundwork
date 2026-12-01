@@ -1333,18 +1333,23 @@ def _names_groundwork_state(cmd: str) -> bool:
                                                     and GROUNDWORK_STATE_PART_RE.search(cmd)))
 
 
+PLAIN_WRITE_COMMANDS = {"cp", "mv", "tee", "echo", "printf", "sed", "touch", "ln", "mkdir", "rm", "install", "cat",
+                        "chmod", "ls", "grep", "head", "tail", "jq", "diff", "true"}
+
+
 def _plain_protected_write(segs: list[dict]) -> bool:
     """A shell change to settings or hooks the session's `config` approval may cover: its words (quotes already
     removed) name no Groundwork state, hold no glob, and it changes no directory. Anything else asks every time, so
     quoting, globs or a cd cannot steer a write into Groundwork's own records (fails closed)."""
     for s in segs:
         words = list(s["argv"]) + list(s.get("targets") or [])
-        if any("groundwork" in w.lower() or any(c in w for c in "*?[$`'\"") for w in words):
+        paths = [w for w in words if "/" in w or "." in w] + list(s.get("targets") or [])
+        if any("groundwork" in w.lower() for w in words) or \
+                any(any(c in w for c in "*?[]{}$`'\"\\") for w in paths):  # path words: no shell can rejoin them
             return False
-        core = unwrap_run(s["argv"])
-        if core and (os.path.basename(core[0]) in SHELLS | {"eval", "xargs", "find", "env"}
-                     or re.match(r"^(python[0-9.]*|node|perl|ruby|php|osascript)$", os.path.basename(core[0]))):
-            return False  # a command string or script inside: its words are not checked here
+        core = s["argv"]  # no wrappers either: `env`, `command`, `exec` … can run something else
+        if not core or os.path.basename(core[0]) not in PLAIN_WRITE_COMMANDS:
+            return False  # only plain file commands: a shell, interpreter or wrapper can hide what it writes
         if _cd_target(s["argv"]) is not None or _wrapper_chdir(s["argv"]) is not None:
             return False
     return True

@@ -211,8 +211,12 @@ def main() -> int:
               all(bash(c, "fresh")[0] == "deny" for c in ("helm -n prod uninstall web",
                                                           "helm --namespace prod upgrade web ./chart",
                                                           "helm --kube-context prod uninstall web")))
-        post("Bash", {"command": f"python3 -c \"open('{cfg}/settings.json','w')\""}, "cfg-s") \
-            if bash(f"python3 -c \"open('{cfg}/settings.json','w')\"", "cfg-s")[0] == "ask" else None
+        grant_cmd = f"echo '{{}}' > {cfg}/settings.json"
+        d0, why0 = bash(grant_cmd, "cfg-s")
+        post("Bash", {"command": grant_cmd}, "cfg-s")
+        check("a plain settings write offers the session `config` approval, and once approved the next one runs",
+              d0 == "ask" and "rest of this session" in why0
+              and bash(f"cp /dev/null {cfg}/settings.local.json", "cfg-s") == ("", ""), (d0, why0))
         d, why = bash(f"cd {cfg}/groundwork && echo x > scopes/a.json", "cfg-s")
         d2, _ = bash(f"cd {cfg}/groundwork; cp /dev/null stops.log", "cfg-s")
         check("with `config` approved, writing Groundwork's records after a cd still asks every time",
@@ -234,7 +238,9 @@ def main() -> int:
                   f"cd {cfg} && cd ground''work && echo x > scopes/a.json",
                   f"sh -c 'cd {cfg}/ground\"\"work && echo x > scopes/a.json'",
                   f"bash -c 'echo x > {cfg}/ground\"\"work/scopes/a.json'",
-                  f"eval 'echo x > {cfg}/ground\"\"work/scopes/a.json'"]
+                  f"eval 'echo x > {cfg}/ground\"\"work/scopes/a.json'",
+                  f"echo > {cfg}/settings.json && tcsh -c \"echo y > {cfg}/ground\\work/scopes/a.json\"",
+                  f"echo > {cfg}/settings.json && busybox sh -c \"echo y > {cfg}/ground\\work/targets.json\""]
         check("quoting, globs or a cd cannot make a write to Groundwork's records covered by the `config` approval",
               all(bash(c, "cfg-s")[0] == "ask" and "rest of this session" not in bash(c, "cfg-s")[1] for c in quoted),
               [bash(c, "cfg-s") for c in quoted])
