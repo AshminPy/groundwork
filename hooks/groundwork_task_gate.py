@@ -1337,10 +1337,13 @@ PLAIN_WRITE_COMMANDS = {"cp", "mv", "tee", "echo", "printf", "sed", "touch", "ln
                         "chmod", "ls", "grep", "head", "tail", "jq", "diff", "true"}
 
 
-def _plain_protected_write(segs: list[dict]) -> bool:
+def _plain_protected_write(segs: list[dict], cwd: str = "") -> bool:
     """A shell change to settings or hooks the session's `config` approval may cover: its words (quotes already
     removed) name no Groundwork state, hold no glob, and it changes no directory. Anything else asks every time, so
-    quoting, globs or a cd cannot steer a write into Groundwork's own records (fails closed)."""
+    quoting, globs or a cd cannot steer a write into Groundwork's own records (fails closed). A command that runs
+    inside Groundwork's folder (relative paths land in its records) is never covered either."""
+    if cwd and under(cwd, gt.claude_dir() / "groundwork"):
+        return False
     for s in segs:
         words = list(s["argv"]) + list(s.get("targets") or [])
         paths = [w for w in words if "/" in w or "." in w] + list(s.get("targets") or [])
@@ -2006,7 +2009,7 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     if _touches_protected(segs, cmd, cwd) and (prompting or WRITE_HINT_RE.search(BENIGN_REDIRECT_RE.sub(" ", cmd))):
         # a command that only reads them runs; one that may change them asks (approvable for the session)
         ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.",
-            kinds=None if _names_groundwork_state(cmd) or not _plain_protected_write(segs) else ["config"])
+            kinds=None if _names_groundwork_state(cmd) or not _plain_protected_write(segs, cwd) else ["config"])
     if unresolved:
         ask(f"this command deletes or overwrites a path that comes from a variable or command output ({unresolved}),"
             " so no backup can be taken first; approving makes it unrecoverable.")

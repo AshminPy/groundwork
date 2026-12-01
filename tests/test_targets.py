@@ -47,9 +47,9 @@ def main() -> int:
         subprocess.run("git init -q -b main && echo a > a.txt && git add . && git commit -qm init", shell=True,
                        cwd=repo, env=env, check=True)
 
-        def pre(tool: str, tool_input: dict, session: str = "s", **extra) -> tuple[str, str]:
-            payload = {"hook_event_name": "PreToolUse", "cwd": str(repo), "session_id": session, "tool_name": tool,
-                       "tool_input": tool_input}
+        def pre(tool: str, tool_input: dict, session: str = "s", cwd: Path | None = None, **extra) -> tuple[str, str]:
+            payload = {"hook_event_name": "PreToolUse", "cwd": str(cwd or repo), "session_id": session,
+                       "tool_name": tool, "tool_input": tool_input}
             r = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
                                env={**env, **extra}, timeout=60)
             h = (json.loads(r.stdout) if r.stdout.strip() else {}).get("hookSpecificOutput") or {}
@@ -241,6 +241,11 @@ def main() -> int:
                   f"eval 'echo x > {cfg}/ground\"\"work/scopes/a.json'",
                   f"echo > {cfg}/settings.json && tcsh -c \"echo y > {cfg}/ground\\work/scopes/a.json\"",
                   f"echo > {cfg}/settings.json && busybox sh -c \"echo y > {cfg}/ground\\work/targets.json\""]
+        gw = cfg / "groundwork"
+        gw.mkdir(parents=True, exist_ok=True)
+        rel = [pre("Bash", {"command": c}, "cfg-s", gw) for c in ("echo x > targets.json", "echo x >> stops.log")]
+        check("a relative write while the shell is inside Groundwork's folder is never covered by `config`",
+              all(d == "ask" and "rest of this session" not in w for d, w in rel), rel)
         check("quoting, globs or a cd cannot make a write to Groundwork's records covered by the `config` approval",
               all(bash(c, "cfg-s")[0] == "ask" and "rest of this session" not in bash(c, "cfg-s")[1] for c in quoted),
               [bash(c, "cfg-s") for c in quoted])
