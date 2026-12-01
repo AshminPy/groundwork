@@ -765,9 +765,10 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
                 (sub == "workspace" and words[1:2] and words[1] in ("delete", "new")):
             return f"{name} {sub}"
     if name == "helm":
+        changes = ("install", "upgrade", "uninstall", "delete", "rollback")
         sub = _helm_subcommand(args)
-        if sub in ("install", "upgrade", "uninstall", "delete", "rollback"):
-            return f"helm {sub}"
+        if sub in changes or any(w in changes for w in words):  # any position: an unknown value flag fails closed
+            return f"helm {sub if sub in changes else next(w for w in words if w in changes)}"
     if name == "aws" and len(words) >= 2:
         if words[0] == "s3":
             if words[1] in ("cp", "mv", "rm", "sync", "mb", "rb"):
@@ -1330,6 +1331,19 @@ def _names_groundwork_state(cmd: str) -> bool:
     && echo x > scopes/a.json`), so a `groundwork` directory and a state name anywhere in the command count."""
     return bool(GROUNDWORK_STATE_RE.search(cmd) or (re.search(r"groundwork(?![\w-])", cmd)
                                                     and GROUNDWORK_STATE_PART_RE.search(cmd)))
+
+
+def _plain_protected_write(segs: list[dict]) -> bool:
+    """A shell change to settings or hooks the session's `config` approval may cover: its words (quotes already
+    removed) name no Groundwork state, hold no glob, and it changes no directory. Anything else asks every time, so
+    quoting, globs or a cd cannot steer a write into Groundwork's own records (fails closed)."""
+    for s in segs:
+        words = list(s["argv"]) + list(s.get("targets") or [])
+        if any("groundwork" in w.lower() or any(c in w for c in "*?[") for w in words):
+            return False
+        if _cd_target(s["argv"]) is not None or _wrapper_chdir(s["argv"]) is not None:
+            return False
+    return True
 
 
 # Groundwork's own approval and gate scripts: run only in the exact form the gate recognises.
@@ -1983,7 +1997,7 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     if _touches_protected(segs, cmd, cwd) and (prompting or WRITE_HINT_RE.search(BENIGN_REDIRECT_RE.sub(" ", cmd))):
         # a command that only reads them runs; one that may change them asks (approvable for the session)
         ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.",
-            kinds=None if _names_groundwork_state(cmd) else ["config"])  # Groundwork's own state asks every time
+            kinds=None if _names_groundwork_state(cmd) or not _plain_protected_write(segs) else ["config"])
     if unresolved:
         ask(f"this command deletes or overwrites a path that comes from a variable or command output ({unresolved}),"
             " so no backup can be taken first; approving makes it unrecoverable.")

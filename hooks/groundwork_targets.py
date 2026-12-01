@@ -126,13 +126,22 @@ GCLOUD_VALUE_FLAGS = {"--verbosity", "--configuration", "--account", "--billing-
                       "--filter", "--limit", "--page-size", "--sort-by", "--uri"}
 
 
+GCLOUD_BOOL_FLAGS = {"-q", "--quiet", "-h", "--help", "--log-http", "--no-log-http", "--user-output-enabled",
+                     "--no-user-output-enabled", "--async", "--no-async", "--dry-run"}
+
+
 def _gcloud_words(args: list[str]) -> list[str]:
-    """gcloud's positional words, skipping the values of its flags written with a space (`--verbosity debug`)."""
+    """gcloud's positional words, skipping the values of its flags written with a space (`--verbosity debug`). An
+    unknown flag without `=` before the first positional may take a value that hides the command group, so the target
+    cannot be determined (fails closed)."""
     out, i = [], 0
     while i < len(args):
         a = args[i]
         if a.startswith("-"):
-            i += 2 if a in GCLOUD_VALUE_FLAGS else 1
+            if not out and "=" not in a and a not in GCLOUD_VALUE_FLAGS and a not in GCLOUD_BOOL_FLAGS:
+                raise RuntimeError(f"gcloud flag {a} before the command group is not known, so its project cannot "
+                                   "be determined")
+            i += 2 if a in GCLOUD_VALUE_FLAGS and "=" not in a else 1
             continue
         out.append(a)
         i += 1

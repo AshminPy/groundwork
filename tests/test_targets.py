@@ -225,7 +225,16 @@ def main() -> int:
         d2, why2 = bash("gcloud --configuration prodcfg compute instances add-labels vm-1 --labels=a=b", "fresh")
         check("gcloud flags before the command group do not hide the production project; --configuration asks",
               d == "ask" and "PRODUCTION" in why and d2 == "ask" and "configuration" in why2, (d, why, d2, why2))
+        d, why = bash("gcloud --access-token-file tok projects add-iam-policy-binding prod-x --member=user:a "
+                      "--role=roles/owner", "fresh")
+        check("an unknown gcloud flag before the command group asks (its project cannot be determined)",
+              d == "ask" and "cannot be determined" in why, (d, why))
         registry("channel", "gcloud=git")
+        quoted = [f"cd {cfg}/groundwork && echo x > sc''opes/a.json", f"cd {cfg}/groundwork && cp /tmp/x target*.json",
+                  f"cd {cfg} && cd ground''work && echo x > scopes/a.json"]
+        check("quoting, globs or a cd cannot make a write to Groundwork's records covered by the `config` approval",
+              all(bash(c, "cfg-s")[0] == "ask" and "rest of this session" not in bash(c, "cfg-s")[1] for c in quoted),
+              [bash(c, "cfg-s") for c in quoted])
 
         # ---- nothing is hidden: every stop, prompt and approved use is logged
         log = subprocess.run([sys.executable, str(scope), "log", "100"], env=env, capture_output=True, text=True).stdout
