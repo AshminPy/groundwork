@@ -41,6 +41,10 @@ def scope_dir() -> Path:
     return _base() / "scopes"
 
 
+def log_path() -> Path:
+    return _base() / "stops.log"
+
+
 def _safe(session: str) -> str:
     return hashlib.sha256((session or "none").encode()).hexdigest()[:24]
 
@@ -96,7 +100,7 @@ def pop_pending(key: str) -> dict | None:
 def log(event: str, session: str, kind: str | None, reason: str, command: str = "") -> None:
     """One JSON line per stop, prompt and approved use, so nothing Groundwork decided is hidden."""
     try:
-        path = _base() / "stops.log"
+        path = log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         line = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event, "session": session[:12], "kind": kind,
                 "reason": reason[:300], "command": " ".join(command.split())[:200]}
@@ -172,12 +176,15 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["log"]:
         n = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 30
         try:
-            lines = (_base() / "stops.log").read_text().splitlines()[-n:]
+            lines = log_path().read_text().splitlines()[-n:]
         except OSError:
             lines = []
         for ln in lines:
-            e = json.loads(ln)
-            print(f"{e['at']}  {e['event']:8} {e.get('kind') or '-':14} {e['reason'][:90]}  | {e['command'][:60]}")
+            try:
+                e = json.loads(ln)
+                print(f"{e['at']}  {e['event']:8} {e.get('kind') or '-':14} {e['reason'][:90]}  | {e['command'][:60]}")
+            except (ValueError, KeyError, TypeError):
+                print(f"(unreadable log line) {ln[:120]}")
         return 0
     print(__doc__)
     return 2

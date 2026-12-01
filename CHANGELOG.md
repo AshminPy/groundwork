@@ -27,7 +27,10 @@ backup or an explicit approval in front of anything that cannot be undone. Guide
   checked against where they land: the AWS account ID, GCP project ID, Kubernetes API server or Terraform workspace. A
   target is confirmed once as non-production or production (`groundwork_targets.py`, one prompt), and tools whose
   changes go through Git (`channel <tool>=git`) are refused with "make the change in the repository". Non-production:
-  reversible changes run, irreversible ones are refused with the reason; production: every change asks.
+  reversible changes run, irreversible ones ask each time; production: every change asks; a target that cannot be
+  checked (a flag such as `--server`, a failed login) asks each time. Writing Groundwork's own records asks every
+  time and no scope covers it. The only refusals left are the owner's rules (git-only tools, an unconfirmed target).
+  Two independent reviews of this release found 7 issues, all fixed.
 - **Every decision is logged** (VERIFIED). Refusals, prompts, approvals and approved uses go to
   `$CLAUDE_CONFIG_DIR/groundwork/stops.log` (`groundwork_scope.py log`). `GROUNDWORK_STOP=ask` prompts for every stop;
   `GROUNDWORK_STOP=deny` refuses instead of prompting.

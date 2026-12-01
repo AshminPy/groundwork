@@ -6,9 +6,10 @@ finds the real target (AWS account ID, GCP project ID, Kubernetes API server, Te
 it up in the owner's registry, and returns one of:
 
   pass     the change runs: a local cluster, or a confirmed non-production target (a reversible change)
-  deny     the change does not run, with the reason and what to do: the tool's changes go through git, the target is
-           not confirmed yet, it cannot be determined, or it is irreversible in non-production
-  prompt   a confirmed production target: the owner approves each change
+  deny     the change does not run, with the reason and what to do: the tool's changes go through git (the owner's
+           rule), or the target is not confirmed yet (Claude runs the one confirm prompt, then retries)
+  prompt   the owner approves each change: production, irreversible in non-production, or a target that cannot be
+           determined
 
 Channels (per tool, in the registry): "confirm" (direct changes to confirmed targets) or "git" (changes go through the
 tool's git repository; direct changes are refused except on a local cluster). Tools not listed use "confirm".
@@ -81,8 +82,22 @@ def _run(argv: list[str], env: dict, timeout: float = 6.0) -> str:
     return out.stdout.strip()
 
 
+def _aws_state(env: dict) -> str:
+    """What decides the AWS identity besides the profile: the config and credential files, the SSO token cache, and
+    credentials in the environment. Part of the cache key, so a re-login or a change of keys is never served stale."""
+    parts = []
+    for p in ("~/.aws/config", "~/.aws/credentials", "~/.aws/sso/cache"):
+        try:
+            parts.append(str(os.stat(os.path.expanduser(p)).st_mtime_ns))
+        except OSError:
+            parts.append("-")
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        parts.append(str(hash(env.get(k) or os.environ.get(k) or "")))
+    return "-".join(parts)
+
+
 def _cached(key: str, fetch) -> dict:
-    path = _base() / "cache" / (re.sub(r"[^A-Za-z0-9_.-]", "_", key) + ".json")
+    path = _base() / "cache" / (re.sub(r"[^A-Za-z0-9_.-]", "_", key)[:180] + ".json")
     try:
         data = json.loads(path.read_text())
         if time.time() - data["at"] < CACHE_SECONDS:
@@ -116,22 +131,29 @@ def resolve(tool: str, args: list[str], env: dict, cwd: str) -> dict:
     if tool == "aws":
         profile = _literal(_flag(args, "--profile") or env.get("AWS_PROFILE") or os.environ.get("AWS_PROFILE"), "profile")
         extra = {"AWS_PROFILE": profile} if profile else {}
-        ident = _cached(f"aws-{profile or 'default'}", lambda: json.loads(_run(
+        ident = _cached(f"aws-{profile or 'default'}-{_aws_state(env)}", lambda: json.loads(_run(
             ["aws", "sts", "get-caller-identity", "--output", "json"], {**env, **extra})))
         return {"key": f"aws:{ident['Account']}", "what": f"AWS account {ident['Account']} ({ident.get('Arn', '')})",
                 "local": False}
     if tool in ("gcloud", "gsutil", "bq"):
-        project = _literal(_flag(args, "--project", "--project_id") or env.get("CLOUDSDK_CORE_PROJECT"), "project")
-        if not project:
-            project = _cached("gcp-project", lambda: _run(["gcloud", "config", "get-value", "project"], env))
+        words = [a for a in args if not a.startswith("-")]
+        project = _flag(args, "--project", "--project_id") or env.get("CLOUDSDK_CORE_PROJECT") or (
+            words[2] if tool == "gcloud" and words[:1] == ["projects"] and len(words) > 2 else None)
+        project = _literal(project, "project")
+        if not project:  # not cached: `gcloud config set project` between calls must be seen
+            project = _run(["gcloud", "config", "get-value", "project"], env)
         if not project or project == "(unset)":
             raise RuntimeError("no GCP project is set")
         return {"key": f"gcp:{project}", "what": f"GCP project {project}", "local": False}
     if tool == "az":
-        sub = _literal(_flag(args, "--subscription"), "subscription") or _cached(
-            "az-sub", lambda: _run(["az", "account", "show", "--query", "id", "-o", "tsv"], env))
+        sub = _literal(_flag(args, "--subscription"), "subscription") or \
+            _run(["az", "account", "show", "--query", "id", "-o", "tsv"], env)
         return {"key": f"azure:{sub}", "what": f"Azure subscription {sub}", "local": False}
     if tool in ("kubectl", "helm"):
+        named = next((f for f in ("--server", "-s", "--cluster", "--user", "--token", "--kube-apiserver",
+                                  "--kube-token", "--kube-as-user") if _flag(args, f) is not None), None)
+        if named:
+            raise RuntimeError(f"the command chooses its cluster or identity with {named}")
         context = _literal(_flag(args, "--context", "--kube-context"), "context")
         kubeconfig = _literal(_flag(args, "--kubeconfig") or env.get("KUBECONFIG"), "kubeconfig")
         argv = ["kubectl", "config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"]
@@ -139,7 +161,7 @@ def resolve(tool: str, args: list[str], env: dict, cwd: str) -> dict:
             argv[3:3] = ["--context", context]
         if kubeconfig:
             argv[1:1] = ["--kubeconfig", kubeconfig]
-        server = _cached(f"k8s-{context or 'current'}-{kubeconfig or 'default'}", lambda: _run(argv, env))
+        server = _run(argv, env)  # not cached: `kubectl config use-context` between calls must be seen
         if not server:
             raise RuntimeError("no Kubernetes cluster is selected")
         host = urlparse(server).hostname or ""
@@ -185,8 +207,8 @@ def decide(tool: str, args: list[str], env: dict, cwd: str) -> tuple[str, str]:
     try:
         target = resolve(tool, args, env, cwd)
     except Exception as exc:
-        return "deny", (f"Groundwork cannot confirm where this {tool} change lands ({exc}), so it is not run. Check the "
-                        "login or context, or give the owner the command to run.")
+        return "prompt", (f"Groundwork cannot confirm where this {tool} change lands ({exc}). Approve only if you know "
+                          "the target and the change is meant.")
     if target["local"]:
         return "pass", ""
     if channel == "git":
@@ -207,9 +229,8 @@ def decide(tool: str, args: list[str], env: dict, cwd: str) -> tuple[str, str]:
         return "prompt", (f"PRODUCTION change to {target['what']} ({entry.get('label', '')}). Approve only if this task "
                           "is meant to change production.")
     if irreversible(tool, words, args):
-        return "deny", (f"this is an irreversible change ({' '.join(words[:2])}) in non-production {target['what']}, and "
-                        "no backup can be taken, so it is not run. Tell the owner what it deletes and give them the "
-                        "exact command to run.")
+        return "prompt", (f"an irreversible change ({' '.join(words[:2])}) in non-production {target['what']} ("
+                          f"{entry.get('label', '')}); no backup can be taken.")
     return "pass", ""
 
 

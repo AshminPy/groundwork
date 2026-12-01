@@ -1199,6 +1199,18 @@ def label_kind(label: str) -> str | None:
     return next((kind for text, kind in LABEL_KINDS if text in label), None)
 
 
+def _grant_kind(label: str, argv: list[str], where: str | None) -> str | None:
+    """The kind a session approval may cover for this action. A wrapper (sudo) is approvable only when the command it
+    runs would not be stopped by itself: `sudo kubectl delete …` or `sudo git push --force` ask every time."""
+    kind = label_kind(label)
+    if kind == "sudo":
+        core = unwrap_run(argv)
+        inner = core[1:] if core and os.path.basename(core[0]) in ELEVATORS else core
+        if inner and segment_sensitive(inner, where or os.getcwd()):
+            return None
+    return kind
+
+
 def add_context(event: str, text: str) -> None:
     emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
@@ -1276,12 +1288,26 @@ def check_file(tool: str, path: str, cwd: str) -> None:
     if tool in FILE_TOOLS and gtg is not None and os.path.realpath(path) == os.path.realpath(gtg.registry_path()):
         deny("Groundwork: confirmed cloud targets are recorded only through `groundwork_targets.py confirm`, which asks "
              "the owner.")
+    state = gt.claude_dir() / "groundwork"
+    if tool in FILE_TOOLS and under(path, state) and not any(under(path, state / d) for d in CLAUDE_WRITABLE_STATE):
+        ask("this writes Groundwork's own records (session approvals, pending prompts, the target cache and registry, "
+            "the decision log or backups). Whatever writes them can approve itself, so this asks every time and no "
+            "scope covers it.")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
         ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", kinds=["config"])
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
         ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).",
             kinds=["credentials"])
+
+
+# Groundwork state Claude maintains itself with file tools (engineering-workflow.md §7): the investigation file and
+# task briefs. Everything else under $CLAUDE_CONFIG_DIR/groundwork is written only by Groundwork.
+CLAUDE_WRITABLE_STATE = ("investigations", "briefs")
+# Groundwork state a command must never write, even with the session's `config` approval: each write asks.
+GROUNDWORK_STATE_RE = re.compile(r"groundwork/(?:scopes|cache|backups|targets\.json|stops\.log)")
+# Groundwork's own approval and gate scripts: run only in the exact form the gate recognises.
+APPROVAL_SCRIPTS_RE = re.compile(r"groundwork_(?:targets|scope|task_gate)\.py")
 
 
 PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "GROUNDWORK_STOP", "groundwork/tasks",
@@ -1728,6 +1754,9 @@ def remote_backup(argv: list[str], where: str | None, assigns: dict | None = Non
                 ignored = bool(sub[:1] == ["clean"] and any(re.match(r"^-[a-zA-Z]*[xX]", a) for a in sub))
                 m = gb.backup_git(gdir, "git " + " ".join(ws[:2]), ignored, write_refs=sub[:1] != ["push"],
                                   files_required=sub[:1] == ["clean"])
+                if ws[:1] in (["gc"], ["reflog"], ["prune"]):
+                    return (" " + gb.describe(m) + "; NO BACKUP of commits reachable only from the reflog, which it "
+                            "drops for good.")
         elif name in SHELLS or name == "eval":
             kind, inner = ("c", " ".join(args)) if name == "eval" else _shell_invocation(args)
             segs = split_segments(inner) if kind == "c" and inner and depth < 3 else None
@@ -1810,11 +1839,12 @@ def _apply_targets(gated: list, assigns: dict, local: str) -> list:
         label, argv, at, before = item
         core = unwrap_run(argv)
         name = os.path.basename(core[0]) if core else ""
-        if name not in gtg.TOOLS or label_kind(label):  # not a change (a credential read is its own kind)
+        if name not in gtg.TOOLS or label_kind(label) == "credentials":  # a credential read is not a change; a
+            # wrapper label (sudo) never hides the command's own target check
             remaining.append(item)
             continue
         if at is None:
-            denies.append(f"{label}: it runs after a cd Groundwork cannot follow, so its target is unknown.")
+            prompts.append(f"{label}: it runs after a cd Groundwork cannot follow, so its target cannot be checked.")
             continue
         try:
             _prior_switch(name, before)
@@ -1822,7 +1852,7 @@ def _apply_targets(gated: list, assigns: dict, local: str) -> list:
                    if k != "__temp__" and isinstance(v, str)}
             verdict, text = gtg.decide(name, core[1:], env, at)
         except RuntimeError as exc:
-            verdict, text = "deny", f"{exc}, so where it lands cannot be confirmed."
+            verdict, text = "prompt", f"{exc}, so where it lands cannot be checked."
         if verdict == "deny":
             denies.append(f"{label}: {text}")
         elif verdict == "prompt":
@@ -1856,6 +1886,14 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
             ask(text, prompt=True)  # only the owner's approval records or changes a target
         if targets_args[:1] in ([], ["list"]):
             return
+    for s in segs:
+        core = unwrap_run(s["argv"])
+        if core and (APPROVAL_SCRIPTS_RE.search(os.path.basename(core[0])) or (
+                re.match(r"^python[0-9.]*$", os.path.basename(core[0]))
+                and any(APPROVAL_SCRIPTS_RE.search(w) for w in core[1:] if not w.startswith("-")))):
+            ask("this runs one of Groundwork's approval or gate scripts in a form other than the lone installed "
+                "command (another copy, an interpreter option or a second command), so it can change approvals "
+                "without the usual prompt; this asks every time and no scope covers it.")
     check_pr_review(segs, cwd, transcript_path)
     if gb is not None:
         gb.start_budget()
@@ -1905,10 +1943,10 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     if gated:
         notes = [(label, argv, remote_backup(argv, at, assigns, before)) for label, argv, at, before in gated]
         if not prompting and not unresolved and not local.startswith(" NO BACKUP") and \
-                all(_reversible(argv, note) for _label, argv, note in notes):
+                all(label_kind(label) is None and _reversible(argv, note) for label, argv, note in notes):
             pass  # every irreversible part has a complete backup first, so it can be undone: it runs
         else:
-            kinds = [label_kind(label) for label, _argv, _note in notes]
+            kinds = [_grant_kind(label, argv, at) for label, argv, at, _before in gated]
             ask(" ".join(f"{label}.{note}" for label, _argv, note in notes) + local,
                 kinds=kinds if all(kinds) and not local.startswith(" NO BACKUP") and not unresolved else None)
     label = embedded_sensitive(cmd, segs, cwd)
@@ -1918,7 +1956,8 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
             kinds=[kind] if kind else None)
     if _touches_protected(segs, cmd, cwd) and (prompting or WRITE_HINT_RE.search(BENIGN_REDIRECT_RE.sub(" ", cmd))):
         # a command that only reads them runs; one that may change them asks (approvable for the session)
-        ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.", kinds=["config"])
+        ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.",
+            kinds=None if GROUNDWORK_STATE_RE.search(cmd) else ["config"])  # Groundwork's own state asks every time
     if unresolved:
         ask(f"this command deletes or overwrites a path that comes from a variable or command output ({unresolved}),"
             " so no backup can be taken first; approving makes it unrecoverable.")

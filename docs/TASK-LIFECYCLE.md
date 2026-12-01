@@ -87,11 +87,15 @@ Changes made with `aws`, `gcloud`, `gsutil`, `bq`, `az`, `kubectl`, `helm`, `ter
 | Local cluster (API server on `127.0.0.1` or `localhost`) | runs, with the usual export backup |
 | Tool on the `git` channel | refused: make the change in the repository and open a pull request |
 | Not confirmed (or confirmed more than 90 days ago) | refused, naming the `confirm` command; Claude runs it and the owner gets one prompt to record the target as non-production or production |
-| Confirmed non-production | runs; an irreversible change (delete, terminate, destroy, any `terraform`/`tofu` apply) is refused with the reason |
+| Confirmed non-production | runs; an irreversible change (delete, terminate, destroy, any `terraform`/`tofu` apply) asks every time |
 | Confirmed production | a prompt for each change |
-| Target cannot be determined (computed profile or context, failed login, unknown directory) | refused with the reason |
+| Target cannot be determined (computed profile or context, a cluster chosen by a flag, failed login, unknown directory) | asks every time, saying the target could not be checked |
 
-A target is keyed by what cannot be renamed: the AWS account ID (`aws sts get-caller-identity`), the GCP project ID, the Kubernetes API server address, the Terraform directory and workspace. The lookups are cached for 5 minutes. The registry is `$CLAUDE_CONFIG_DIR/groundwork/targets.json` (mode 0600): file tools cannot write it, and `confirm`, `forget` and `channel` each prompt the owner.
+A target is keyed by what cannot be renamed: the AWS account ID (`aws sts get-caller-identity`), the GCP project ID, the Kubernetes API server address, the Terraform directory and workspace. Kubernetes and GCP lookups run on every change, so `kubectl config use-context` or `gcloud config set project` between calls is always seen; the AWS identity is cached for 5 minutes per profile and is looked up again when the AWS config, credentials, SSO login or credential variables change. A cluster or identity chosen by a flag (`--server`, `-s`, `--cluster`, `--user`, `--token`, `--kube-apiserver`) asks every time; the project named in `gcloud projects <verb> <project>` is the one checked. The registry is `$CLAUDE_CONFIG_DIR/groundwork/targets.json` (mode 0600). Writing Groundwork's own records under `$CLAUDE_CONFIG_DIR/groundwork` (anything but `investigations/` and `briefs/`) asks every time, and no scope covers it: whatever writes them can approve itself. `confirm`, `forget`, `channel` and `groundwork_scope.py request` each prompt the owner; these scripts in any other form (another copy, an interpreter option, a second command in the same call) also ask every time.
+
+Refusals are only the owner's own rules: a change on a git-only tool, and a target not confirmed yet (followed by the one confirm prompt). Everything else that is not allowed asks. Every decision is in the log.
+
+Known limits: a target named only inside a resource path or URL (`gs://` buckets and `projects/<other>/…` paths in another project) is judged by the active project; a script Claude writes runs with the owner's file access, so protection against it is by text only (the sandbox's `denyWrite` makes it OS-enforced).
 
 ```bash
 python3 ~/.claude/hooks/groundwork_targets.py list

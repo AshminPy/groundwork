@@ -1000,8 +1000,9 @@ def test_security_scan_regressions() -> None:
                     f"cd {e.cfg}/plugins && echo ../hooks/groundwork_task_gate.py | xargs rm",
                     f"cd {e.cfg}/plugins && python3 -c 'open(\"../settings.json\",\"w\")'",
                     f"cd {e.cfg}/plugins && node -e 'require(\"fs\").writeFileSync(\"../settings.json\",\"{{}}\")'"):
+            r = e.bash(repo, cmd)
             check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} still asks",
-                  "settings" in asked(e.bash(repo, cmd)), str(e.bash(repo, cmd)))
+                  "settings" in asked(r) or "approval or gate scripts" in asked(r), str(r))
     finish()
 
 

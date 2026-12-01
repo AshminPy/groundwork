@@ -79,8 +79,8 @@ def main() -> int:
         check("a reversible change to a confirmed non-production account runs with no prompt",
               bash("aws ec2 create-tags --resources i-1 --tags Key=a,Value=b") == ("", ""))
         d, why = bash("aws ec2 terminate-instances --instance-ids i-1")
-        check("an irreversible change in non-production is refused with the reason, not a prompt",
-              d == "deny" and "irreversible" in why, (d, why))
+        check("an irreversible change in non-production asks every time (no backup possible)",
+              d == "ask" and "irreversible" in why and "rest of this session" not in why, (d, why))
 
         cache_clear()
         env["FAKE_ACCOUNT"] = "222222222222"
@@ -160,6 +160,50 @@ def main() -> int:
         check("a script that only reads protected files runs; one that writes them asks",
               bash(f"python3 -c \"import json; print(json.load(open('{ledger}')))\"", "fresh") == ("", "")
               and bash(f"python3 -c \"open('{ledger}', 'w').write('x')\"", "fresh")[0] == "ask")
+
+        # ---- independent review of 2.7.0: no self-granted approvals, no wrapper hiding a stop
+        scopes = cfg / "groundwork" / "scopes"
+        d, _ = pre("Write", {"file_path": str(scopes / "abc.json"), "content": "{\"sudo\": 9999999999}"}, "fresh")
+        d2, _ = pre("Edit", {"file_path": str(cfg / "groundwork" / "stops.log")}, "fresh")
+        check("writing session approvals or the decision log with file tools asks every time", d == "ask" and d2 == "ask")
+        post("Bash", {"command": "sudo ls"}) if bash("sudo ls", "sudo-s")[0] == "ask" else None
+        payload = {"hook_event_name": "PostToolUse", "cwd": str(repo), "session_id": "sudo-s", "tool_name": "Bash",
+                   "tool_input": {"command": "sudo ls"}, "tool_response": {}}
+        subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), capture_output=True, text=True, env=env)
+        check("an approved sudo covers later sudo of ungated commands", bash("sudo ls -la", "sudo-s") == ("", ""))
+        d, why = bash("sudo git push --force origin main", "sudo-s")
+        check("an approved sudo does not cover a command that would be stopped by itself (a forced push)",
+              d == "ask" and "for the rest of this session" not in why, (d, why))
+        cache_clear()  # the local-cluster lookup above is cached
+        d, why = bash("sudo kubectl -n app delete deploy web", "sudo-s")
+        check("sudo never hides a cluster change from its target check", d == "deny" and "git repository" in why, (d, why))
+        d, why = bash("sh -c 'git reflog expire --expire=now --all && git gc --prune=now'", "fresh")
+        check("git gc / reflog expire inside sh -c still ask (unreachable commits cannot be backed up)", d == "ask", (d, why))
+
+        # ---- independent security review of 2.7.0
+        state = cfg / "groundwork"
+        check("writing any Groundwork record with file tools asks every time (cache, pending prompts, backups), except "
+              "investigations and briefs",
+              all(pre("Write", {"file_path": str(state / p), "content": "x"}, "fresh")[0] == "ask"
+                  for p in ("cache/k8s.json", "scopes/pending.json", "backups/x/manifest.json"))
+              and pre("Write", {"file_path": str(state / "investigations" / "r.md"), "content": "x"}, "fresh")[0] == "")
+        d, why = bash("kubectl --server=https://10.9.9.9 -n app delete deploy web", "fresh", FAKE_SERVER="https://127.0.0.1:1")
+        check("a cluster chosen by --server asks every time (its target cannot be checked), whatever the context",
+              d == "ask" and "--server" in why and "rest of this session" not in why, (d, why))
+        check("the current context is looked up on every change (no stale local answer after a switch)",
+              bash("kubectl -n app delete deploy web", "fresh", FAKE_SERVER="https://127.0.0.1:1") == ("", "")
+              and bash("kubectl -n app delete deploy web", "fresh", FAKE_SERVER="https://10.0.0.5")[0] == "deny")
+        d, why = bash(f"python3 -I {TARGETS} confirm 'aws:444444444444' --as nonprod", "fresh")
+        d2, _ = bash(f"python3 {TARGETS} confirm 'aws:444444444444' --as nonprod; true", "fresh")
+        (base / "elsewhere").mkdir()
+        copy = base / "elsewhere" / "groundwork_targets.py"  # another copy, as the review found (a renamed script is
+        copy.write_text(TARGETS.read_text())                 # the documented by-text residual)
+        d3, _ = bash(f"python3 {copy} confirm 'aws:444444444444' --as nonprod", "fresh")
+        check("the approval scripts in any other form (interpreter option, second command, copy) ask every time",
+              d == "ask" and d2 == "ask" and d3 == "ask", (d, d2, d3))
+        d, why = bash("gcloud projects add-iam-policy-binding other-proj --member=user:x --role=roles/viewer",
+                      "fresh")
+        check("the project named in `gcloud projects <verb> <project>` is the one checked", "other-proj" in why, (d, why))
 
         # ---- nothing is hidden: every stop, prompt and approved use is logged
         log = subprocess.run([sys.executable, str(scope), "log", "100"], env=env, capture_output=True, text=True).stdout
