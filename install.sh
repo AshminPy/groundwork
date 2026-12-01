@@ -11,6 +11,8 @@
 #      scripts/merge_settings.py for exactly what it touches). A pre-Groundwork
 #      copy of the rules under ~/.claude/rules/harness/ is moved to a backup so
 #      nothing is loaded twice (scripts/migrate_legacy_rules.py).
+#   4. The groundwork-workflows plugin (from this clone's marketplace) and the groundwork-gateway
+#      MCP server (user scope, run from ~/.claude/groundwork/gateway/).
 #
 # Options:
 #   --agent-teams   also set CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 in settings.json
@@ -29,7 +31,7 @@ MERGE_ARGS=()
 for arg in "$@"; do
   case "$arg" in
     --agent-teams) MERGE_ARGS+=("--agent-teams") ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)"; exit 1 ;;
   esac
 done
@@ -92,6 +94,10 @@ cp "$HERE"/hooks/*.py "$CLAUDE_DIR/hooks/"
 # Task playbooks are read on demand by rules/task-routing.md; they live outside rules/ so
 # Claude Code never auto-loads them (see docs/ARCHITECTURE.md "Task routing").
 cp "$HERE"/playbooks/*.md "$CLAUDE_DIR/groundwork/playbooks/"
+# Workflow definitions for the state engine; hooks/groundwork_engine.py reads them from here
+# when it does not run from a clone.
+mkdir -p "$CLAUDE_DIR/groundwork/workflows"
+cp "$HERE"/workflows/*.json "$CLAUDE_DIR/groundwork/workflows/"
 chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/require_material_review.py \
          "$CLAUDE_DIR"/hooks/groundwork_session_snapshot.py \
@@ -190,10 +196,43 @@ chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_statusline.py"
 cp "$HERE/scripts/groundwork_copilot.py" "$CLAUDE_DIR/groundwork/bin/"
 chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_copilot.py"
 
+# Central policy (deny / ask / allow): the file merge_settings.py renders into settings.json, and the command that
+# checks drift and stages the managed-settings file (openspec/changes/gw-2-add-central-groundwork-policy-one/).
+cp "$HERE/policy/groundwork-policy.json" "$CLAUDE_DIR/groundwork/policy.json"
+cp "$HERE/scripts/groundwork_policy.py" "$CLAUDE_DIR/groundwork/bin/"
+chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py"
+
 # Installed version (top CHANGELOG entry) — shown in the session snapshot and stamped on telemetry.
 grep -m1 -oE '^## [0-9]+\.[0-9]+\.[0-9]+' "$HERE/CHANGELOG.md" | sed 's/^## //' > "$CLAUDE_DIR/groundwork/VERSION"
 
+# ---- 4. Workflows plugin and gateway ----------------------------------------
+# The groundwork-workflows plugin comes from this clone's own marketplace (.claude-plugin/marketplace.json,
+# relative plugin source). The gateway runs from an installed copy as a user-scope MCP server named
+# groundwork-gateway, the name the plugin commands pre-approve (mcp__groundwork-gateway__*).
+echo ""
+echo "-- Installing groundwork-workflows plugin and groundwork-gateway MCP server --"
+if ! claude plugin marketplace list --json 2>/dev/null | grep -qE '"name": *"groundwork"'; then
+  claude plugin marketplace add "$HERE" --scope user
+fi
+if claude plugin list --json 2>/dev/null | grep -qE '"id": *"groundwork-workflows@groundwork"'; then
+  echo "groundwork-workflows already installed — skipping (local marketplace: edits apply on the next session)."
+else
+  claude plugin install groundwork-workflows@groundwork --scope user
+fi
+rm -rf "$CLAUDE_DIR/groundwork/gateway"
+cp -R "$HERE/gateway" "$CLAUDE_DIR/groundwork/gateway"
+find "$CLAUDE_DIR/groundwork/gateway" -name __pycache__ -type d -prune -exec rm -rf {} +
+claude mcp remove groundwork-gateway --scope user >/dev/null 2>&1 || true
+# Started by absolute script path (not -m), so a gateway/ package in the project directory is never imported.
+claude mcp add groundwork-gateway --scope user -e "PYTHONPATH=$CLAUDE_DIR/groundwork" \
+  -e "GROUNDWORK_GATEWAY_AUDIT=$CLAUDE_DIR/groundwork/telemetry/gateway-audit.jsonl" \
+  -- python3 "$CLAUDE_DIR/groundwork/gateway/server.py"
+
 python3 "$HERE/scripts/merge_settings.py" "${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"}" "$CLAUDE_DIR/settings.json"
+# Stage (never install) the managed-settings file holding the policy deny list; installing it needs sudo, so the
+# owner runs the printed command.
+echo ""
+python3 "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py" managed || echo "Managed-settings staging failed; see 'groundwork policy doctor'."
 
 echo ""
 echo "== Groundwork installed. =="

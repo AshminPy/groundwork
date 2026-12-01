@@ -21,5 +21,5 @@ Recommend one design that satisfies today's requirement with the smallest sound 
 - One recommendation, its material tradeoffs, its foreseeable variation points handled by configuration or an interface, and a named validation method.
 
 ## Output Format
-Main response headings: **Recommendation** · **Design** · **Why** · **Important tradeoffs / risks** · **Next action** (only when needed). The DECISION record for MATERIAL choices belongs in the OpenSpec design or Technical details.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Recommendation** · **Design** · **Why** · **Important tradeoffs / risks** · **Next action** (only when needed). The DECISION record for MATERIAL choices belongs in the OpenSpec design or the `Evidence` section.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.

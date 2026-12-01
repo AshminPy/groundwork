@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,8 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# Results must not depend on the caller's config directory; tests that need one set it explicitly.
+os.environ.pop("CLAUDE_CONFIG_DIR", None)
 HOOKS = REPO_ROOT / "hooks"
 SCRIPTS = REPO_ROOT / "scripts"
 REVIEW_HOOK = HOOKS / "require_material_review.py"
@@ -35,6 +38,11 @@ MIGRATE = SCRIPTS / "migrate_legacy_rules.py"
 PASS = 0
 FAIL = 0
 _FAILURES: list[str] = []
+
+
+def merge_settings_policy_allow() -> list:
+    """The allow rules the central policy installs (policy/groundwork-policy.json)."""
+    return json.loads((REPO_ROOT / "policy" / "groundwork-policy.json").read_text())["allow"]
 
 
 def check(name: str, condition: bool, detail: str = "") -> None:
@@ -1593,6 +1601,49 @@ def test_settings_merge() -> None:
               and gate.get("PostToolUseFailure", {}).get("matcher") == "Bash"
               and "matcher" not in gate.get("UserPromptSubmit", {"matcher": 1}), json.dumps(gate))
 
+        # another config directory: hook and statusLine commands name it, and copied ~/.claude entries are replaced
+        default_cmds = set(cmds) | {data["statusLine"]["command"]}
+        check("default config dir: commands name ~/.claude",
+              all(c.startswith("python3 ~/.claude/") for c in default_cmds), sorted(default_cmds))
+        trial = tmp / "trial cfg"
+        trial.mkdir()
+        trial_env = {"CLAUDE_CONFIG_DIR": str(trial)}
+        copied = trial / "settings.json"
+        seeded = load(fresh)
+        seeded["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "mine.sh"})
+        copied.write_text(json.dumps(seeded))
+        run_script(MERGE, env=trial_env)
+        tdata = load(copied)
+        tcmds = [h["command"] for ev in tdata["hooks"] for g in tdata["hooks"][ev] for h in g["hooks"]]
+        quoted = shlex.quote(str(trial))
+        ours = [c for c in tcmds if c != "mine.sh"]
+        check("other config dir: default settings path is $CLAUDE_CONFIG_DIR/settings.json, fifteen entries, each naming it",
+              len(ours) == 15 and all(c.startswith(f"python3 {quoted}/hooks/") for c in ours), tcmds)
+        check("other config dir: copied ~/.claude entries removed, the user's own hook in the same group kept",
+              not any("~/.claude" in c for c in tcmds) and tcmds.count("mine.sh") == 1, tcmds)
+        check("other config dir: statusLine moved to its own script",
+              tdata["statusLine"]["command"] == f"python3 {quoted}/groundwork/bin/groundwork_statusline.py", tdata["statusLine"])
+        hook_path = shlex.split(ours[0])[1]
+        check("other config dir: a quoted path with a space splits back to the config directory",
+              hook_path.startswith(str(trial) + "/hooks/"), hook_path)
+        before_rerun = copied.read_text()
+        run_script(MERGE, env=trial_env)
+        check("other config dir: re-merge changes nothing", copied.read_text() == before_rerun)
+        run_script(UNMERGE, env=trial_env)
+        left = load(copied)
+        lcmds = [h["command"] for ev in left.get("hooks", {}) for g in left["hooks"][ev] for h in g["hooks"]]
+        check("other config dir: unmerge removes its entries, keeps the user's hook",
+              lcmds == ["mine.sh"] and "statusLine" not in left, left)
+        copied.write_text(fresh.read_text())
+        run_script(UNMERGE, env=trial_env)
+        stale = load(copied)
+        check("other config dir: unmerge also removes copied ~/.claude entries",
+              not stale.get("hooks") and "statusLine" not in stale, stale)
+        same = run_script(MERGE, args=[str(tmp / "same.json")], env={"CLAUDE_CONFIG_DIR": os.path.expanduser("~/.claude/")})
+        same_cmds = [h["command"] for g in load(tmp / "same.json")["hooks"]["Stop"] for h in g["hooks"]]
+        check("CLAUDE_CONFIG_DIR pointing at ~/.claude keeps the ~/.claude form",
+              same.returncode == 0 and all(c.startswith("python3 ~/.claude/") for c in same_cmds), same_cmds)
+
         # 2026-10-12 security scan, F13 (M1 release blocker): merge and unmerge never widen settings.json's mode
         private = tmp / "private.json"
         private.write_text(json.dumps({"env": {"API_TOKEN": "synthetic-value"}}))
@@ -1697,8 +1748,9 @@ def test_settings_merge() -> None:
         run_script(MERGE, args=[str(preexisting_concise)])  # key already present -> merge leaves it alone
         check("pre-existing user Concise survives install unchanged",
               load(preexisting_concise).get("outputStyle") == "Concise", load(preexisting_concise))
-        check("install never records ownership for a pre-existing value (no sidecar written)",
-              not (tmp / "preexisting_concise.json.groundwork-owned.json").exists())
+        sidecar = tmp / "preexisting_concise.json.groundwork-owned.json"
+        check("install never records ownership for a pre-existing value (sidecar has no outputStyle)",
+              "outputStyle" not in (json.loads(sidecar.read_text()) if sidecar.exists() else {}))
         run_script(UNMERGE, args=[str(preexisting_concise)])
         check("pre-existing user Concise survives uninstall unchanged (the MUST FIX)",
               load(preexisting_concise).get("outputStyle") == "Concise", load(preexisting_concise))
@@ -1738,7 +1790,8 @@ def test_settings_merge() -> None:
         run_script(MERGE, args=[str(user)])
         data = load(user)
         check("user: model untouched", data["model"] == "sonnet")
-        check("user: allow list untouched", data["permissions"]["allow"] == ["Read"])
+        check("user: own allow rule kept, only the policy allow rule added",
+              data["permissions"]["allow"] == ["Read", *merge_settings_policy_allow()], data["permissions"]["allow"])
         check("user: existing deny kept, Groundwork rules appended once", "Read(**/*.pem)" in data["permissions"]["deny"] and data["permissions"]["deny"].count("Bash(sudo *)") == 1)
         check("user: env override preserved", data["env"]["NODE_USE_SYSTEM_CA"] == "1" and data["env"]["MY_VAR"] == "x")
         check("user: hook_profile override preserved", data["pluginConfigs"]["ecc@ecc"]["options"]["hook_profile"] == "strict")

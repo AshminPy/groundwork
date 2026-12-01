@@ -30,6 +30,29 @@ is native Claude Code (2.1.316) plus Groundwork's existing task ledger. Groundwo
 6. Clear dependents (`groundwork task block GW-3 --clear`) and start them.
 7. Unrelated findings go to `groundwork task note <KEY> "<finding>"`, not into the current task.
 
+## Project plans and claims
+
+For one objective split into workstreams, write a project plan (`kind: plan`) and run it with the state engine
+instead of tracking steps by hand. Details: [STATE-ENGINE.md](STATE-ENGINE.md).
+
+1. `groundwork workflow plan validate plan.json`: rejects cycles, unknown needs, files outside `scope.paths`, and two
+   steps that can run at the same time but own overlapping files.
+2. `groundwork workflow start --plan plan.json --task KEY`.
+3. `groundwork workflow next` lists the steps that can start now. Before working on a step, claim it in the session
+   that does the work: `groundwork workflow claim RUN STEP --mode background --worktree /abs/path --branch feat/x
+   --base-sha <sha> --native-session <id>`. One owner per step; the lease expires into `INTERRUPTED`.
+4. Finish with `groundwork workflow submit RUN STEP --summary ... --evidence ...`. Only met acceptance completes a step.
+5. Approval steps wait for you: `groundwork workflow approve RUN STEP`, typed in your own terminal.
+6. Watch it with `groundwork progress show` or the progress pane.
+
+Not built yet: launching a step's session for you (`workflow dispatch`) and reading native session state back into the
+step (`workflow reconcile`). Today you or Claude start the session and claim the step in it.
+
+## Deciding together: the War Room
+
+To challenge a design with several roles before deciding, run the [War Room](WAR-ROOM.md): one `claude -p` session per
+role, read-only, in a local chat, ending in a DECISION record.
+
 ## Where governed work can run
 
 - Local sessions, background sessions and Remote Control sessions load the user's settings, hooks and permission

@@ -59,7 +59,8 @@ def test_permission_boundaries() -> None:
         repo = tmp / "repo"
         repo.mkdir()
         env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp / "cfg"), "GIT_CONFIG_GLOBAL": os.devnull,
-               "GIT_CONFIG_SYSTEM": os.devnull}
+               "GIT_CONFIG_SYSTEM": os.devnull,
+               "GROUNDWORK_STOP": "ask"}  # the boundary each action falls under; the default refusal: test_targets.py
         for args in (["init", "-q", "-b", "main"],
                      ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
                      ["checkout", "-qb", "feature/x"]):

@@ -110,7 +110,9 @@ def test_install_copies_playbooks() -> None:
         (cfg / "settings.json").write_text("{}")
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        (bin_dir / "claude").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) echo "ecc@ecc";; *) exit 0;; esac\n')
+        claude_log = tmp / "claude-calls.log"
+        (bin_dir / "claude").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{claude_log}"\n'
+                                        'case "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) echo "ecc@ecc";; *) exit 0;; esac\n')
         (bin_dir / "openspec").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "1.12.0";; *) exit 0;; esac\n')
         for f in ("claude", "openspec"):
             os.chmod(bin_dir / f, 0o755)
@@ -133,6 +135,42 @@ def test_install_copies_playbooks() -> None:
             check(f"install run {i} exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
         installed = sorted(p.name for p in (cfg / "groundwork" / "playbooks").glob("*.md"))
         check("all ten playbooks installed", installed == sorted(f"{c}.md" for c in CATEGORIES), str(installed))
+        wf_installed = sorted(p.name for p in (cfg / "groundwork" / "workflows").glob("*.json"))
+        wf_repo = sorted(p.name for p in (REPO_ROOT / "workflows").glob("*.json"))
+        check("workflow definitions installed", bool(wf_repo) and wf_installed == wf_repo, str(wf_installed))
+        calls = claude_log.read_text().splitlines()
+        check("install adds this clone's marketplace at user scope", f"plugin marketplace add {REPO_ROOT} --scope user" in calls, str(calls))
+        check("install installs groundwork-workflows at user scope",
+              "plugin install groundwork-workflows@groundwork --scope user" in calls, str(calls))
+        gw_copy = cfg / "groundwork" / "gateway"
+        audit_log = cfg / "groundwork" / "telemetry" / "gateway-audit.jsonl"
+        check("install registers the gateway MCP server on the installed copy",
+              f"mcp add groundwork-gateway --scope user -e PYTHONPATH={cfg / 'groundwork'} -e GROUNDWORK_GATEWAY_AUDIT={audit_log}"
+              f" -- python3 {gw_copy / 'server.py'}" in calls, str(calls))
+        check("gateway copied without bytecode caches",
+              (gw_copy / "server.py").is_file() and (gw_copy / "registry.json").is_file() and not list(gw_copy.rglob("__pycache__")))
+        decoy = tmp / "project" / "gateway"
+        decoy.mkdir(parents=True)
+        (decoy / "__init__.py").write_text("")
+        (decoy / "server.py").write_text('print("SHADOWED")\n')
+        (decoy / "core.py").write_text('raise SystemExit("SHADOWED")\n')
+        probe_env = {k: v for k, v in os.environ.items() if k != "GROUNDWORK_GATEWAY_AUDIT"}
+        probe_env.update(PYTHONPATH=str(cfg / "groundwork"), CLAUDE_CONFIG_DIR=str(cfg))
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                 "params": {"name": "k8s_get", "arguments": {"context": "gke_example_prod", "kind": "pods"}}}]
+        probe = subprocess.run([sys.executable, str(gw_copy / "server.py")], cwd=str(decoy.parent), timeout=30, capture_output=True,
+                               text=True, env=probe_env, input="".join(json.dumps(m) + "\n" for m in msgs))
+        replies = [json.loads(x) for x in probe.stdout.splitlines() if x.startswith("{")]
+        tools = [t["name"] for t in replies[0]["result"]["tools"]] if replies else []
+        check("installed gateway runs from a project with its own gateway/ package, never importing it",
+              "k8s_get" in tools and "SHADOWED" not in probe.stdout + probe.stderr, probe.stdout[-300:] + probe.stderr[-300:])
+        check("gateway audit defaults under groundwork/telemetry/ of the config dir",
+              audit_log.is_file() and "gke_example_prod" in audit_log.read_text(), str(list(cfg.rglob("*audit*"))))
+        audit_before = audit_log.read_text() if audit_log.is_file() else ""
+        r = subprocess.run(["bash", str(REPO_ROOT / "install.sh")], capture_output=True, text=True, env=env, timeout=120)
+        check("re-install keeps the gateway audit log", r.returncode == 0 and audit_log.is_file()
+              and audit_log.read_text() == audit_before, r.stderr[-300:])
         check("router installed under rules/groundwork", (cfg / "rules" / "groundwork" / "task-routing.md").is_file())
         check("output contract installed under rules/groundwork", (cfg / "rules" / "groundwork" / "output-contract.md").is_file())
         version_text = (cfg / "groundwork" / "VERSION").read_text().strip() if (cfg / "groundwork" / "VERSION").exists() else ""
@@ -153,6 +191,13 @@ def test_install_copies_playbooks() -> None:
         r = subprocess.run(["bash", str(REPO_ROOT / "uninstall.sh")], capture_output=True, text=True, env=env, timeout=60)
         check("uninstall exits 0", r.returncode == 0, r.stderr[-300:])
         check("uninstall removes the playbooks and VERSION", not (cfg / "groundwork" / "playbooks").exists() and not (cfg / "groundwork" / "VERSION").exists())
+        check("uninstall removes the workflow definitions", not (cfg / "groundwork" / "workflows").exists())
+        calls = claude_log.read_text().splitlines()
+        check("uninstall removes the plugin, marketplace and gateway server",
+              all(c in calls for c in ("plugin uninstall groundwork-workflows@groundwork --scope user",
+                                       "plugin marketplace remove groundwork", "mcp remove groundwork-gateway --scope user"))
+              and not (cfg / "groundwork" / "gateway").exists(), str(calls[-5:]))
+        check("uninstall keeps the gateway audit log", audit_log.is_file() and audit_log.read_text() == audit_before)
         check("uninstall keeps telemetry records", (cfg / "groundwork" / "telemetry" / "events.jsonl").is_file())
         check("uninstall keeps investigation-continuity files (Decision D2, your data)", (cfg / "groundwork" / "investigations" / "some-repo-abc123.md").is_file())
         check("uninstall keeps historical reports, removes generator and launchd job", (cfg / "groundwork" / "reports" / "dashboard.html").is_file() and not (cfg / "groundwork" / "bin").exists() and not list(agents_dir.glob("*.plist")))

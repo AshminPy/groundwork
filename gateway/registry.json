@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "default_decision": "deny",
+  "contexts": {
+    "default": "kind-groundwork-demo",
+    "allow_patterns": ["^kind-[A-Za-z0-9][A-Za-z0-9._-]*$"],
+    "allowed_server_hosts": ["127.0.0.1", "localhost", "::1"],
+    "expected_ca_sha256": {}
+  },
+  "limits": {
+    "timeout_seconds": 20,
+    "max_output_bytes": 200000,
+    "max_log_lines": 2000
+  },
+  "kubernetes": {
+    "resource_kinds": {
+      "pods": ["pod", "po"],
+      "deployments": ["deployment", "deploy"],
+      "replicasets": ["replicaset", "rs"],
+      "statefulsets": ["statefulset", "sts"],
+      "daemonsets": ["daemonset", "ds"],
+      "services": ["service", "svc"],
+      "configmaps": ["configmap", "cm"],
+      "events": ["event", "ev"],
+      "namespaces": ["namespace", "ns"],
+      "nodes": ["node", "no"],
+      "jobs": ["job"],
+      "cronjobs": ["cronjob", "cj"],
+      "ingresses": ["ingress", "ing"],
+      "endpoints": ["endpoint", "ep"],
+      "persistentvolumeclaims": ["persistentvolumeclaim", "pvc"],
+      "serviceaccounts": ["serviceaccount", "sa"]
+    },
+    "denied_kinds": ["secret", "secrets", "all"],
+    "cluster_scoped_kinds": ["namespaces", "nodes"],
+    "output_formats": ["", "wide", "name", "json"],
+    "write_namespace_denylist": ["kube-system", "kube-public", "kube-node-lease"]
+  },
+  "operations": {
+    "k8s.get": {"decision": "allow", "tool": "k8s_get"},
+    "k8s.describe": {"decision": "allow", "tool": "k8s_describe"},
+    "k8s.logs": {"decision": "allow", "tool": "k8s_logs"},
+    "k8s.events": {"decision": "allow", "tool": "k8s_events"},
+    "k8s.rollout_status": {"decision": "allow", "tool": "k8s_rollout_status",
+                           "kinds": ["deployments", "statefulsets", "daemonsets"]},
+    "k8s.rollout_restart": {"decision": "approval", "tool": "k8s_request_change",
+                            "kinds": ["deployments", "statefulsets", "daemonsets"]},
+    "k8s.scale": {"decision": "approval", "tool": "k8s_request_change",
+                  "kinds": ["deployments", "statefulsets", "replicasets"], "max_replicas": 20}
+  }
+}

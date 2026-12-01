@@ -26,6 +26,20 @@ This is a controlled pilot.
 | Evidence | the hook | Records each run of a declared verification command (passed or failed, on which version of the code), each foreground review's `REVIEW RESULT`, and each sensitive operation that ran. |
 | Complete | Claude runs `groundwork task complete <KEY>`, or archives natively | MATERIAL: every task in `tasks.md` is checked, each declared verification passed on the current code after the last sensitive operation, and the latest review reports `Must-fix: 0`. STANDARD: on request. A native archive (`openspec archive`, `/opsx:archive`) completes the task when this evidence is in place. Otherwise it reports what is missing. |
 
+### Per-role review
+
+Review evidence is kept per role, so a later reviewer cannot hide an earlier finding.
+
+- Roles: `code` is always required; `security` too when the task's risk categories include security.
+- A review's role is the `Role:` line of its `REVIEW RESULT` block, else `security` when the reviewer's name contains "secur", else `code`.
+- For every required role, the latest review on the current fingerprint must say `approve` with `Must-fix: 0`. A missing role fails closed. A `changes-required` verdict with `Must-fix: 0` counts as unresolved.
+- The Stop gate, `groundwork task complete` and the `gh pr create` check use the same rule.
+
+### Worker sessions
+
+A session started with `GROUNDWORK_WORKER=1` records no task at intake. The War Room sets it for every role session
+([WAR-ROOM.md](WAR-ROOM.md)), so a role's prompt never becomes a stray task. All other checks still apply in a worker session.
+
 Phase comes from the native artifacts: **planning** (no `tasks.md` yet), **implementing** (unchecked tasks), **verifying** (all checked), **archived** (moved to `openspec/changes/archive/`).
 
 Evidence follows the content of the code, not the plan:
@@ -44,6 +58,74 @@ Groundwork returns Claude Code's native `ask` decision, which shows the usual pe
 - `sudo`, `doas`, `su` and `pkexec` (also behind `env`, `time`, `timeout`, `xargs`), commands that cannot be checked (piped into a shell, computed, PowerShell), and changes to Claude Code settings, Groundwork's hooks or the task ledger. Running the task CLI never asks, unless its output is redirected into one of those files.
 
 Commands are checked inside wrappers, nested shells, scripts run directly, command substitutions and here-documents. File tools cannot write the task ledger. Pushes to protected branches are still blocked by `block_protected_push.py`.
+
+`command claude --version`, `--help`, `plugin validate <dir>`, `plugin test <dir>` and `plugin list` start no session and do not ask; so does a bare `claude --version` or `--help`, which exit at once whatever a wrapper adds. A bare read-only subcommand (`claude plugin validate …`) is turned back, without a prompt, with the `command claude` form to use: a shell function or alias named `claude` may add options that start a session. Any other `claude` command asks.
+
+Reading protected files does not stop the owner. A command that names Claude Code settings, Groundwork's hooks or the task ledger and shows no sign of changing anything is denied without a prompt, and Claude is told to read with `cat`, `head`, `grep`, `jq` or `groundwork task show`, which pass. A command that may change them (a redirect, `cp`, `mv`, `rm`, `sed -i`, a script that writes, `export`, a Groundwork or Claude command) still asks.
+
+### Session approvals and scopes
+
+The owner approves a kind of action once per session, not each command (`hooks/groundwork_scope.py`).
+
+| Action | Prompt |
+|---|---|
+| Irreversible only in principle, with a complete backup taken first (local deletes and overwrites; Git work other than pushes, `gc`, `reflog expire`) | none: it runs |
+| An approvable kind: `config` (Claude settings, hooks, ledger), `credentials`, `claude-session`, `remote`, `docker`, `database`, `ansible`, `sudo` | the first one asks; approving it approves that kind for the rest of the session (4 h), and later ones run |
+| Irreversible with no backup possible (a forced push, a delete of a computed path, an unparseable command), a production change | asks every time |
+| Reading protected files | none: a command that only reads them runs |
+
+A scope can be approved up front in one prompt: `python3 ~/.claude/hooks/groundwork_scope.py request config credentials --target 'aws:<account>=nonprod' --why "<task>"`. An approval is recorded by the gate's PostToolUse handler after the approved call ran, so Claude cannot record one itself, and it belongs to the session that approved it.
+
+Nothing is hidden: every refusal, prompt, approval and approved use is a line in `$CLAUDE_CONFIG_DIR/groundwork/stops.log` (`groundwork_scope.py log`). `GROUNDWORK_STOP=ask` prompts for every stop with no session approvals; `GROUNDWORK_STOP=deny` refuses with the reason instead of prompting.
+
+### Cloud and cluster targets
+
+Changes made with `aws`, `gcloud`, `gsutil`, `bq`, `az`, `kubectl`, `helm`, `terraform` or `tofu` are decided by where they land (`hooks/groundwork_targets.py`). Reads (`get`, `describe`, `list`, `plan`) are not gated.
+
+| Target | Change |
+|---|---|
+| Local cluster (API server on `127.0.0.1` or `localhost`) | runs, with the usual export backup |
+| Tool on the `git` channel | refused: make the change in the repository and open a pull request |
+| Not confirmed (or confirmed more than 90 days ago) | refused, naming the `confirm` command; Claude runs it and the owner gets one prompt to record the target as non-production or production |
+| Confirmed non-production | runs; an irreversible change (delete, terminate, destroy, any `terraform`/`tofu` apply) asks every time |
+| Confirmed production | a prompt for each change |
+| Target cannot be determined (computed profile or context, a cluster chosen by a flag, failed login, unknown directory) | asks every time, saying the target could not be checked |
+
+A target is keyed by what cannot be renamed: the AWS account ID (`aws sts get-caller-identity`), the GCP project ID, the Kubernetes API server address, the Terraform directory and workspace. Kubernetes and GCP lookups run on every change, so `kubectl config use-context` or `gcloud config set project` between calls is always seen; the AWS identity is cached for 5 minutes per profile and is looked up again when the AWS config, credentials, SSO login or credential variables change. A cluster or identity chosen by a flag (`--server`, `-s`, `--cluster`, `--user`, `--token`, `--kube-apiserver`) asks every time; the project named in `gcloud projects <verb> <project>` is the one checked. The registry is `$CLAUDE_CONFIG_DIR/groundwork/targets.json` (mode 0600). Writing Groundwork's own records under `$CLAUDE_CONFIG_DIR/groundwork` (anything but `investigations/` and `briefs/`) asks every time, and no scope covers it: whatever writes them can approve itself. `confirm`, `forget`, `channel` and `groundwork_scope.py request` each prompt the owner; these scripts in any other form (another copy, an interpreter option, a second command in the same call) also ask every time.
+
+Refusals are only the owner's own rules: a change on a git-only tool, and a target not confirmed yet (followed by the one confirm prompt). Everything else that is not allowed asks. Every decision is in the log.
+
+Known limits: a target named only inside a resource path or URL (`gs://` buckets and `projects/<other>/…` paths in another project) is judged by the active project; a script Claude writes runs with the owner's file access, so protection against it is by text only (the sandbox's `denyWrite` makes it OS-enforced).
+
+```bash
+python3 ~/.claude/hooks/groundwork_targets.py list
+python3 ~/.claude/hooks/groundwork_targets.py channel gcloud git      # gcloud changes only through the repository
+python3 ~/.claude/hooks/groundwork_targets.py forget aws:111111111111
+```
+
+Not covered: a script or tool that chooses its own target is not checked as a cloud change; its local effects are still backed up.
+
+### Automatic backup before irreversible actions
+
+The gate takes the backup itself, before the prompt, whatever the command, so it does not depend on Claude remembering (`hooks/groundwork_backup.py`). Work Git can already bring back (tracked, unchanged files; commits, pushes and pull requests) is not copied again.
+
+| Action | What is backed up | Prompt |
+|---|---|---|
+| Any command that deletes or overwrites local files: `rm`, `find -delete`, `>` (not `>>`), `mv`/`cp`/`install`/`ln -f` onto a file, `sed -i`/`perl -i`, `truncate`, `dd of=`, `tee`, `shred`, `git checkout`/`restore`/`rm` of a path, also inside `sh -c` and `eval` | the files Git cannot restore: untracked files (ignored ones too: local state, databases, `.env`), modified files, nested repositories (whole, `.git` included), and everything outside a repository | none, unless the action is gated anyway or the backup fails |
+| Edit, Write and NotebookEdit on an existing file | the file, when Git cannot restore it | none, unless the backup fails |
+| Destructive Git (list above), also inside `sh -c` and `eval` | uncommitted changes (`git stash create`) and every branch, remote-tracking, tag and stash tip in `repo.bundle` (only commits no remote-tracking branch has; nothing is left under `refs/`, so a later `push --mirror` cannot publish it), and untracked files (ignored ones too for `clean -x`); before a push the tips are only listed (`refs.txt`); over 2,000 refs only branches are kept. Git aimed elsewhere by `--git-dir`, `-c core.worktree`, `GIT_DIR`/`GIT_WORK_TREE` (on the command, exported in it, or in the environment) or an unfollowable `cd` gets no backup, and the prompt says so | asks, naming each backup |
+| `kubectl` mutations, `helm upgrade/uninstall/rollback`, state-changing `terraform` | `kubectl get … -o yaml` of the named objects, `helm get all <release>`, `terraform state pull` (mode 0600), run with the `KUBECONFIG`, `HELM_*` and `TF_WORKSPACE`/`TF_DATA_DIR`/`TF_CLI_ARGS*` the command sets. Partial output (some objects missing) is kept and marked incomplete; "nothing existed" only when every error is a not-found. A computed target, or an earlier `terraform workspace select/new` or `kubectl config use-context` in the same command, gets no backup | asks, naming the backup, or saying it failed |
+| Paths from variables or command output (`rm "$X"`, `… \| xargs rm`), or where the directory is unknown | cannot be resolved first; a variable assigned only from `mktemp` in the same command is a temporary file and is skipped; brace expansion and `$OLDPWD` are not resolved; a name assigned twice counts as computed | asks: "no backup" |
+| `git worktree remove --force`, `git submodule deinit --force`, `git gc --prune=now` | the worktree (as a Git backup) or the submodule directories; nothing for `gc` | asks |
+| Cloud APIs (`gcloud`, `aws`, `az`), databases, remote hosts | no automatic backup | asks, saying so |
+
+Prompts say exactly what the backup covers: Git work "backup saved first"; a push "local branch tips listed", because commits only the remote has are not saved; cluster and Terraform changes "configuration exported", because data in deleted volumes, databases or cloud resources is not saved. A `.git` directory, or any tree holding one (nested repository, submodule), is backed up whole. `$(…)` and backtick commands are checked like the rest.
+
+Directory tracking follows literal `cd`/`pushd` and `env -C`/`sudo -D`. A `cd` inside `( … )`, a pipeline or the background ends there. The directory becomes unknown after `popd`, `cd -`, a computed target, a `cd` after `||`, a `cd` after `&&` once that chain ends, a `cd` at the end of a pipeline (zsh runs it in the current shell), or a `cd` into a missing directory not followed by `&&`. An earlier cluster, context or workspace switch in the same command (`get-credentials`, `update-kubeconfig`, `kubectx`, `kubens`, `kubectl config use-context`/`set-context`/`set current-context`, `terraform workspace select/new`, also inside `sh -c`) means no backup. `helm uninstall` of several releases at once is not backed up; `terraform workspace delete X` exports X's state.
+
+Each backup is `$CLAUDE_CONFIG_DIR/groundwork/backups/<id>/` (mode 0700) with `manifest.json` and `RESTORE.txt` (the restore commands). Limits: 50 MB and 20,000 files per backup, and 7 s for all backups of one call (inside the hook's 10 s timeout); over that the backup is refused and the prompt says approving is unrecoverable (for example `rm -rf node_modules`). A failed backup leaves no partial directory. The newest 200 Edit/Write backups and the newest 50 of every other kind are kept. `python3 ~/.claude/hooks/groundwork_backup.py list` / `show <id>`.
+
+Not covered: programs that change files themselves (`python3 x.py`, `make`, scripts run directly), and extractors and sync tools that overwrite files (`rsync`, `tar -x`, `unzip -o`).
 
 ## Commands
 
@@ -68,7 +150,9 @@ A new session sees each open task as one line: `KEY [phase n/m] title · evidenc
 
 - The plan is the OpenSpec change in the repository, or in an OpenSpec store when one is configured (below).
 - The ledger is `~/.claude/groundwork/tasks/<repo>-<hash>/<KEY>.json`, outside the repository, so a cloned repository cannot ship evidence.
-- There is one ledger per repository. A separate `CLAUDE_CONFIG_DIR` (for example work and personal) has its own ledgers.
+- There is one ledger per repository, shared by all its linked worktrees: the key comes from the main worktree (the parent of `git rev-parse --git-common-dir`). A task recorded under an older per-worktree key is still found, and wins when both hold the same key. The code fingerprint stays specific to the worktree you are in.
+- A separate `CLAUDE_CONFIG_DIR` (for example work and personal) has its own ledgers. Run `groundwork` commands with the same `CLAUDE_CONFIG_DIR` the session used, or they look in the other ledger.
+- Workflow runs, plans and War Room rooms live in the same ledger directory: [STATE-ENGINE.md](STATE-ENGINE.md#storage-and-lifecycle).
 - Uninstall keeps the ledger. Records from the earlier approval-code build are read as open tasks.
 
 ### Keeping OpenSpec files out of the repository (opt-in)
@@ -114,4 +198,5 @@ Set `"GROUNDWORK_TASK_GATE": "off"` in the `env` of `~/.claude/settings.json`. E
   F7, F8, F11, F12).
 - **Reviews must run in the foreground** and end with a `REVIEW RESULT` block. Background reviews and background verification runs are not evidence.
 - **Evidence fingerprint.** Untracked files larger than 5 MB count by size and modification time, not content, so staging such a file changes the fingerprint once. A change inside a git submodule's working tree is not seen until the submodule's commit changes.
+- **Worker sessions are not tracked.** `GROUNDWORK_WORKER=1` skips only task intake; permission prompts and review gates still apply. A session started with it (for example `GROUNDWORK_WORKER=1 claude -p ...`) does work that no task records.
 - **Not verified:** how the `ask` decision behaves under `bypassPermissions` mode.

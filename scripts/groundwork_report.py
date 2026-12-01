@@ -13,6 +13,7 @@ Commands
   generate  [--window DAYS] [--snapshot] [--events PATH] [--out DIR] [--now YYYY-MM-DD]
   schedule  disabled|daily|weekly|monthly|yearly  [--hour H]      (macOS launchd, no Claude needed)
   status
+  architecture [--inventory PATH] [--tasks DIR] [--audit PATH] [--out DIR]   (platform view, architecture.html)
 
 Config: <config dir>/groundwork/report.json  {"schedule": "weekly", "window_days": 30, "hour": 8}
 Config dir = $CLAUDE_CONFIG_DIR or ~/.claude. Reports: <config dir>/groundwork/reports/.
@@ -26,6 +27,7 @@ import html
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -774,6 +776,403 @@ def generate(args) -> dict:
             "ctx_placed": ctx_bands["recorded"] + ctx_bands["joined"]}
 
 
+# ---------------------------------------------------------------- architecture report (platform view)
+# A second, separate page (architecture.html). Component data comes only from docs/inventory.json, which
+# scripts/groundwork_inventory.py generates from repository files; runtime data comes only from local files
+# (task ledger, engine run state, gateway audit log, telemetry). Observed data and AI-reported data are kept
+# in separate fields and labelled separately on the page.
+ARCH_MAX_LINES = 20000             # bounded tail read of each JSONL file
+ARCH_RECENT = 25
+
+
+def inventory_default_path() -> Path:
+    """The repository copy when run from a checkout, else an installed copy under the config dir."""
+    repo_copy = Path(__file__).resolve().parent.parent / "docs" / "inventory.json"
+    return repo_copy if repo_copy.exists() else config_dir() / "groundwork" / "inventory.json"
+
+
+def gateway_audit_path() -> Path:
+    return Path(os.path.expanduser(os.environ.get("GROUNDWORK_GATEWAY_AUDIT_PATH") or str(config_dir() / "groundwork" / "telemetry" / "gateway-audit.jsonl")))
+
+
+def load_inventory(path: Path):
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) and isinstance(data.get("components"), list) else None
+    except Exception:
+        return None
+
+
+def read_jsonl_tail(path: Path, max_lines: int = ARCH_MAX_LINES):
+    """(dict rows, malformed count). Missing file -> ([], 0); never raises."""
+    rows, bad = [], 0
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size > MAX_BYTES:
+                f.seek(size - MAX_BYTES)
+                f.readline()
+            lines = f.read().splitlines()[-max_lines:]
+    except OSError:
+        return rows, bad
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            bad += 1
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+        else:
+            bad += 1
+    return rows, bad
+
+
+def gateway_summary(path: Path) -> dict:
+    """Observed: every line was written by the gateway process itself, not by the model."""
+    rows, bad = read_jsonl_tail(path)
+    by_decision, by_op, by_ctx = Counter(), Counter(), Counter()
+    recent = []
+    for r in rows:
+        dec = _label(r.get("decision"))
+        op = str(r.get("operation") or "unknown")[:60]
+        by_decision[dec] += 1
+        by_op[f"{op} ({dec})"] += 1
+        by_ctx[str(r.get("context") or "unknown")[:60]] += 1
+    for r in rows[-ARCH_RECENT:][::-1]:
+        recent.append({"ts": str(r.get("ts") or "")[:19], "decision": _label(r.get("decision")),
+                       "operation": str(r.get("operation") or "")[:60], "context": str(r.get("context") or "")[:60],
+                       "namespace": str(r.get("namespace") or "")[:60], "exit_code": r.get("exit_code") if isinstance(r.get("exit_code"), int) else None,
+                       "task": str(r.get("task_key") or r.get("task") or "")[:20]})
+    return {"present": path.exists(), "lines": len(rows), "malformed": bad, "by_decision": dict(by_decision),
+            "by_operation": dict(by_op.most_common(15)), "by_context": dict(by_ctx.most_common(10)), "recent": recent}
+
+
+def agent_activity(path: Path) -> dict:
+    """Observed agent calls (counted by the telemetry hook) next to declared execution mode (stated by the model)."""
+    rows, bad = read_jsonl_tail(path)
+    obs_types, dec_modes, dec_roles = Counter(), Counter(), Counter()
+    obs_calls = turns = 0
+    for r in rows:
+        if r.get("schema") != 2:
+            continue
+        ob = r.get("observed") if isinstance(r.get("observed"), dict) else {}
+        de = r.get("declared") if isinstance(r.get("declared"), dict) else {}
+        turns += 1
+        calls = ob.get("agent_calls")
+        obs_calls += calls if isinstance(calls, int) and calls > 0 else 0
+        for t in ob.get("agent_types") if isinstance(ob.get("agent_types"), list) else []:
+            if isinstance(t, str):
+                obs_types[t[:40]] += 1
+        dec_modes[_label(de.get("execution_mode"))] += 1
+        for t in de.get("agent_roles") if isinstance(de.get("agent_roles"), list) else []:
+            if isinstance(t, str):
+                dec_roles[t[:40]] += 1
+    return {"turns": turns, "malformed": bad, "observed_agent_calls": obs_calls, "observed_types": dict(obs_types.most_common(15)),
+            "declared_modes": dict(dec_modes), "declared_roles": dict(dec_roles.most_common(15))}
+
+
+def _engine_module():
+    """hooks/groundwork_engine.py (installed copy first, then this checkout), or None when not present."""
+    import importlib.util
+    for p in (config_dir() / "hooks" / "groundwork_engine.py", Path(__file__).resolve().parent.parent / "hooks" / "groundwork_engine.py"):
+        if not p.exists():
+            continue
+        try:
+            if str(p.parent) not in sys.path:
+                sys.path.insert(0, str(p.parent))  # the engine imports its sibling ledger module
+            spec = importlib.util.spec_from_file_location("gw_report_engine", p)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if callable(getattr(mod, "runs_summary", None)):
+                return mod
+        except Exception:
+            continue
+    return None
+
+
+def _num(v) -> float:
+    try:
+        return float(v) if not isinstance(v, bool) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+RUN_TEXT_KEYS = ("title", "mission", "prompt", "description", "reason", "summary", "message", "text", "note")
+
+
+def _counts_only(v, depth: int = 0):
+    """Keep numbers, booleans and short label-like strings from runs_summary(); drop free text, so run or task
+    titles can never reach the page whatever the engine returns."""
+    if depth > 5:
+        return None
+    if isinstance(v, bool) or isinstance(v, (int, float)):
+        return v
+    if isinstance(v, str):
+        return v[:40] if re.fullmatch(r"[A-Za-z0-9_.:\-]{1,40}", v) else None
+    if isinstance(v, dict):
+        out = {}
+        for k, x in list(v.items())[:200]:
+            k = str(k)
+            if not re.fullmatch(r"[A-Za-z0-9_.:\-]{1,40}", k) or any(w in k.lower() for w in RUN_TEXT_KEYS):
+                continue
+            x = _counts_only(x, depth + 1)
+            if x is not None:
+                out[k] = x
+        return out
+    if isinstance(v, (list, tuple)):
+        return [x for x in (_counts_only(i, depth + 1) for i in list(v)[:200]) if x is not None]
+    return None
+
+
+def task_progress(root: Path) -> dict:
+    """Progress from persisted state only: engine runs_summary(repo root) when the engine exists, else the ledger."""
+    engine = _engine_module()
+    repos, by_state, by_tier, tasks = [], Counter(), Counter(), []
+    evidence = {"tasks": 0, "with_verification": 0, "with_review": 0, "with_operations": 0}
+    try:
+        ledgers = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        ledgers = []
+    for led in ledgers:
+        repo_root, n = None, 0
+        for f in sorted(led.glob("*.json")):
+            try:
+                t = json.loads(f.read_text())
+            except Exception:
+                continue
+            if not isinstance(t, dict) or not t.get("key"):
+                continue
+            n += 1
+            repo_root = repo_root or t.get("repo_root")
+            state, tier = _label(t.get("state")), _label(t.get("tier")).upper()
+            by_state[state] += 1
+            by_tier[tier] += 1
+            ev = t.get("evidence") if isinstance(t.get("evidence"), dict) else {}
+            ver, rev, ops = (len(ev[k]) if isinstance(ev.get(k), list) else 0 for k in ("verifications", "reviews", "operations"))
+            evidence["tasks"] += 1
+            evidence["with_verification"] += 1 if ver else 0
+            evidence["with_review"] += 1 if rev else 0
+            evidence["with_operations"] += 1 if ops else 0
+            tasks.append({"repo": led.name[:60], "key": str(t.get("key"))[:20], "state": state, "tier": tier,
+                          "verifications": ver, "reviews": rev, "updated": _num(t.get("updated_at"))})
+        runs = None
+        if engine and repo_root:
+            try:
+                runs = _counts_only(engine.runs_summary(repo_root))
+            except Exception as e:
+                runs = {"error": f"runs_summary failed: {type(e).__name__}"}
+        repos.append({"repo": led.name[:60], "tasks": n, "runs": runs})
+    tasks.sort(key=lambda t: -t["updated"])
+    for t in tasks:
+        t.pop("updated")
+    return {"source": "engine runs_summary()" if engine else "task ledger (engine not installed)", "repos": repos,
+            "by_state": dict(by_state), "by_tier": dict(by_tier), "recent": tasks[:40], "evidence": evidence}
+
+
+def declared_vs_observed(records: list) -> dict:
+    """Validation the model declared next to test runs the hook observed, per task turn."""
+    dec = Counter(r["validation"] for r in records)
+    return {"turns": len(records), "declared_verified": dec.get("verified", 0), "observed_tests": sum(1 for r in records if r["tests"]),
+            "declared_verified_with_observed_tests": sum(1 for r in records if r["validation"] == "verified" and r["tests"]),
+            "observed_implementation": sum(1 for r in records if r["impl"])}
+
+
+def installed_names():
+    """Names installed on this machine via scripts/groundwork_inventory.py --installed logic, when that script is present."""
+    p = Path(__file__).resolve().parent / "groundwork_inventory.py"
+    if not p.exists():
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gw_report_inventory", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.installed(config_dir())
+    except Exception:
+        return None
+
+
+def architecture_data(inventory_path: Path, tasks_root: Path, audit_path: Path, ev_path: Path, tool_ev_path: Path, ref: dt.date) -> dict:
+    inv = load_inventory(inventory_path)
+    records, _ = load_events(ev_path)
+    tool_records, _ = load_tool_events(tool_ev_path)
+    return {
+        "generated": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "inventory": inv, "inventory_found": inv is not None,
+        "observed": {
+            "gateway": gateway_summary(audit_path),
+            "tasks": task_progress(tasks_root),
+            "usage": aggregate_tool_calls(tool_records, 30, ref),
+            "agents": agent_activity(ev_path),
+            "installed": installed_names(),
+        },
+        "reported": {"validation": declared_vs_observed(records)},
+    }
+
+
+ARCH_CSS = """
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--muted:#66717f;--line:#e3e7ec;--l1:#5b6b7f;--l2:#2b6cb0;--l3:#c9463d;--l4:#7c5cbf;--l5:#2f8f5b;--l6:#c98a1b}
+@media (prefers-color-scheme:dark){:root{--bg:#14181e;--card:#1c222a;--ink:#e6eaef;--muted:#9aa4b1;--line:#2c343e}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 20px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+header h1{font-size:17px;margin:0 10px 0 0}header .meta{color:var(--muted);font-size:12px;margin-left:auto}
+nav{display:flex;flex-wrap:wrap;gap:4px}nav button{font:inherit;font-size:12.5px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:4px 9px;cursor:pointer}
+nav button.on{background:var(--l2);color:#fff;border-color:var(--l2)}
+main{padding:16px 20px;max-width:1320px;margin:0 auto}section{display:none}section.on{display:block}
+h2{font-size:15px;margin:4px 0 10px}h3{font-size:13.5px;margin:14px 0 6px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px;overflow-x:auto}
+.layers{display:grid;gap:8px}.layer{border-left:6px solid var(--l2);background:var(--card);border-radius:8px;padding:8px 12px;border-top:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.layer b{display:inline-block;min-width:190px}.layer .c{color:var(--muted);font-size:12.5px}
+.L1{border-left-color:var(--l1)}.L2{border-left-color:var(--l2)}.L3{border-left-color:var(--l3)}.L4{border-left-color:var(--l4)}.L5{border-left-color:var(--l5)}.L6{border-left-color:var(--l6)}
+.cross{border:1px dashed var(--muted);border-radius:8px;padding:6px 12px;color:var(--muted);font-size:12.5px;margin-top:8px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top;font-size:13px}th{color:var(--muted);font-weight:600;font-size:12px}
+tr.sel{background:rgba(43,108,176,.12)}tbody tr.click{cursor:pointer}tbody tr.click:hover{background:rgba(43,108,176,.07)}
+.tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:10px;border:1px solid var(--line);color:var(--muted)}.tag.implemented{color:var(--l5);border-color:var(--l5)}.tag.planned{color:var(--l6);border-color:var(--l6)}
+.obs{color:var(--l5);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.03em}.rep{color:var(--l6);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.03em}
+.split{display:grid;grid-template-columns:minmax(0,3fr) minmax(280px,2fr);gap:14px}@media (max-width:860px){.split{grid-template-columns:1fr}}
+#detail dl{margin:0}#detail dt{color:var(--muted);font-size:12px;margin-top:8px}#detail dd{margin:2px 0 0}
+input,select{font:inherit;font-size:13px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+.tree ul{list-style:none;padding-left:16px;margin:2px 0}.tree li{margin:2px 0}.tree .d{font-weight:600}.tree a{cursor:pointer;color:var(--ink);text-decoration:none;border-bottom:1px dotted var(--muted)}
+.bar{height:10px;background:var(--line);border-radius:5px;overflow:hidden;min-width:120px}.bar i{display:block;height:100%;background:var(--l5)}
+.empty{color:var(--muted);padding:10px 0}.note{color:var(--muted);font-size:12px}
+code{font-size:12px;background:rgba(127,127,127,.12);padding:0 4px;border-radius:4px}
+"""
+
+ARCH_JS = r"""
+const A=JSON.parse(document.getElementById("gw-arch").textContent);
+const $=s=>document.querySelector(s),esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const INV=A.inventory||{components:[],counts:{},plan:[],layers:{}},C=INV.components,LAY=INV.layers||{};
+function kv(o){const e=Object.entries(o||{});return e.length?"<table><tbody>"+e.sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")+"</tbody></table>":'<div class="empty">No data</div>'}
+function tbl(rows,cols,cls){if(!rows.length)return'<div class="empty">No data</div>';return`<table><thead><tr>${cols.map(c=>`<th>${esc(c[1])}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr class="${cls||""}" data-id="${esc(r.id||"")}">${cols.map(c=>`<td>${c[2]?c[2](r):esc(r[c[0]])}</td>`).join("")}</tr>`).join("")}</tbody></table>`}
+const tag=s=>`<span class="tag ${esc(s)}">${esc(s)}</span>`;
+function detail(id){const c=C.find(x=>x.id===id);const el=$("#detail");if(!c){el.innerHTML='<div class="empty">Select a component.</div>';return}
+ document.querySelectorAll("tr.sel").forEach(r=>r.classList.remove("sel"));document.querySelectorAll(`tr[data-id="${CSS.escape(id)}"]`).forEach(r=>r.classList.add("sel"));
+ const L=a=>a&&a.length?a.map(esc).join("<br>"):'<span class="note">none recorded</span>';
+ el.innerHTML=`<h3>${esc(c.name)} ${tag(c.status)}</h3><dl><dt>What it does</dt><dd>${esc(c.purpose)||'<span class="note">no docstring or description</span>'}</dd>
+ <dt>Kind / layer</dt><dd>${esc(c.kind)} · ${esc(c.layer)} ${esc(LAY[c.layer]||"")}</dd><dt>Where it lives</dt><dd><code>${esc(c.source)}</code></dd><dt>Installed scope</dt><dd>${esc(c.installed_scope)}</dd>
+ <dt>Trigger</dt><dd>${esc(c.trigger)}</dd><dt>Used by workflows</dt><dd>${L(c.consumers)}</dd><dt>Inputs</dt><dd>${L(c.inputs)}</dd><dt>Outputs</dt><dd>${L(c.outputs)}</dd>
+ <dt>Dependencies</dt><dd>${L(c.dependencies)}</dd><dt>Permissions</dt><dd>${L(c.permissions)}</dd><dt>Origin</dt><dd>${esc(c.origin)}</dd><dt>Evidence</dt><dd><code>${esc(c.evidence)}</code></dd></dl>`}
+function bindRows(scope){scope.querySelectorAll("tr.click").forEach(r=>r.addEventListener("click",()=>{detail(r.dataset.id);show("registry")}))}
+function show(id){document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id===id));document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.s===id))}
+// overview
+(function(){const by={};for(const c of C){(by[c.layer]=by[c.layer]||{i:0,p:0})[c.status==="planned"?"p":"i"]++}
+ let h='<div class="layers"><div class="layer L1"><b>Engineers</b><span class="c">about 20 CloudOps engineers, each with their own Claude Code and credentials</span></div>';
+ for(const l of [1,2,4,5,3]){const b=by[l]||{i:0,p:0};h+=`<div class="layer L${l}"><b>${l} ${esc(LAY[l]||"")}</b><span class="c">${b.i} implemented · ${b.p} planned</span></div>`}
+ const o=by[6]||{i:0,p:0};h+=`</div><div class="cross">Across every layer: ${esc(LAY[6]||"Observability")} and audit (telemetry, task ledger, gateway audit log, this report) · ${o.i} implemented · ${o.p} planned</div>`;
+ $("#ov-layers").innerHTML=h;
+ const cnt=Object.entries(INV.counts||{}).map(([k,v])=>({id:"",kind:k,i:v.implemented||0,p:v.planned||0}));$("#ov-counts").innerHTML=tbl(cnt,[["kind","Kind"],["i","Implemented"],["p","Planned"]]);
+ if(!A.inventory_found)$("#ov-layers").insertAdjacentHTML("beforebegin",'<p class="note">docs/inventory.json was not found: run python3 scripts/groundwork_inventory.py.</p>')})();
+// repository explorer
+(function(){const tree={};for(const c of C){if(!c.source||c.source.startsWith("~")||c.kind==="telemetry_output")continue;const parts=c.source.split("/");let n=tree;parts.forEach((p,i)=>{n[p]=n[p]||{_:[]};if(i===parts.length-1)n[p]._.push(c);n=n[p]})}
+ const render=(n)=>"<ul>"+Object.keys(n).filter(k=>k!=="_").sort().map(k=>{const ch=n[k],items=ch._||[],sub=Object.keys(ch).filter(x=>x!=="_").length;
+  const links=items.map(c=>` <a data-id="${esc(c.id)}">${esc(c.kind)}${c.status==="planned"?" (planned)":""}</a>`).join("");return`<li><span class="${sub?"d":""}">${esc(k)}</span>${links}${sub?render(ch):""}</li>`}).join("")+"</ul>";
+ $("#tree").innerHTML=render(tree);$("#tree").querySelectorAll("a").forEach(a=>a.addEventListener("click",()=>{detail(a.dataset.id);show("registry")}))})();
+// registry
+(function(){const kinds=[...new Set(C.map(c=>c.kind))].sort();const ks=$("#f-kind");for(const k of kinds){const o=document.createElement("option");o.value=o.textContent=k;ks.appendChild(o)}
+ function draw(){const k=$("#f-kind").value,s=$("#f-status").value,q=$("#f-q").value.toLowerCase();
+  const rows=C.filter(c=>(k==="all"||c.kind===k)&&(s==="all"||c.status===s)&&(!q||(c.name+" "+c.purpose+" "+c.source).toLowerCase().includes(q)));
+  $("#reg").innerHTML=tbl(rows,[["name","Name"],["kind","Kind"],["status","Status",r=>tag(r.status)],["trigger","Trigger"]],"click");$("#reg-n").textContent=`${rows.length} of ${C.length}`;
+  $("#reg").querySelectorAll("tr.click").forEach(r=>r.addEventListener("click",()=>detail(r.dataset.id)))}
+ for(const id of["#f-kind","#f-status"])$(id).addEventListener("change",draw);$("#f-q").addEventListener("input",draw);draw();detail(null)})();
+// workflows
+(function(){const wf=C.filter(c=>(c.kind==="command"&&c.source.startsWith("plugins/"))||c.kind==="workflow_definition"||c.kind==="routine");
+ $("#wf").innerHTML=tbl(wf,[["name","Workflow"],["kind","Kind"],["status","Status",r=>tag(r.status)],["purpose","What it does"],["uses","Components it uses",r=>C.filter(x=>(x.consumers||[]).includes(r.name)).map(x=>`<a data-id="${esc(x.id)}" style="cursor:pointer;border-bottom:1px dotted">${esc(x.name)}</a>`).join(", ")||'<span class="note">none linked</span>']],"");
+ $("#wf").querySelectorAll("a").forEach(a=>a.addEventListener("click",()=>{detail(a.dataset.id);show("registry")}));
+ const eng=A.observed.tasks;$("#wf-engine").textContent="Run progress source: "+eng.source})();
+// security + gateway
+(function(){const g=A.observed.gateway;const ops=C.filter(c=>c.kind==="gateway_operation"),pol=C.filter(c=>c.kind==="policy");
+ $("#sec-ops").innerHTML=tbl(ops,[["name","Operation"],["permissions","Decision",r=>esc((r.permissions||[]).join(", "))],["trigger","Tool"],["status","Status",r=>tag(r.status)]],"click");
+ $("#sec-pol").innerHTML=tbl(pol,[["name","Policy"],["trigger","Applies to"],["source","Source"]],"click");bindRows($("#security"));
+ $("#gw-sum").innerHTML=g.present?`${g.lines} audit lines (${g.malformed} malformed skipped)`:'No gateway audit log on this machine yet (~/.claude/groundwork/telemetry/gateway-audit.jsonl).';
+ $("#gw-dec").innerHTML=kv(g.by_decision);$("#gw-op").innerHTML=kv(g.by_operation);$("#gw-ctx").innerHTML=kv(g.by_context);
+ $("#gw-recent").innerHTML=tbl(g.recent,[["ts","Time"],["decision","Decision"],["operation","Operation"],["context","Context"],["namespace","Namespace"],["exit_code","Exit"],["task","Task"]])})();
+// agents
+(function(){const a=A.observed.agents;$("#ag-sum").textContent=`${a.turns} recorded turns · ${a.observed_agent_calls} agent calls observed by the hook`;
+ $("#ag-obs").innerHTML=kv(a.observed_types);$("#ag-mode").innerHTML=kv(a.declared_modes);$("#ag-roles").innerHTML=kv(a.declared_roles)})();
+// tasks
+(function(){const t=A.observed.tasks;$("#tk-src").textContent="Source: "+t.source;$("#tk-state").innerHTML=kv(t.by_state);$("#tk-tier").innerHTML=kv(t.by_tier);
+ $("#tk-recent").innerHTML=tbl(t.recent,[["repo","Repository ledger"],["key","Task"],["tier","Tier"],["state","State"],["verifications","Verification runs"],["reviews","Reviews"]]);
+ const runs=t.repos.filter(r=>r.runs);$("#tk-runs").innerHTML=runs.length?runs.map(r=>`<h3>${esc(r.repo)}</h3><pre class="note">${esc(JSON.stringify(r.runs,null,1))}</pre>`).join(""):'<div class="empty">No engine run state (the workflow engine is not installed, or no runs exist yet).</div>'})();
+// evidence
+(function(){const e=A.observed.tasks.evidence,v=A.reported.validation;
+ $("#ev-obs").innerHTML=tbl([{k:"Tasks in the ledger",v:e.tasks},{k:"Tasks with a recorded verification run",v:e.with_verification},{k:"Tasks with a recorded review",v:e.with_review},{k:"Tasks with a sensitive operation recorded",v:e.with_operations},{k:"Turns where the hook observed a test run",v:v.observed_tests},{k:"Turns where the hook observed file changes",v:v.observed_implementation}],[["k","Measure"],["v","Count"]]);
+ $("#ev-rep").innerHTML=tbl([{k:"Turns recorded",v:v.turns},{k:"Turns where the model declared validation verified",v:v.declared_verified},{k:"…of which a test run was also observed",v:v.declared_verified_with_observed_tests}],[["k","Measure"],["v","Count"]])})();
+// usage
+(function(){const u=A.observed.usage;$("#us-sum").textContent=`${u.total} tool calls in the last 30 days`+(u.success?` · ${u.success.rate}% succeeded`:"");
+ $("#us").innerHTML=tbl(u.by_tool,[["tool","Tool"],["category","Category"],["n","Calls"],["ok","Succeeded"]]);
+ const ins=A.observed.installed;$("#us-ins").innerHTML=ins?tbl([{k:"Groundwork version",v:ins.groundwork_version||"not installed"},{k:"Enabled plugins",v:(ins.enabled_plugins||[]).join(", ")},{k:"Installed plugins",v:(ins.installed_plugins||[]).map(p=>p.name+" ("+p.scope+")").join(", ")},{k:"MCP servers in settings",v:(ins.mcp_servers||[]).join(", ")},{k:"Hook events wired",v:Object.entries(ins.hooks||{}).map(([e,h])=>e+": "+h.length).join(", ")}],[["k","Installed on this machine (names only)"],["v",""]]):'<div class="empty">Installed view unavailable (scripts/groundwork_inventory.py not next to this script).</div>'})();
+// readiness
+(function(){const by={};for(const c of C){const l=c.layer;(by[l]=by[l]||{i:0,p:0})[c.status==="planned"?"p":"i"]++}
+ $("#rd-layers").innerHTML=tbl(Object.keys(by).sort().map(l=>({l:l+" "+(LAY[l]||""),i:by[l].i,p:by[l].p,pc:Math.round(100*by[l].i/(by[l].i+by[l].p))})),[["l","Layer"],["i","Implemented"],["p","Planned"],["pc","Built",r=>`<div class="bar"><i style="width:${r.pc}%"></i></div> ${r.pc}%`]]);
+ $("#rd-plan").innerHTML=tbl((INV.plan||[]).map(s=>({s:s.section+". "+s.title,d:s.done,t:s.total})),[["s","Plan section"],["d","Ticked"],["t","Items"]])})();
+document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>show(b.dataset.s)));show("overview");
+"""
+
+ARCH_SECTIONS = (("overview", "Architecture"), ("explorer", "Repository"), ("registry", "Components"), ("workflows", "Workflows"),
+                 ("security", "Security and gateway"), ("agents", "Agents"), ("tasks", "Task progress"), ("evidence", "Evidence"),
+                 ("usage", "Usage"), ("readiness", "Readiness"))
+
+
+def render_architecture_html(data: dict) -> str:
+    payload = json.dumps(data, separators=(",", ":"), sort_keys=True).replace("</", "<\\/").replace("<!--", "\\u003c!--")
+    nav = "".join(f'<button data-s="{s}">{html.escape(t)}</button>' for s, t in ARCH_SECTIONS)
+    obs, rep = '<span class="obs">observed</span>', '<span class="rep">AI-reported</span>'
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Groundwork platform</title>
+<style>{ARCH_CSS}</style></head>
+<body>
+<header><h1>Groundwork platform</h1><nav>{nav}</nav><span class="meta">generated {html.escape(data["generated"])} · local only · no network</span></header>
+<main>
+<section id="overview"><h2>Architecture overview</h2><div class="panel"><div id="ov-layers"></div></div>
+<div class="panel"><h3>Components by kind (from docs/inventory.json)</h3><div id="ov-counts"></div></div></section>
+<section id="explorer"><h2>Repository explorer</h2><div class="panel tree"><p class="note">Source files and folders that the inventory found. Select a kind label to see what the item does.</p><div id="tree"></div></div></section>
+<section id="registry"><h2>Component registry</h2><div class="split"><div class="panel">
+<label>Kind <select id="f-kind"><option value="all">all</option></select></label> <label>Status <select id="f-status"><option value="all">all</option><option>implemented</option><option>planned</option></select></label>
+<input id="f-q" placeholder="search name, purpose, path"> <span class="note" id="reg-n"></span><div id="reg"></div></div>
+<div class="panel" id="detail"></div></div></section>
+<section id="workflows"><h2>Workflow catalog</h2><div class="panel"><p class="note" id="wf-engine"></p><div id="wf"></div></div></section>
+<section id="security"><h2>Security and MCP gateway</h2>
+<div class="panel"><h3>Gateway operations (registry)</h3><div id="sec-ops"></div></div>
+<div class="panel"><h3>Policy (deny rules and gateway defaults)</h3><div id="sec-pol"></div></div>
+<div class="panel"><h3>Gateway decisions {obs}</h3><p class="note" id="gw-sum"></p><div class="split"><div><h3>By decision</h3><div id="gw-dec"></div><h3>By context</h3><div id="gw-ctx"></div></div><div><h3>By operation</h3><div id="gw-op"></div></div></div>
+<h3>Most recent calls</h3><div id="gw-recent"></div></div></section>
+<section id="agents"><h2>Agent activity</h2><div class="panel"><p class="note" id="ag-sum"></p><div class="split"><div><h3>Agent types {obs}</h3><div id="ag-obs"></div></div>
+<div><h3>Execution mode {rep}</h3><div id="ag-mode"></div><h3>Agent roles {rep}</h3><div id="ag-roles"></div></div></div></div></section>
+<section id="tasks"><h2>Task progress {obs}</h2><div class="panel"><p class="note" id="tk-src"></p><div class="split"><div><h3>By state</h3><div id="tk-state"></div></div><div><h3>By tier</h3><div id="tk-tier"></div></div></div>
+<h3>Workflow runs (engine state)</h3><div id="tk-runs"></div><h3>Most recently updated tasks</h3><div id="tk-recent"></div></div></section>
+<section id="evidence"><h2>Evidence and validation</h2><div class="split"><div class="panel"><h3>{obs}</h3><div id="ev-obs"></div></div><div class="panel"><h3>{rep}</h3><div id="ev-rep"></div>
+<p class="note">Declared validation is what the model stated in its reply. It is shown next to what the hooks observed and is never counted as proof.</p></div></div></section>
+<section id="usage"><h2>Usage {obs}</h2><div class="panel"><p class="note" id="us-sum"></p><div id="us"></div></div><div class="panel"><div id="us-ins"></div></div></section>
+<section id="readiness"><h2>Implementation readiness</h2><div class="panel"><h3>Built vs planned by layer (files on disk)</h3><div id="rd-layers"></div></div>
+<div class="panel"><h3>OpenSpec plan checkboxes {rep}</h3><p class="note">Ticked items are what the plan records, not independent verification.</p><div id="rd-plan"></div></div></section>
+</main>
+<footer class="note" style="max-width:1320px;margin:0 auto;padding:6px 20px 24px">Observed = written by a hook, the gateway or the engine from what actually ran. AI-reported = stated by the model and not independently verified. Components come only from docs/inventory.json, generated from repository files. The page embeds no prompts, responses, task titles or secrets, and makes no network requests.</footer>
+<script id="gw-arch" type="application/json">{payload}</script>
+<script>{ARCH_JS}</script>
+</body></html>
+"""
+
+
+def generate_architecture(args) -> str:
+    ref = dt.date.fromisoformat(args.now) if getattr(args, "now", None) else dt.date.today()
+    inv = Path(os.path.expanduser(args.inventory)) if getattr(args, "inventory", None) else inventory_default_path()
+    tasks_dir = Path(os.path.expanduser(args.tasks)) if getattr(args, "tasks", None) else config_dir() / "groundwork" / "tasks"
+    audit = Path(os.path.expanduser(args.audit)) if getattr(args, "audit", None) else gateway_audit_path()
+    ev = Path(os.path.expanduser(args.events)) if getattr(args, "events", None) else events_path()
+    tool_ev = Path(os.path.expanduser(args.tool_events)) if getattr(args, "tool_events", None) else tool_events_path()
+    out = Path(os.path.expanduser(args.out)) if getattr(args, "out", None) else reports_dir()
+    page = render_architecture_html(architecture_data(inv, tasks_dir, audit, ev, tool_ev, ref))
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = out / "architecture.html.tmp"
+    tmp.write_text(page)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, out / "architecture.html")
+    return str(out / "architecture.html")
+
+
 # ---------------------------------------------------------------- schedule (macOS launchd)
 def launch_agents_dir() -> Path:
     return Path(os.path.expanduser(os.environ.get("GROUNDWORK_LAUNCH_AGENTS_DIR") or "~/Library/LaunchAgents"))
@@ -857,6 +1256,17 @@ def main(argv=None) -> int:
     g.add_argument("--tool-events", help="per-tool-call telemetry file (default ~/.claude/groundwork/telemetry/tool_events.jsonl)")
     g.add_argument("--out", help="output directory (default ~/.claude/groundwork/reports)")
     g.add_argument("--now", help="reference date YYYY-MM-DD (default today)")
+    g.add_argument("--architecture-html", action="store_true", help="also write architecture.html (platform view from docs/inventory.json)")
+    g.add_argument("--inventory", help="inventory file (default: docs/inventory.json of this checkout)")
+    g.add_argument("--tasks", help="task ledger root (default ~/.claude/groundwork/tasks)")
+    g.add_argument("--audit", help="gateway audit log (default ~/.claude/groundwork/telemetry/gateway-audit.jsonl)")
+    arch = sub.add_parser("architecture", help="write architecture.html only: components, workflows, gateway, tasks, readiness")
+    for flag, text in (("--inventory", "inventory file (default: docs/inventory.json of this checkout)"),
+                       ("--tasks", "task ledger root (default ~/.claude/groundwork/tasks)"),
+                       ("--audit", "gateway audit log (default ~/.claude/groundwork/telemetry/gateway-audit.jsonl)"),
+                       ("--events", "telemetry file"), ("--tool-events", "per-tool-call telemetry file"),
+                       ("--out", "output directory (default ~/.claude/groundwork/reports)"), ("--now", "reference date YYYY-MM-DD")):
+        arch.add_argument(flag, help=text)
     s = sub.add_parser("schedule", help="set the launchd schedule")
     s.add_argument("frequency", choices=FREQS)
     s.add_argument("--hour", type=int, help="hour of day, 0-23 (default 8)")
@@ -864,11 +1274,16 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "generate":
         res = generate(args)
+        if args.architecture_html:
+            res["written"].append(generate_architecture(args))
         for w in res["written"]:
             print(w)
         # tool-call line first: setup.sh shows `generate | tail -1`, which must stay the records= summary line
         print(f"tool_calls={res['tool_calls']} tool_lines={res['tool_stats']['lines']} tool_skipped={res['tool_stats']['malformed']}")
         print(f"records={res['records']} buckets={res['buckets']} skipped={res['stats']['malformed']}")
+        return 0
+    if args.cmd == "architecture":
+        print(generate_architecture(args))
         return 0
     if args.cmd == "schedule":
         print(json.dumps(schedule(args.frequency, args.hour)))

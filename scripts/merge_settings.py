@@ -14,8 +14,9 @@ the file wholesale — only adds/updates the specific keys Groundwork owns:
     groundwork_brief.py three times, see BRIEF_EVENTS) if not already
     present (matched by command string, so re-running never duplicates). A task-gate
     entry left by an older install under an event no longer listed is removed.
-  - permissions.deny: adds Groundwork's destructive-command deny patterns, skipping
-    any already present.
+  - permissions.deny / permissions.ask / permissions.allow: adds every rule of the central
+    policy (policy/groundwork-policy.json) that is not already present; the rules it adds are
+    recorded in the ownership sidecar so unmerge removes only those.
   - env.GATEGUARD_EXEMPT_GLOBS / env.NODE_USE_SYSTEM_CA: set only if the user hasn't
     already set that specific key to something else (never clobbers a user override).
   - env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: ONLY with --agent-teams, and only if
@@ -39,22 +40,40 @@ AND the current value still matches — never from value-equality alone. This is
 general settings-ownership framework: it exists for this one collision-prone key.
 
 Usage: python3 merge_settings.py [--agent-teams] [path to settings.json]
-       (default path: ~/.claude/settings.json)
+       (default path: $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json)
+
+Hook and statusLine commands name the config directory: `~/.claude` when CLAUDE_CONFIG_DIR is unset or points
+there, otherwise the absolute CLAUDE_CONFIG_DIR, so an install into another config directory runs its own hooks.
 """
 import json
 import os
-import stat
 import sys
 from pathlib import Path
 
-PUSH_CMD = "python3 ~/.claude/hooks/block_protected_push.py"
-REVIEW_CMD = "python3 ~/.claude/hooks/require_material_review.py"
-SNAPSHOT_CMD = "python3 ~/.claude/hooks/groundwork_session_snapshot.py"
-TELEMETRY_CMD = "python3 ~/.claude/hooks/groundwork_telemetry.py"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from groundwork_policy import (  # noqa: E402,F401  (re-exported for unmerge_settings.py)
+    CONFIG_PREFIX,
+    DEFAULT_CONFIG_DIR,
+    LEGACY_DENY,
+    PolicyError,
+    add_policy_rules,
+    load_policy,
+    ownership_path,
+    read_owned,
+    record_added,
+    write_atomic,
+    write_owned,
+)
+
+
+PUSH_CMD = f"python3 {CONFIG_PREFIX}/hooks/block_protected_push.py"
+REVIEW_CMD = f"python3 {CONFIG_PREFIX}/hooks/require_material_review.py"
+SNAPSHOT_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_session_snapshot.py"
+TELEMETRY_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_telemetry.py"
 # Task tracking (openspec/changes/add-task-lifecycle-gate/): one script on four events. UserPromptSubmit records the
 # task; PreToolUse asks the owner before a sensitive action (matcher "" so a new tool cannot slip past); PostToolUse
 # and PostToolUseFailure record evidence. Older installs also registered UserPromptExpansion; merge removes it.
-TASK_GATE_CMD = "python3 ~/.claude/hooks/groundwork_task_gate.py"
+TASK_GATE_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_task_gate.py"
 TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("UserPromptSubmit", None, 30, "Groundwork task intake..."),
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
@@ -64,38 +83,67 @@ TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
 RETIRED_TASK_GATE_EVENTS = ("UserPromptExpansion",)
 # Reply format check (feature 6 of openspec/changes/core-evidence-continuity): a format reminder at prompt time and
 # a once-only check of the final reply at Stop.
-REPLY_CHECK_CMD = "python3 ~/.claude/hooks/groundwork_reply_check.py"
+REPLY_CHECK_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_reply_check.py"
 REPLY_CHECK_EVENTS = (  # (event, timeout seconds, status message)
     ("UserPromptSubmit", 5, "Groundwork reply format reminder..."),
     ("Stop", 10, "Checking Groundwork reply format..."),
 )
 # Per-task brief (feature 3 of openspec/changes/core-evidence-continuity): reload at session start, snapshot before
 # compaction and after tool-using turns, and one request per session for Goal/Next step.
-BRIEF_CMD = "python3 ~/.claude/hooks/groundwork_brief.py"
+BRIEF_CMD = f"python3 {CONFIG_PREFIX}/hooks/groundwork_brief.py"
 BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("SessionStart", 10, "Loading Groundwork task brief..."),
     ("PreCompact", 10, "Saving Groundwork task brief..."),
     ("Stop", 10, "Updating Groundwork task brief..."),
 )
-STATUSLINE_CMD = "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"
+STATUSLINE_CMD = f"python3 {CONFIG_PREFIX}/groundwork/bin/groundwork_statusline.py"
 STATUSLINE_VALUE = {"type": "command", "command": STATUSLINE_CMD}
+GROUNDWORK_HOOK_CMDS = (PUSH_CMD, REVIEW_CMD, SNAPSHOT_CMD, TELEMETRY_CMD, TASK_GATE_CMD, REPLY_CHECK_CMD, BRIEF_CMD)
+
+
+def default_form(command: str) -> str:
+    """The same command as written for the default config directory."""
+    return command.replace(f"python3 {CONFIG_PREFIX}/", f"python3 {DEFAULT_CONFIG_DIR}/", 1)
+
+
+def drop_default_forms(data: dict) -> list[str]:
+    """Outside the default config directory, remove Groundwork hook and statusLine entries that still name
+    `~/.claude` (for example in a settings.json copied from it); return what was removed."""
+    if CONFIG_PREFIX == DEFAULT_CONFIG_DIR:
+        return []
+    removed = []
+    hooks = data.get("hooks")
+    if isinstance(hooks, dict):
+        for command in GROUNDWORK_HOOK_CMDS:
+            stale = default_form(command)
+            for event in list(hooks):
+                if drop_command(hooks, event, stale):
+                    removed.append(f"hooks.{event}: removed {stale}")
+    if data.get("statusLine") == {"type": "command", "command": default_form(STATUSLINE_CMD)}:
+        del data["statusLine"]
+        removed.append(f"statusLine: removed {default_form(STATUSLINE_CMD)}")
+    return removed
 # Built-in Claude Code output style (code.claude.com/docs/en/output-styles) that leads with the
 # result and drops preamble/narration/recaps, while keeping full detail for anything needed to act
 # safely (errors, failing tests, security warnings, destructive-action confirmations). Case-sensitive.
 OUTPUT_STYLE_VALUE = "Concise"
 
-GROUNDWORK_DENY = [
-    "Bash(sudo *)",
-    "Bash(rm -rf /*)",
-    "Bash(rm -rf ~*)",
-    "Bash(chmod -R 777 *)",
-    "Bash(chmod 777 *)",
-    "Bash(git push --force*)",
-    "Bash(git push -f *)",
-    "Bash(dd *)",
-    "Bash(mkfs*)",
-    "Bash(diskutil erase*)",
-]
+# Permission rules come from the central policy (policy/groundwork-policy.json, scripts/groundwork_policy.py), never
+# from this file. A missing or invalid policy stops merge and unmerge before anything is written.
+try:
+    POLICY = load_policy()
+    POLICY_ERROR = None
+except PolicyError as _e:
+    POLICY, POLICY_ERROR = None, str(_e)
+GROUNDWORK_DENY = list(POLICY["deny"]) if POLICY else []
+
+
+def require_policy(policy: dict | None = None) -> dict:
+    policy = policy or POLICY
+    if policy is None:
+        raise SystemExit(f"Groundwork policy: {POLICY_ERROR}")
+    return policy
+
 
 GROUNDWORK_ENV_DEFAULTS = {
     "GATEGUARD_EXEMPT_GLOBS": "**/*.md,**/*.txt,**/*.rst",
@@ -106,52 +154,6 @@ GROUNDWORK_ENV_DEFAULTS = {
 
 AGENT_TEAMS_ENV = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 PROFILE_ENV = "GROUNDWORK_PROFILE"  # machine-specific label recorded by telemetry; set via --profile, never shipped
-
-
-def write_atomic(path: Path, text: str) -> None:
-    """Write via a temp file + os.replace so a crash mid-write never truncates settings.json. An existing file keeps
-    its permission bits: the temp file is created with them before any content is written, so a settings.json the
-    user restricted to 0600 (it can hold tokens in `env`) is never widened (2026-10-12 security scan, F13)."""
-    tmp = path.with_name(path.name + ".groundwork.tmp")
-    try:
-        mode = stat.S_IMODE(path.stat().st_mode)
-    except FileNotFoundError:
-        mode = None
-    if mode is None:
-        tmp.write_text(text)
-    else:
-        tmp.unlink(missing_ok=True)  # a temp file left by a crash keeps its old mode under O_CREAT
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-    os.replace(tmp, path)
-
-
-def ownership_path(settings_path: Path) -> Path:
-    """Sidecar file path for the outputStyle-ownership record, colocated next to the settings
-    file it tracks (never under CLAUDE_CONFIG_DIR/groundwork — that directory can be removed
-    entirely before unmerge runs during uninstall, and a per-directory location would also let
-    unrelated settings.json files share one record in tests). One settings.json, one sidecar."""
-    return settings_path.with_name(settings_path.name + ".groundwork-owned.json")
-
-
-def read_owned(owned_path: Path) -> dict:
-    if not owned_path.exists():
-        return {}
-    try:
-        data = json.loads(owned_path.read_text())
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def write_owned(owned_path: Path, owned: dict) -> None:
-    """Empty record -> delete the sidecar entirely, so uninstall leaves no stray file behind."""
-    if owned:
-        write_atomic(owned_path, json.dumps(owned, indent=2) + "\n")
-    elif owned_path.exists():
-        owned_path.unlink()
 
 
 def hook_entry(command: str, status_message: str, matcher: str | None = None, timeout: int | None = None) -> dict:
@@ -215,12 +217,15 @@ def parse_args(argv: list[str]) -> tuple[bool, Path]:
         else:
             path = Path(arg)
     if path is None:
-        path = Path(os.path.expanduser("~/.claude/settings.json"))
+        path = Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or DEFAULT_CONFIG_DIR)) / "settings.json"
     return agent_teams, path
 
 
-def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> list[str]:
-    """Apply Groundwork's additive merge to a settings dict in place; return the change list."""
+def merge(data: dict, agent_teams: bool = False, profile: str | None = None, policy: dict | None = None,
+          added: dict | None = None) -> list[str]:
+    """Apply Groundwork's additive merge to a settings dict in place; return the change list. `added`, when given, is
+    filled with the policy rules that were absent and got added ({list: [rules]})."""
+    policy = require_policy(policy)
     changed = []
     if profile:
         env0 = data.setdefault("env", {})
@@ -228,6 +233,7 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> 
             env0[PROFILE_ENV] = profile
             changed.append(f"env.{PROFILE_ENV}={profile}")
 
+    changed += drop_default_forms(data)
     hooks = data.setdefault("hooks", {})
 
     pre = hooks.setdefault("PreToolUse", [])
@@ -280,12 +286,10 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> 
             drop_command(hooks, event, TASK_GATE_CMD)
             changed.append(f"hooks.{event}: removed retired groundwork_task_gate.py entry")
 
-    permissions = data.setdefault("permissions", {})
-    deny = permissions.setdefault("deny", [])
-    for rule in GROUNDWORK_DENY:
-        if rule not in deny:
-            deny.append(rule)
-            changed.append(f"permissions.deny: {rule}")
+    rule_changes, rules_added = add_policy_rules(data, policy)
+    changed += rule_changes
+    if added is not None:
+        added.update(rules_added)
 
     env = data.setdefault("env", {})
     for key, value in GROUNDWORK_ENV_DEFAULTS.items():
@@ -323,16 +327,19 @@ def main() -> None:
         if text:
             data = json.loads(text)
 
-    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"])
+    added: dict = {}
+    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"], added=added)
     write_atomic(path, json.dumps(data, indent=2) + "\n")
 
+    owned_path = ownership_path(path)
+    owned = read_owned(owned_path)
     if any(c.startswith("outputStyle=") for c in changed):
         # merge() just set outputStyle because the key was absent -> Groundwork owns this
         # write; record it so unmerge can later prove ownership instead of guessing from value.
-        owned_path = ownership_path(path)
-        owned = read_owned(owned_path)
         owned["outputStyle"] = data["outputStyle"]
-        write_owned(owned_path, owned)
+    # Rules added because they were absent: unmerge removes only these, plus the 2.6 deny rules (LEGACY_DENY).
+    record_added(owned, added)
+    write_owned(owned_path, owned)
 
     if changed:
         print(f"Updated {path}:")

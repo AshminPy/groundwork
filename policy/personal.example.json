@@ -1,0 +1,14 @@
+{
+  "about": "Personal policy layer. Copy to ~/.claude/groundwork/policy.personal.json and edit. It only adds to the company base: extra deny, ask or allow rules, and the hooks and plugins you accept. A rule already in a different base list is an error. Never copied into managed settings.",
+  "deny": [],
+  "ask": [],
+  "allow": [],
+  "approved": {
+    "hooks": [
+      "my-hook.sh"
+    ],
+    "plugins": [
+      "my-plugin@my-marketplace"
+    ]
+  }
+}

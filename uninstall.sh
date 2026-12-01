@@ -2,7 +2,8 @@
 # Groundwork uninstaller.
 #
 # Removes only what Groundwork added:
-#   - ~/.claude/rules/groundwork/ (the rule files), ~/.claude/groundwork/playbooks/ and VERSION
+#   - the groundwork-workflows plugin, the groundwork marketplace and the groundwork-gateway MCP server
+#   - ~/.claude/rules/groundwork/ (the rule files), ~/.claude/groundwork/playbooks/, workflows/, gateway/ and VERSION
 #     (telemetry records under ~/.claude/groundwork/telemetry/ — including Routines' own run
 #      history, routines.jsonl — dashboards under reports/, and investigation-continuity notes
 #      under investigations/, and task briefs under briefs/ are all kept — they are your data; the launchd report job
@@ -69,9 +70,16 @@ doc_drift"
     fi
   done <<< "$routine_names"
 fi
-rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/bin"
+if command -v claude >/dev/null 2>&1; then
+  claude plugin uninstall groundwork-workflows@groundwork --scope user >/dev/null 2>&1 || true
+  claude plugin marketplace remove groundwork >/dev/null 2>&1 || true
+  claude mcp remove groundwork-gateway --scope user >/dev/null 2>&1 || true
+fi
+rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/workflows" "$CLAUDE_DIR/groundwork/bin" "$CLAUDE_DIR/groundwork/gateway"
 rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/groundwork/VERSION" \
+      "$CLAUDE_DIR/groundwork/policy.json" \
+      "$CLAUDE_DIR/groundwork/managed-settings.json" \
       "$CLAUDE_DIR/groundwork/env" \
       "$CLAUDE_DIR/hooks/block_protected_push.py" \
       "$CLAUDE_DIR/hooks/require_material_review.py" \
@@ -136,4 +144,9 @@ else
   rmdir "$CLAUDE_DIR/groundwork" 2>/dev/null || true
 fi
 python3 "$HERE/scripts/unmerge_settings.py" "${UNMERGE_ARGS[@]+"${UNMERGE_ARGS[@]}"}" "$CLAUDE_DIR/settings.json"
+if [ "$(uname -s)" = "Darwin" ]; then MANAGED="/Library/Application Support/ClaudeCode/managed-settings.json"; else MANAGED="/etc/claude-code/managed-settings.json"; fi
+if [ -f "$MANAGED" ]; then
+  echo "A managed-settings file exists at $MANAGED (installed by you with sudo). Remove it yourself if it holds only the Groundwork deny list:"
+  echo "  sudo rm \"$MANAGED\""
+fi
 echo "Done. ECC and OpenSpec were left untouched — see README.md if you want to remove those too."

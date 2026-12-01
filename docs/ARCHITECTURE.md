@@ -27,19 +27,21 @@ Groundwork → the governance layer. Rule files loaded into every session's
              context (five — engineering-workflow, architecture-quality,
              evidence-policy, task-routing, output-contract; unchanged count
              since 1.5.1); hooks that enforce or inject what the rules can
-             only ask for (four — push guard, review gate, session snapshot,
-             telemetry; also unchanged in count since 1.5.1).
+             only ask for (seven — push guard, review gate, session snapshot,
+             telemetry, task gate, reply check, task brief).
 ```
 
 Groundwork does not replace any upstream project's job. It exists because, tested plainly, neither ECC nor OpenSpec on its own reliably makes an agent plan, design for change, test against the real runtime, review, and honestly report completion for a request that doesn't spell every step out. See [VALIDATION.md](VALIDATION.md) for the actual tests that established this.
 
 **Upstream versions, verified 2026-09-28**: ECC installs via `claude plugin marketplace add affaan-m/ECC#$ECC_REF` + `claude plugin install ecc@ecc` (`install.sh`) — a `git clone` of ECC's GitHub repository through Claude Code's own plugin mechanism, **not npm**. Through Groundwork 2.0, this floated ECC's `main` branch unpinned: each fresh install or `claude plugin update ecc@ecc` resolved to whatever commit was HEAD on `main` at that moment, which at 2.0's verification time resolved to `2.2.2` (68 agents, 386 skills per `claude plugin details ecc@ecc`). **As of Groundwork 2.1, ECC installs pinned to a specific, previously-tested ref** (`v2.2.1` by default; override per-machine with `GROUNDWORK_ECC_REF`) — see the `dependency-pinning` OpenSpec capability and `docs/VALIDATION.md`'s 2.1.0 entry for the live-verification evidence. A published npm package `ecc-universal@2.2.1` (286 skills) also exists, but Groundwork does not install it or depend on it in any way — an earlier draft of this document conflated the two; see `openspec/changes/groundwork-2-enterprise-sre/design.md` §A.6 for that correction and evidence. OpenSpec, by contrast, genuinely installs from npm (`npm install -g @fission-ai/openspec@latest`) and was `1.13.2` as of the same date (Groundwork's own compatibility testing was last done against `1.12.0`); `openspec list --json`/`openspec status --all --json`, which Groundwork's continuation design depends on, are confirmed present and current through `1.13.2`. `setup.sh --verify`/`--doctor` reports the installed OpenSpec version next to the version last verified here, and the installed ECC plugin version against the `#ref` pin (no live network call in either case, so drift is visible without adding a network dependency to every install run).
 
-## The three rules
+## Workflow, architecture and evidence rules
+
+Three of the five rules; `task-routing.md` and `output-contract.md` are described under Task routing below.
 
 | File | Owns |
 |---|---|
-| `rules/engineering-workflow.md` | Tier classification (TRIVIAL / STANDARD / MATERIAL); the execution order UNDERSTAND → DESIGN → IMPLEMENT → TEST → INDEPENDENT REVIEW → FIX MUST FIX → VERIFY → RUNTIME VALIDATE → REPORT; the state table for existing projects; the completion status block; the six owner-decision triggers (autonomy); §6 execution model (main session / subagents / Agent Teams); §7 continuation procedure |
+| `rules/engineering-workflow.md` | Tier classification (TRIVIAL / STANDARD / MATERIAL); the execution order UNDERSTAND → DESIGN → IMPLEMENT → TEST → INDEPENDENT REVIEW → FIX MUST FIX → VERIFY → RUNTIME VALIDATE → REPORT; the state table for existing projects; the completion facts (reported in prose; the STATUS layout only on request); the six owner-decision triggers (autonomy); §6 execution model (main session / subagents / Agent Teams); §7 continuation procedure |
 | `rules/architecture-quality.md` | The governing design principle; quality dimensions as decision criteria; the pre-MATERIAL questions; the variation-point rule; no abstraction without a reason |
 | `rules/evidence-policy.md` | Evidence priority; VERIFIED / UNVERIFIED / ASSUMPTION / INFERENCE / CONFLICTING EVIDENCE / UNKNOWN / RUNTIME VALIDATION REQUIRED (extended 2.0 — see CHANGELOG); the six-field DECISION record; source rules; the validation ladder; the completion-evidence table; the RCA rule (now requires UNKNOWN/CONFLICTING EVIDENCE rather than a softened guess when the chain doesn't support a cause); repository-wins-over-memory |
 
@@ -47,7 +49,7 @@ Every line in these files is paid in every session (Claude Code loads `~/.claude
 
 ## Task routing (additive layer, 1.2.0)
 
-`rules/task-routing.md` is a fourth always-loaded rule (~45 lines). It classifies each substantive request into one of ten categories, applies the material-ambiguity test, and tells Claude to read exactly one playbook from `~/.claude/groundwork/playbooks/` — a directory deliberately outside `~/.claude/rules/`, so Claude Code never auto-loads playbooks and each task pays for one ~40–60-line file only. The engineering categories still run inside the request lifecycle below (tiers, OpenSpec, review gate, completion block); the router only decides which workflow shape and answer shape apply. `rules/output-contract.md` is the fifth always-loaded rule (~25 lines): the three-layer answer shape every playbook inherits — plain main response, `Technical details`, `Evidence & references` — with the omit-empty, honest-validation and no-debug-lines rules stated once. On any conflict the pre-existing rule wins. Routing and output shape are advisory (rule text); it is validated structurally by `tests/test_playbooks.py` and behaviourally by `scripts/check_routing.py`.
+`rules/task-routing.md` is a fourth always-loaded rule (~40 lines). It classifies each substantive request into one of ten categories, applies the material-ambiguity test, and tells Claude to read exactly one playbook from `~/.claude/groundwork/playbooks/` — a directory deliberately outside `~/.claude/rules/`, so Claude Code never auto-loads playbooks and each task pays for one ~40–60-line file only. The engineering categories still run inside the request lifecycle below (tiers, OpenSpec, review gate, completion block); the router only decides which workflow shape and answer shape apply. `rules/output-contract.md` is the fifth always-loaded rule (~60 lines): the compact answer shape every playbook inherits — a one-line result, at most three key points, one `Evidence` section, an optional `Next:` line and the `Harness metadata` line — with the omit-empty, honest-validation and no-debug-lines rules stated once. On any conflict the pre-existing rule wins. Routing and output shape are advisory (rule text); it is validated structurally by `tests/test_playbooks.py` and behaviourally by `scripts/check_routing.py`.
 
 ## Harness metadata and telemetry (1.3.x)
 
@@ -100,7 +102,7 @@ Every line in these files is paid in every session (Claude Code loads `~/.claude
         │              → deploy / live-validate if in scope
         └────────────────┬─────────┘
                           ▼
-              COMPLETION STATUS block
+              completion facts, in prose
    Code / Tests / Reviewed / Merged / Deployed / Live validated
       → COMPLETE / PARTIAL / BLOCKED / PLANNED / FAILED
 ```
@@ -160,7 +162,7 @@ On every `Stop` event:
 4. None found → block, naming the change and what's missing (unchanged from 1.x).
 5. **(2.0)** One or more found → for each, look for its own `REVIEW RESULT` block (`output-contract.md`) in its tool result. If the *most recent* reviewer subagent's own result reports `Must-fix: 0` and `Reviewed:` equals the current content fingerprint (`groundwork task fingerprint`, the task ledger's fingerprint) → allow. No parseable block, no `Reviewed:`, or a different fingerprint (the code changed after the review) → block with both fingerprints. If it reports `Must-fix: N > 0` → block, naming the count and whether a follow-up edit and a validation re-run (`groundwork_telemetry.py`'s own `TEST_CMD` pattern, reused) have been observed since — an edit and a re-test are not, by themselves, sufficient; only a *further*, fresh review-shaped call whose own result reports zero remaining findings clears the gate, because the check always evaluates the transcript's most recent review verdict.
 
-Claude Code stops re-running any Stop hook after 8 consecutive blocks, so the gate can never trap a session. Fails open only when the guard itself cannot run (no git, no `openspec/` directory, unreadable transcript, or a working tree that cannot be fingerprinted). A missing or unparseable review result blocks with a correctable message. Reviewer *selection* is untouched; the gate proves that a fresh-context reviewer subagent reported a verdict on exactly the current code, not that the review was thorough or that the fix is correct.
+Claude Code stops re-running any Stop hook after 8 consecutive blocks, so the gate can never trap a session. Allows without a review only when there is nothing to gate (no git, no `openspec/` directory, no complete uncommitted change, or an internal error before that is known). It fails closed on everything else: an unreadable transcript blocks unless the task ledger holds review evidence that clears the current code, and a working tree that cannot be fingerprinted blocks. The `gh pr create` check likewise refuses when the transcript or review evidence cannot be read, leaving a draft PR possible. A missing or unparseable review result blocks with a correctable message. Reviewer *selection* is untouched; the gate proves that a fresh-context reviewer subagent reported a verdict on exactly the current code, not that the review was thorough or that the fix is correct.
 
 ## `groundwork_session_snapshot.py` — what continuation is built on
 
@@ -191,7 +193,7 @@ Every Groundwork capability has exactly one owner. No two components define the 
 | Telemetry | Groundwork (`hooks/groundwork_telemetry.py`) | Unchanged |
 | Health dashboard | Groundwork (`scripts/groundwork_report.py`) | Unchanged |
 | Installer/upgrade/rollback | Groundwork (`install.sh`/`setup.sh`) | Strengthened 2.0: corrected Node floor, enforced in `install.sh` itself |
-| ECC install/curation policy | Groundwork (`install.sh`, documented in `ecc-capability-policy`) | Corrected 2.0: ECC installs unpinned from GitHub `main` (pinned since 2.1, see below); no upstream curation mechanism exists on this install path, so the full catalog ships, governed only by `hook_profile` and whole-plugin disable |
+| ECC install/curation policy | Groundwork (`install.sh`, documented in `ecc-capability-policy`) | ECC installs pinned to a tested ref (`v2.2.1` by default, `GROUNDWORK_ECC_REF` overrides; unpinned through 2.0); no upstream curation mechanism exists on this install path, so the full catalog ships, governed only by `hook_profile` and whole-plugin disable |
 | Repository-understanding discovery | Groundwork (`playbooks/implement.md`/`deploy.md`/`design.md`) | New 2.0: one shared, proportional discovery checklist referenced by all three, not restated |
 | Builder execution roles | Groundwork (`rules/engineering-workflow.md` §6) | New 2.0: four dynamic personas (Infrastructure/Platform/Delivery/Application Engineer) — never a permanent `.claude/agents/*.md` file |
 | Presentation/output-style truth | Groundwork (`rules/output-contract.md`'s truth/style invariant + `playbooks/document.md`) | New 2.0: a native output style may change tone/format, never Groundwork's evidence or completion rules |
@@ -224,6 +226,44 @@ The Integration Catalog (`scripts/groundwork_integrations.py`) tells a session w
 - **UNAVAILABLE, never displayed** — review/MUST-FIX state (recomputed per-Stop-event by `hooks/require_material_review.py`, never persisted anywhere), role/persona (a prompt-level convention only, no data source), and evidence-label counts (VERIFIED/UNVERIFIED/etc. are prose, never parsed or stored). No amount of demand for these fields creates a source for them; adding one is future work, not something this statusLine infers.
 
 Session isolation follows the same rule as everywhere else in this document: `session_id` (stable across resumes, present on every telemetry record already) is the sole authoritative session identifier — never a single shared "current state" file. Integration Catalog readiness is the one exception, and deliberately so: it reflects machine/credential state (is `gh` authenticated right now), not task/session state, so one shared cache file is correct there. Full rationale, the bounded-scan trade-off, and the VERSION/`## Unreleased` versioning note: `openspec/changes/archive/*-add-statusline/design.md` (once archived) or `openspec/changes/add-statusline/design.md` while active.
+
+## State engine, progress tracker, War Room and knowledge repository (GW-1)
+
+Change record: `openspec/changes/gw-1-groundwork-unified-cloudops-platform-engineering/` (design.md D1-D10). Each
+component has one owner and reads or writes the existing task ledger; none adds a second store, a daemon or a framework.
+
+```mermaid
+flowchart LR
+    subgraph Ledger["Task ledger: <config dir>/groundwork/tasks/<project key>/"]
+        T[KEY.json tasks]
+        R[runs/*.json + transitions.jsonl]
+        P[plans/*.json]
+        W[warroom/<room>/]
+    end
+    E[hooks/groundwork_engine.py<br/>groundwork workflow] -->|writes| R
+    E -->|writes| P
+    G[hooks/groundwork_task_gate.py<br/>require_material_review.py] -->|evidence, per-role reviews| T
+    E -->|reads completion check| T
+    PR[hooks/groundwork_progress.py<br/>groundwork progress] -->|reads| R
+    PR -->|reads| T
+    PR -->|reads| TM[openspec tasks.md]
+    PR --> SL[statusline segment]
+    PR --> PANE[plugins/groundwork-progress-pane]
+    WR[warroom/server.py] -->|writes| W
+    WR -->|claude -p per role, GROUNDWORK_WORKER=1| CC[Claude Code sessions]
+    K[scripts/groundwork_knowledge.py] -->|validates| KR[(private knowledge repository)]
+```
+
+| Component | Owns | Doc | Status |
+|---|---|---|---|
+| State engine | run and step state, plans, claims, gates, transition log | [STATE-ENGINE.md](STATE-ENGINE.md) | implemented and tested; dispatch and reconcile planned |
+| Project identity | one ledger per repository across linked worktrees (git common dir) | [TASK-LIFECYCLE.md](TASK-LIFECYCLE.md#where-state-lives) | implemented and tested |
+| Per-role review | `code` and `security` review evidence, fail closed | [TASK-LIFECYCLE.md](TASK-LIFECYCLE.md#per-role-review) | implemented and tested |
+| Progress tracker and pane | nothing (read-only views) | [STATE-ENGINE.md](STATE-ENGINE.md#progress-tracker) | implemented and tested; pane verified in the terminal |
+| War Room | `warroom/<room>/` in the ledger | [WAR-ROOM.md](WAR-ROOM.md) | implemented and tested; owner approval pending |
+| Knowledge repository | schemas and template here; content in a private repository | [intelligence/README.md](../intelligence/README.md#company-knowledge-repository) | layout and validation implemented; resolver and validator execution planned |
+| Gateway hardening | Secret kinds denied in every spelling, optional cluster CA pin, read-only demo identity | [PERMISSIONS.md](PERMISSIONS.md#boundaries-added-in-gw-1) | implemented and tested |
+| Credential deny rules | policy file rules follow `CLAUDE_CONFIG_DIR` | [PERMISSIONS.md](PERMISSIONS.md#boundaries-added-in-gw-1) | implemented and tested |
 
 ## Autonomy — when Groundwork asks versus proceeds
 

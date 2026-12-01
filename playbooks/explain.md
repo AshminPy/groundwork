@@ -20,5 +20,5 @@ Make the user understand something well enough to act on it or reason about it t
 - The user can restate the idea and knows the next thing to try or read.
 
 ## Output Format
-Main response headings: **Answer** · **Why it matters** (when useful) · **Example** (when useful). Depth follows the request.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Content to cover (it collapses into the compact shape): **Answer** · **Why it matters** (when useful) · **Example** (when useful). Depth follows the request.
+Then, per `output-contract.md`: one `Evidence` section when tools ran or the answer depends on a source.

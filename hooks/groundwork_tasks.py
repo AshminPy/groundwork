@@ -108,8 +108,33 @@ def repo_key(root: str) -> str:
     return f"{slug}-{hashlib.sha256(root.encode('utf-8')).hexdigest()[:10]}"
 
 
+_PROJECT_ROOTS: dict[str, str] = {}
+
+
+def project_root(root: str) -> str:
+    """Main worktree of the repository containing work tree `root`: the parent of the git common directory when it is
+    a `.git` directory, else `root` itself (bare or separate-git-dir layouts, or no git)."""
+    root = os.path.abspath(root)
+    if root not in _PROJECT_ROOTS:
+        common = (git(root, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip()
+        proj = root
+        if common and os.path.basename(common.rstrip("/")) == ".git":
+            parent = os.path.dirname(common.rstrip("/"))
+            if os.path.isdir(parent) and os.path.realpath(parent) != os.path.realpath(root):
+                proj = os.path.abspath(parent)
+        _PROJECT_ROOTS[root] = proj
+    return _PROJECT_ROOTS[root]
+
+
 def ledger_dir(root: str) -> Path:
-    return tasks_root() / repo_key(root)
+    """One ledger per repository: every linked worktree resolves to the main worktree's ledger."""
+    return tasks_root() / repo_key(project_root(root))
+
+
+def legacy_ledger_dir(root: str) -> Path | None:
+    """The per-worktree ledger used before project identity, when it differs from ledger_dir(root)."""
+    old = tasks_root() / repo_key(root)
+    return old if old != ledger_dir(root) else None
 
 
 KEY_SAFE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,7}$")
@@ -118,6 +143,9 @@ KEY_SAFE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,7}$")
 def task_file(root: str, key: str) -> Path:
     if not KEY_SAFE.match(key or ""):
         raise ValueError(f"not a task key: {key!r}")
+    legacy = legacy_ledger_dir(root)
+    if legacy is not None and (legacy / f"{key}.json").is_file():
+        return legacy / f"{key}.json"  # this worktree's own task; the same key may name another worktree's task
     return ledger_dir(root) / f"{key}.json"
 
 
@@ -182,16 +210,16 @@ def load_task(root: str, key: str) -> dict | None:
 
 
 def load_tasks(root: str) -> list[dict]:
-    d = ledger_dir(root)
-    if not d.is_dir():
-        return []
-    out = []
-    for p in sorted(d.glob("*.json")):
-        if p.name == "repo.json":
-            continue
-        t = load_task(root, p.stem)
-        if t:
-            out.append(t)
+    dirs = [d for d in (legacy_ledger_dir(root), ledger_dir(root)) if d is not None and d.is_dir()]
+    out, seen = [], set()
+    for d in dirs:
+        for p in sorted(d.glob("*.json")):
+            if p.name == "repo.json" or p.stem in seen or not KEY_SAFE.match(p.stem):
+                continue
+            t = load_task(root, p.stem)
+            if t:
+                seen.add(p.stem)
+                out.append(t)
     out.sort(key=lambda t: t.get("created_at", 0))
     return out
 
@@ -205,7 +233,7 @@ def save_task(root: str, task: dict) -> None:
     task["history"] = task.get("history", [])[-MAX_HISTORY:]
     repo_meta = ledger_dir(root) / "repo.json"
     if not repo_meta.exists():
-        _write_json(repo_meta, {"root": os.path.abspath(root)})
+        _write_json(repo_meta, {"root": project_root(root)})
     _write_json(task_file(root, task["key"]), task)
 
 
@@ -481,6 +509,36 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     return {"action": "created", "tasks": [task], "root": root, "openspec": status}
 
 
+def create_task(root: str, key: str, title: str, tier: str, session_id: str = "", source: str = "workflow") -> dict:
+    """Record a task with the same shape as intake(), for a caller that already knows the key and tier (the workflow
+    engine). Returns the existing record when the key is already open; a closed record is kept as intake() keeps it."""
+    if tier not in (MATERIAL, STANDARD):
+        raise ValueError(f"not a tier: {tier!r}")
+    task_file(root, key)  # validates the key
+    with locked(root):
+        current = load_task(root, key)
+        if current and is_open(current):
+            return current
+        if current:
+            os.replace(task_file(root, key), ledger_dir(root) / f"{key}.closed-{int(now())}.json")
+        title = clip(title or key, 120)
+        task = {
+            "schema": SCHEMA, "key": key, "title": title, "mission": clip(title, MAX_MISSION), "tier": tier,
+            "risk": {"level": "high" if tier == MATERIAL else "low", "categories": [], "signals": []},
+            "checklist": [], "repo_root": os.path.abspath(root), "session_id": session_id, "state": OPEN,
+            "created_at": now(), "blockers": [],
+            "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
+        }
+        if tier == MATERIAL:
+            task["change"] = _new_change_name(root, key, title)
+            task["openspec_intake"] = ensure_openspec_change(root, task["change"])
+        head = (git(root, "rev-parse", "HEAD") or "").strip()
+        task["base_commit"] = head or EMPTY_TREE
+        add_history(task, "intake", f"{tier} task recorded by {clip(source, 40)}")
+        save_task(root, task)
+    return task
+
+
 def _new_change_name(root: str, key: str, title: str) -> str:
     changes = changes_root(root)
 
@@ -710,16 +768,66 @@ def record_verification(root: str, key: str, cmd: str, ok: bool, detail: str = "
     update_task(root, key, apply)
 
 
+REVIEW_ROLES = ("code", "security")
+
+
+def review_role(reviewer: str, result: dict | None = None) -> str:
+    """The role a review covers: an explicit `Role:` line in its REVIEW RESULT block, else `security` when the
+    reviewer's name says so, else `code`."""
+    role = str((result or {}).get("role") or "").strip().lower()
+    if role in REVIEW_ROLES:
+        return role
+    return "security" if "secur" in (reviewer or "").lower() else "code"
+
+
+def required_review_roles(task: dict) -> list[str]:
+    """Every review role a task needs: code always; security too when the task is security-sensitive."""
+    cats = (task.get("risk") or {}).get("categories") or []
+    return ["code", "security"] if "security" in cats else ["code"]
+
+
+def review_problems(reviews: list[dict], fp: str, required: list[str]) -> list[str]:
+    """Why the reviews do not clear the current code `fp`, or []. Per role, the latest parseable review decides: it
+    must name the current code, approve, and report Must-fix 0. A later review of another role never clears an
+    unresolved finding, and a role's MUST FIX blocks even when that role is not required."""
+    problems = []
+    parsed = [r for r in reviews if r.get("must_fix") is not None]
+    if not required and parsed:  # no role is known to be needed: the most recent review's role must clear the code
+        required = [parsed[-1].get("role") or review_role(parsed[-1].get("reviewer", ""))]
+    seen ={r.get("role") or review_role(r.get("reviewer", "")) for r in parsed}
+    for role in list(required) + sorted(seen - set(required)):
+        mine = [r for r in parsed if (r.get("role") or review_role(r.get("reviewer", ""))) == role]
+        if not mine:
+            problems.append(f"no independent review of the current code by a {role} reviewer (a foreground review "
+                            "subagent whose response ends with a REVIEW RESULT block: Verdict / Must-fix / Reviewed)")
+            continue
+        last = mine[-1]
+        bound = last.get("claimed_fp") or last.get("fp")
+        if last["must_fix"] > 0:
+            problems.append(f"the latest {role} review ({last.get('reviewer')}) reported {last['must_fix']} unresolved "
+                            "MUST FIX finding(s); fix them and get a fresh review of that role")
+        elif bound != fp or last.get("fp") != fp:
+            if role in required:
+                problems.append(f"no independent review of the current code by a {role} reviewer: the latest "
+                                f"covered {bound}, but the code is now {fp}, so that approval is stale")
+        elif last.get("verdict") != "approve":
+            problems.append(f"the latest {role} review ({last.get('reviewer')}) does not approve (verdict "
+                            f"{last.get('verdict') or 'missing'} with Must-fix 0 is contradictory)")
+    return problems
+
+
 def record_review(root: str, key: str, reviewer: str, result: dict) -> None:
     def apply(t):
         ev = t.setdefault("evidence", {})
         must_fix = result.get("must_fix")
         if must_fix is None and result.get("verdict") == "approve":
             must_fix = 0
+        role = review_role(reviewer, result)
         ev["reviews"] = (ev.get("reviews", []) + [{"reviewer": clip(reviewer, 80), "must_fix": must_fix,
-                                                   "verdict": result.get("verdict"), "ts": now(),
+                                                   "verdict": result.get("verdict"), "ts": now(), "role": role,
+                                                   "claimed_fp": result.get("reviewed"),
                                                    "fp": fingerprint(root, t)}])[-MAX_EVIDENCE:]
-        add_history(t, "review", f"{reviewer}: must_fix={must_fix}")
+        add_history(t, "review", f"{reviewer} ({role}): must_fix={must_fix}")
     update_task(root, key, apply)
 
 
@@ -748,10 +856,14 @@ def evidence_state(root: str, task: dict, plan: dict | None = None) -> dict:
             verify[cmd] = "passed" if current[-1].get("ok") else "failed"
         else:
             verify[cmd] = "stale" if runs else "not run"
-    # The latest review with a parseable result decides; one without a REVIEW RESULT block neither approves nor
-    # masks an earlier result.
-    current = [r for r in ev.get("reviews", []) if r.get("fp") == fp and r.get("must_fix") is not None]
-    return {"verify": verify, "review": current[-1]["must_fix"] if current else None}
+    # Per review role, the latest review with a parseable result decides; one without a REVIEW RESULT block neither
+    # approves nor masks an earlier result, and a review of one role never clears another role's findings.
+    reviews = ev.get("reviews", [])
+    problems = review_problems(reviews, fp, required_review_roles(task))
+    current = [r for r in reviews if r.get("fp") == fp and r.get("must_fix") is not None]
+    findings = max([r["must_fix"] for r in current] + [0])
+    review = 0 if not problems else (findings or (1 if current else None))
+    return {"verify": verify, "review": review, "review_problems": problems, "review_findings": findings}
 
 
 # ---------------------------------------------------------------------------------------------- scope
@@ -869,11 +981,7 @@ def completion_problems(root: str, task: dict, plan: dict | None = None, state: 
                    "stale": "not re-run since the code or an operation changed"}[seen]
             problems.append(f"verification `{cmd}` ({plan['sources'].get(cmd, 'plan')}) has no passing run on the "
                             f"current code ({why})")
-    if state["review"] is None:
-        problems.append("no independent review of the current code (a foreground review subagent whose response ends "
-                        "with a REVIEW RESULT block: Verdict / Must-fix)")
-    elif state["review"] > 0:
-        problems.append(f"the latest review reported {state['review']} MUST FIX finding(s); fix them and get a fresh review")
+    problems += state.get("review_problems", [])
     return problems
 
 
@@ -960,7 +1068,14 @@ def evidence_summary(root: str, task: dict, plan: dict | None = None, state: dic
         return f"{len(ev.get('verifications', []))} check run(s), {len(ev.get('reviews', []))} review(s)"
     state = state or evidence_state(root, task, plan)
     passed = sum(1 for v in state["verify"].values() if v == "passed")
-    review = "none" if state["review"] is None else f"{state['review']} must-fix"
+    if state["review"] is None:
+        review = "none"
+    elif not state.get("review_problems"):
+        review = "0 must-fix"
+    elif state.get("review_findings"):
+        review = f"{state['review_findings']} must-fix"
+    else:
+        review = "not cleared"
     return f"verify {passed}/{len(state['verify'])} passed, review {review}"
 
 

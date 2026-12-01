@@ -1,0 +1,4287 @@
+{
+  "components": [
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"commands.md: '/batch <instruction> ... Orchestrate large-scale changes across a codebase in parallel'\", \"skill list in this session: no 'batch' entry\"]",
+      "id": "capability:/batch (parallel large-scale changes)",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "/batch (parallel large-scale changes)",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: fallback-only"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/code-review-local.md: 'The command works on any plan'; ultra limits\", 'skill list: code-review', 'user rules enginee…",
+      "id": "capability:/code-review (local) and ultrareview",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "/code-review (local) and ultrareview",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: use"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"commands.md: '/security-review Analyze the changes on your current branch ... Needs an origin remote'\", \"WebFetch https://code.claude.com/docs/en/claude-secu…",
+      "id": "capability:/security-review and Claude Security plugin",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "/security-review and Claude Security plugin",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: use"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/ship-command.md 2026-11-29: 'Claude Code v2.1.330 or later'\", \"skill list in this session: ship-local, steward 'Neve…",
+      "id": "capability:/ship",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "/ship",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/ship-command.md: '/steward skips steps 1 and 2 and starts the watch'\", \"skill list: steward 'Never call it yourself'…",
+      "id": "capability:/steward",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "/steward",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/advisor.md: 'experimental'; 'Fable 5.2 requires Claude Code v2.1.321 or later'\", 'claude --help: no --advisor listed…",
+      "id": "capability:Advisor tool (owner term: 'Fable Advisor')",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Advisor tool (owner term: 'Fable Advisor')",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/agent-teams.md: 'experimental and disabled by default'\", 'echo $CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS -> 1', 'docs/AR…",
+      "id": "capability:Agent Teams (CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS)",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Agent Teams (CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS)",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"claude --help (2.1.316): '--bg, --background' and commands agents/attach/logs/respawn/rm/stop\", 'WebFetch https://code.claude.com/docs/en/agent-view.md (firs…",
+      "id": "capability:Background agents (agent view, claude --bg)",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Background agents (agent view, claude --bg)",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/sandboxing.md: 'off by default'; 'What runs outside the sandbox' list\", '~/.claude/settings.json keys: no sandbox']",
+      "id": "capability:Bash sandboxing",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Bash sandboxing",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch claude.com/blog/sheets-whiteboards-data 2026-11-29: 'generally available as Claude Data'; 'turns on by default on November 20, 2026'\", 'WebSearch sn…",
+      "id": "capability:Claude Data",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Claude Data",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch support.claude.com article 18324319 2026-11-29: 'available in beta on Pro, Max, Ultra, Team, and Enterprise plans'\", 'WebFetch claude.com/blog/sheet…",
+      "id": "capability:Claude Whiteboards",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Claude Whiteboards",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/code-mode.md: 'experimental and off by default'; 'v2.1.323 or later'; not the Desktop app\", '~/.claude/settings.json…",
+      "id": "capability:Code Mode",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Code Mode",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: fallback-only"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/workflows.md: 'available on all paid plans'; limits table\", '~/.claude/settings.json keys include skipWorkflowUsageW…",
+      "id": "capability:Dynamic workflows (/workflows, ultracode)",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Dynamic workflows (/workflows, ultracode)",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://modelcontextprotocol.io/specification/versioning 2026-11-29: 'current protocol version is 2026-07-28'; handshake revisions '2025-11-25 and e…",
+      "id": "capability:MCP spec and SDK versions",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "MCP spec and SDK versions",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: use"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"ls '/Library/Application Support/ClaudeCode/' -> No such file or directory\", \"WebFetch https://code.claude.com/docs/en/plugins/org.md: server-managed 'Requir…",
+      "id": "capability:Managed settings (endpoint and server-managed)",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Managed settings (endpoint and server-managed)",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "['WebSearch 2026-11-29: eWeek, Business Today, Gigazine on Reflect launch July 2026 (secondary)', \"commands.md: '/recap Generate a one-line summary of the curr…",
+      "id": "capability:Monthly recap (Reflect) and reporting",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Monthly recap (Reflect) and reporting",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/pr-steward.md: 'public beta on Team and Enterprise plans'\"]",
+      "id": "capability:PR Steward / Claude Ship (org agents)",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "PR Steward / Claude Ship (org agents)",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: unavailable-unverified"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "['claude plugin --help', 'claude plugin marketplace list; claude plugin list', 'WebFetch https://code.claude.com/docs/en/plugins/org.md control matrix']",
+      "id": "capability:Plugins and marketplaces",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Plugins and marketplaces",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: use"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "[\"WebFetch https://code.claude.com/docs/en/routines.md: 'research preview'; limits table\", \"WebFetch https://code.claude.com/docs/en/desktop-scheduled-tasks.md…",
+      "id": "capability:Routines / scheduled tasks (cloud, Desktop local, /loop)",
+      "inputs": [],
+      "installed_scope": "Claude Code product",
+      "kind": "capability",
+      "layer": 1,
+      "name": "Routines / scheduled tasks (cloud, Desktop local, /loop)",
+      "origin": "native",
+      "outputs": [],
+      "permissions": [
+        "availability: see registry",
+        "integration: optional"
+      ],
+      "purpose": "",
+      "source": "docs/capabilities.json",
+      "status": "implemented",
+      "trigger": "native Claude Code feature"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "groundwork_tasks"
+      ],
+      "evidence": "hooks/groundwork_engine.py",
+      "id": "engine:groundwork_engine",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "engine",
+      "layer": 2,
+      "name": "groundwork_engine",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork workflow state engine (openspec/changes/cloudops-platform-mvp/, section 9).",
+      "source": "hooks/groundwork_engine.py",
+      "status": "implemented",
+      "trigger": "`groundwork workflow ...` and the task-gate hook"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [
+        "git"
+      ],
+      "evidence": "hooks/block_protected_push.py; wired in scripts/merge_settings.py merge()",
+      "id": "hook:block_protected_push",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook",
+      "layer": 2,
+      "name": "block_protected_push",
+      "origin": "Groundwork",
+      "outputs": [
+        "allow / ask / deny decision on the tool call"
+      ],
+      "permissions": [
+        "runs as the engineer, no extra credential"
+      ],
+      "purpose": "PreToolUse hook (matcher: Bash) — deny `git push` to protected branches and force-pushes.",
+      "source": "hooks/block_protected_push.py",
+      "status": "implemented",
+      "trigger": "PreToolUse(matcher='Bash')"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [
+        "git",
+        "groundwork_shared",
+        "groundwork_telemetry"
+      ],
+      "evidence": "hooks/groundwork_brief.py; wired in scripts/merge_settings.py merge()",
+      "id": "hook:groundwork_brief",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook",
+      "layer": 2,
+      "name": "groundwork_brief",
+      "origin": "Groundwork",
+      "outputs": [
+        "can block the turn from finishing",
+        "context injected into the session",
+        "~/.claude/groundwork/briefs",
+        "~/.claude/groundwork/briefs/.asked",
+        "~/.claude/groundwork/telemetry/events.jsonl"
+      ],
+      "permissions": [
+        "runs as the engineer, no extra credential"
+      ],
+      "purpose": "SessionStart / PreCompact / Stop hook — per-task brief that survives compaction and new sessions.",
+      "source": "hooks/groundwork_brief.py",
+      "status": "implemented",
+      "trigger": "PreCompact; SessionStart; Stop"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [
+        "git",
+        "groundwork_shared",
+        "groundwork_telemetry"
+      ],
+      "evidence": "hooks/groundwork_reply_check.py; wired in scripts/merge_settings.py merge()",
+      "id": "hook:groundwork_reply_check",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook",
+      "layer": 2,
+      "name": "groundwork_reply_check",
+      "origin": "Groundwork",
+      "outputs": [
+        "can block the turn from finishing",
+        "context injected into the session"
+      ],
+      "permissions": [
+        "runs as the engineer, no extra credential"
+      ],
+      "purpose": "UserPromptSubmit / Stop hook — enforces the reply format of output-contract.md.",
+      "source": "hooks/groundwork_reply_check.py",
+      "status": "implemented",
+      "trigger": "Stop; UserPromptSubmit"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [
+        "git",
+        "groundwork_shared",
+        "groundwork_tasks"
+      ],
+      "evidence": "hooks/groundwork_session_snapshot.py; wired in scripts/merge_settings.py merge()",
+      "id": "hook:groundwork_session_snapshot",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook",
+      "layer": 2,
+      "name": "groundwork_session_snapshot",
+      "origin": "Groundwork",
+      "outputs": [
+        "context injected into the session",
+        "~/.claude/groundwork/investigations"
+      ],
+      "permissions": [
+        "runs as the engineer, no extra credential"
+      ],
+      "purpose": "SessionStart hook — inject a deterministic project snapshot built only from repository state, so a fresh session can reconstruct where a project stands without the previous chat (engineering-workflow.md §7).",
+      "source": "hooks/groundwork_session_snapshot.py",
+      "status": "implemented",
+      "trigger": "SessionStart"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [
+        "git",
+        "groundwork_backup",
+        "groundwork_scope",
+        "groundwork_targets",
+        "groundwork_tasks",
+        "require_material_review"
+      ],
+      "evidence": "hooks/groundwork_task_gate.py; wired in scripts/merge_settings.py merge()",
+      "id": "hook:groundwork_task_gate",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook",
+      "layer": 2,
+      "name": "groundwork_task_gate",
+      "origin": "Groundwork",
+      "outputs": [
+        "allow / ask / deny decision on the tool call",
+        "context injected into the session"
+      ],
+      "permissions": [
+        "runs as the engineer, no extra credential"
+      ],
+      "purpose": "Groundwork task hook — native OpenSpec stays the workflow; this adds tracking, evidence and authorization (openspec/changes/add-task-lifecycle-gate/).",
+      "source": "hooks/groundwork_task_gate.py",
+      "status": "implemented",
+      "trigger": "PostToolUse(matcher=''); PostToolUseFailure(matcher='Bash'); PreToolUse(matcher=''); UserPromptSubmit"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [
+        "groundwork_shared"
+      ],
+      "evidence": "hooks/groundwork_telemetry.py; wired in scripts/merge_settings.py merge()",
+      "id": "hook:groundwork_telemetry",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook",
+      "layer": 2,
+      "name": "groundwork_telemetry",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/events.jsonl",
+        "~/.claude/groundwork/telemetry/tool_events.jsonl",
+        "~/.claude/groundwork/telemetry/usage.jsonl"
+      ],
+      "permissions": [
+        "runs as the engineer, no extra credential"
+      ],
+      "purpose": "Stop / PostToolUse / PostToolUseFailure hook — Groundwork's only audit/telemetry mechanism.",
+      "source": "hooks/groundwork_telemetry.py",
+      "status": "implemented",
+      "trigger": "PostToolUse(matcher=''); PostToolUseFailure(matcher=''); Stop"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [
+        "groundwork_shared",
+        "groundwork_tasks"
+      ],
+      "evidence": "hooks/require_material_review.py; wired in scripts/merge_settings.py merge()",
+      "id": "hook:require_material_review",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook",
+      "layer": 2,
+      "name": "require_material_review",
+      "origin": "Groundwork",
+      "outputs": [
+        "can block the turn from finishing"
+      ],
+      "permissions": [
+        "runs as the engineer, no extra credential"
+      ],
+      "purpose": "Stop hook — deterministically require an independent fresh-context review before a MATERIAL (spec-driven) change is allowed to finish, and (Groundwork 2.0, Decision D3) require that a review's own MUST FIX findings are …",
+      "source": "hooks/require_material_review.py",
+      "status": "implemented",
+      "trigger": "Stop"
+    },
+    {
+      "consumers": [
+        "/aws-readonly",
+        "/sre-agent",
+        "every Claude Code session"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/scripts/workflow_guard.py",
+      "id": "hook:workflow_guard",
+      "inputs": [
+        "Claude Code hook event JSON on stdin"
+      ],
+      "installed_scope": "plugin",
+      "kind": "hook",
+      "layer": 2,
+      "name": "workflow_guard",
+      "origin": "Groundwork",
+      "outputs": [
+        "exit 2 blocks the tool call"
+      ],
+      "permissions": [],
+      "purpose": "PreToolUse(Bash) guard for groundwork-workflows commands.",
+      "source": "plugins/groundwork-workflows/scripts/workflow_guard.py",
+      "status": "implemented",
+      "trigger": "registered by /aws-readonly (PreToolUse), /sre-agent (PreToolUse)"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "git",
+        "helm",
+        "kubectl"
+      ],
+      "evidence": "hooks/groundwork_backup.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_backup",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_backup",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/backups"
+      ],
+      "permissions": [],
+      "purpose": "Automatic backups taken by the task gate before an irreversible local action.",
+      "source": "hooks/groundwork_backup.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "block_protected_push"
+      ],
+      "evidence": "hooks/groundwork_gateway_guard.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_gateway_guard",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_gateway_guard",
+      "origin": "Groundwork",
+      "outputs": [
+        "allow / ask / deny decision on the tool call"
+      ],
+      "permissions": [],
+      "purpose": "PreToolUse hook (matcher: Bash) — deny direct kubectl / helm / flux commands that change a cluster.",
+      "source": "hooks/groundwork_gateway_guard.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "groundwork_engine",
+        "groundwork_tasks"
+      ],
+      "evidence": "hooks/groundwork_progress.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_progress",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_progress",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/reports/progress.html"
+      ],
+      "permissions": [],
+      "purpose": "groundwork progress — one view of where a task stands, read from persisted state only.",
+      "source": "hooks/groundwork_progress.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "hooks/groundwork_scope.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_scope",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_scope",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Session approvals the owner grants once: a kind of action (changing Claude settings, reading credentials, …) asked about once, after which the same kind runs without a prompt for the rest of the session, and every use i…",
+      "source": "hooks/groundwork_scope.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "git",
+        "openspec"
+      ],
+      "evidence": "hooks/groundwork_shared.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_shared",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_shared",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/config.json",
+        "~/.claude/groundwork/state/turns",
+        "~/.claude/groundwork/telemetry/tool_events.jsonl"
+      ],
+      "permissions": [],
+      "purpose": "Small helpers shared by Groundwork's own hooks. Not a hook itself — never registered in settings.json, never invoked directly by Claude Code. Installed alongside the hook files (install.sh copies all of hooks/*.py) so t…",
+      "source": "hooks/groundwork_shared.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "hooks/groundwork_targets.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_targets",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_targets",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Where a cloud or cluster change lands, and whether the owner has confirmed that target.",
+      "source": "hooks/groundwork_targets.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "git",
+        "groundwork_shared",
+        "openspec"
+      ],
+      "evidence": "hooks/groundwork_tasks.py; not registered by scripts/merge_settings.py",
+      "id": "hook_library:groundwork_tasks",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/hooks)",
+      "kind": "hook_library",
+      "layer": 2,
+      "name": "groundwork_tasks",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/tasks"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork task tracking around native OpenSpec (openspec/changes/add-task-lifecycle-gate/).",
+      "source": "hooks/groundwork_tasks.py",
+      "status": "implemented",
+      "trigger": "imported by other hooks or the groundwork CLI"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "playbooks/audit.md",
+      "id": "playbook:audit",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "audit",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Judge whether an implementation, configuration, policy or design safely meets a stated requirement, reporting only findings that matter and passing valid work without inventing objections.",
+      "source": "playbooks/audit.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "playbooks/deploy.md",
+      "id": "playbook:deploy",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "deploy",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Change a running system (cloud, Kubernetes, Docker, local) safely, prove it is healthy afterwards, and know how to roll it back.",
+      "source": "playbooks/deploy.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/dev-ops",
+        "/solution-design",
+        "dev-ops",
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "playbooks/design.md",
+      "id": "playbook:design",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "design",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Recommend one design that satisfies today's requirement with the smallest sound approach while preserving low-cost paths for foreseeable change, with the tradeoffs stated honestly.",
+      "source": "playbooks/design.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [
+        "/solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "playbooks/document.md",
+      "id": "playbook:document",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "document",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Produce a document that its intended audience can use, grounded in the actual code, configuration, runtime or findings — never in what the system was meant to do.",
+      "source": "playbooks/document.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "playbooks/explain.md",
+      "id": "playbook:explain",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "explain",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Make the user understand something well enough to act on it or reason about it themselves, at the depth they asked for.",
+      "source": "playbooks/explain.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [
+        "/dev-ops",
+        "dev-ops"
+      ],
+      "dependencies": [],
+      "evidence": "playbooks/implement.md",
+      "id": "playbook:implement",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "implement",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Make the smallest safe change that delivers the requested behaviour, prove it with the project's own validation, and report completion truthfully.",
+      "source": "playbooks/implement.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/dev-ops",
+        "agent-team",
+        "dev-ops",
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "playbooks/plan.md",
+      "id": "playbook:plan",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "plan",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Produce an executable, ordered plan whose steps another engineer could carry out, with real dependencies, real risks, and a clear definition of done.",
+      "source": "playbooks/plan.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "playbooks/research.md",
+      "id": "playbook:research",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "research",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Answer a question about current state, technology, or fact with evidence the user can check, and say what remains unknown.",
+      "source": "playbooks/research.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [
+        "/sre-agent"
+      ],
+      "dependencies": [],
+      "evidence": "playbooks/troubleshoot.md",
+      "id": "playbook:troubleshoot",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "troubleshoot",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Find the real cause of a failure with evidence, apply or recommend the smallest safe fix, prove it, and say plainly what is still unverified.",
+      "source": "playbooks/troubleshoot.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [
+        "/dev-ops",
+        "agent-team",
+        "dev-ops",
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "playbooks/validate.md",
+      "id": "playbook:validate",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/playbooks)",
+      "kind": "playbook",
+      "layer": 2,
+      "name": "validate",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Prove whether something behaves as required, using the strongest evidence available, and report PASS only for what was actually checked.",
+      "source": "playbooks/validate.md",
+      "status": "implemented",
+      "trigger": "read when task routing selects this category"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(chmod -R 777 *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(chmod -R 777 *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(chmod 777 *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(chmod 777 *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(dd *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(dd *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(diskutil erase*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(diskutil erase*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(gh pr merge*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(gh pr merge*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(git merge *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(git merge *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(git push --force*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(git push --force*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(git push -f *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(git push -f *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(mkfs*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(mkfs*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(rm -fr *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(rm -fr *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(rm -rf *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(rm -rf *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(rm -rf /*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(rm -rf /*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(rm -rf ~*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(rm -rf ~*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(sudo *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(sudo *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(sudo rm -fr *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(sudo rm -fr *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Bash(sudo rm -rf *)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Bash(sudo rm -rf *)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(*.key)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(*.key)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(*.p12)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(*.p12)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(*.pfx)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(*.pfx)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(*.tfstate)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(*.tfstate)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(*.tfstate.backup)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(*.tfstate.backup)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(.env)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(.env)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(.env.dev)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(.env.dev)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(.env.development)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(.env.development)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(.env.local)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(.env.local)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(.env.prod)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(.env.prod)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(.env.production)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(.env.production)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(.env.staging)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(.env.staging)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(id_ecdsa*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(id_ecdsa*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(id_ed25519*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(id_ed25519*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(id_rsa*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(id_rsa*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.aws/credentials)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.aws/credentials)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.claude/.credentials.json)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.claude/.credentials.json)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.config/gcloud/access_tokens.db)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.config/gcloud/access_tokens.db)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.config/gcloud/application_default_credentials.json)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.config/gcloud/application_default_credentials.json)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.config/gcloud/credentials.db)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.config/gcloud/credentials.db)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.config/gcloud/legacy_credentials/**)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.config/gcloud/legacy_credentials/**)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.docker/config.json)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.docker/config.json)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.kube/config)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.kube/config)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.netrc)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.netrc)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.ssh/id_*)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.ssh/id_*)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py GROUNDWORK_DENY",
+      "id": "policy:deny Read(~/.vault-token)",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/settings.json permissions.deny)",
+      "kind": "policy",
+      "layer": 2,
+      "name": "deny Read(~/.vault-token)",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "deny"
+      ],
+      "purpose": "destructive command denied by Claude Code permissions",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "every matching Bash tool call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "gateway/registry.json default_decision, contexts",
+      "id": "policy:gateway default decision",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "policy",
+      "layer": 2,
+      "name": "gateway default decision",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "context allow patterns: ^kind-[A-Za-z0-9][A-Za-z0-9._-]*$"
+      ],
+      "purpose": "unknown operations get 'deny'",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "every gateway call"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "policy/groundwork-policy.json",
+      "id": "policy:groundwork-policy",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "policy",
+      "layer": 2,
+      "name": "groundwork-policy",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "policy file groundwork-policy.json",
+      "source": "policy/groundwork-policy.json",
+      "status": "implemented",
+      "trigger": "install and policy checks"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "policy/personal.example.json",
+      "id": "policy:personal.example",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "policy",
+      "layer": 2,
+      "name": "personal.example",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "policy file personal.example.json",
+      "source": "policy/personal.example.json",
+      "status": "implemented",
+      "trigger": "install and policy checks"
+    },
+    {
+      "consumers": [
+        "/solution-design",
+        "every Claude Code session",
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "rules/architecture-quality.md",
+      "id": "rule:architecture-quality",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/rules/groundwork)",
+      "kind": "rule",
+      "layer": 2,
+      "name": "architecture-quality",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Architecture and implementation quality (Groundwork governance — applies to every engineering change)",
+      "source": "rules/architecture-quality.md",
+      "status": "implemented",
+      "trigger": "loaded into every session by Claude Code (user rules)"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "every Claude Code session"
+      ],
+      "dependencies": [],
+      "evidence": "rules/engineering-workflow.md",
+      "id": "rule:engineering-workflow",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/rules/groundwork)",
+      "kind": "rule",
+      "layer": 2,
+      "name": "engineering-workflow",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Engineering workflow (Groundwork governance — applies to every engineering request)",
+      "source": "rules/engineering-workflow.md",
+      "status": "implemented",
+      "trigger": "loaded into every session by Claude Code (user rules)"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [],
+      "evidence": "rules/evidence-policy.md",
+      "id": "rule:evidence-policy",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/rules/groundwork)",
+      "kind": "rule",
+      "layer": 2,
+      "name": "evidence-policy",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Evidence policy (Groundwork governance — HARD RULE, applies everywhere)",
+      "source": "rules/evidence-policy.md",
+      "status": "implemented",
+      "trigger": "loaded into every session by Claude Code (user rules)"
+    },
+    {
+      "consumers": [
+        "every Claude Code session"
+      ],
+      "dependencies": [],
+      "evidence": "rules/output-contract.md",
+      "id": "rule:output-contract",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/rules/groundwork)",
+      "kind": "rule",
+      "layer": 2,
+      "name": "output-contract",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Output contract (Groundwork — inherited by every playbook; applies to every substantive response)",
+      "source": "rules/output-contract.md",
+      "status": "implemented",
+      "trigger": "loaded into every session by Claude Code (user rules)"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "every Claude Code session"
+      ],
+      "dependencies": [],
+      "evidence": "rules/task-routing.md",
+      "id": "rule:task-routing",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/rules/groundwork)",
+      "kind": "rule",
+      "layer": 2,
+      "name": "task-routing",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Task routing and output contract (Groundwork — applies to every substantive request)",
+      "source": "rules/task-routing.md",
+      "status": "implemented",
+      "trigger": "loaded into every session by Claude Code (user rules)"
+    },
+    {
+      "consumers": [
+        "/sre-agent"
+      ],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "gateway/registry.json operations",
+      "id": "gateway_operation:k8s.describe",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "gateway_operation",
+      "layer": 3,
+      "name": "k8s.describe",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
+      ],
+      "permissions": [
+        "decision: allow"
+      ],
+      "purpose": "k8s.describe through the gateway (allow)",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "MCP tool k8s_describe"
+    },
+    {
+      "consumers": [
+        "/sre-agent"
+      ],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "gateway/registry.json operations",
+      "id": "gateway_operation:k8s.events",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "gateway_operation",
+      "layer": 3,
+      "name": "k8s.events",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
+      ],
+      "permissions": [
+        "decision: allow"
+      ],
+      "purpose": "k8s.events through the gateway (allow)",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "MCP tool k8s_events"
+    },
+    {
+      "consumers": [
+        "/sre-agent"
+      ],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "gateway/registry.json operations",
+      "id": "gateway_operation:k8s.get",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "gateway_operation",
+      "layer": 3,
+      "name": "k8s.get",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
+      ],
+      "permissions": [
+        "decision: allow"
+      ],
+      "purpose": "k8s.get through the gateway (allow)",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "MCP tool k8s_get"
+    },
+    {
+      "consumers": [
+        "/sre-agent"
+      ],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "gateway/registry.json operations",
+      "id": "gateway_operation:k8s.logs",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "gateway_operation",
+      "layer": 3,
+      "name": "k8s.logs",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
+      ],
+      "permissions": [
+        "decision: allow"
+      ],
+      "purpose": "k8s.logs through the gateway (allow)",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "MCP tool k8s_logs"
+    },
+    {
+      "consumers": [
+        "/sre-agent",
+        "sre-agent"
+      ],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "gateway/registry.json operations",
+      "id": "gateway_operation:k8s.rollout_restart",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "gateway_operation",
+      "layer": 3,
+      "name": "k8s.rollout_restart",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
+      ],
+      "permissions": [
+        "decision: approval"
+      ],
+      "purpose": "k8s.rollout_restart through the gateway (approval)",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "MCP tool k8s_request_change"
+    },
+    {
+      "consumers": [
+        "/sre-agent"
+      ],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "gateway/registry.json operations",
+      "id": "gateway_operation:k8s.rollout_status",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "gateway_operation",
+      "layer": 3,
+      "name": "k8s.rollout_status",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
+      ],
+      "permissions": [
+        "decision: allow"
+      ],
+      "purpose": "k8s.rollout_status through the gateway (allow)",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "MCP tool k8s_rollout_status"
+    },
+    {
+      "consumers": [
+        "/sre-agent",
+        "sre-agent"
+      ],
+      "dependencies": [
+        "kubectl"
+      ],
+      "evidence": "gateway/registry.json operations",
+      "id": "gateway_operation:k8s.scale",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "gateway_operation",
+      "layer": 3,
+      "name": "k8s.scale",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl"
+      ],
+      "permissions": [
+        "decision: approval"
+      ],
+      "purpose": "k8s.scale through the gateway (approval)",
+      "source": "gateway/registry.json",
+      "status": "implemented",
+      "trigger": "MCP tool k8s_request_change"
+    },
+    {
+      "consumers": [
+        "/sre-agent"
+      ],
+      "dependencies": [],
+      "evidence": "gateway/server.py",
+      "id": "mcp_server:groundwork-gateway",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "mcp_server",
+      "layer": 3,
+      "name": "groundwork-gateway",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "groundwork-gateway: MCP stdio server (stdlib only). Run from the repository root: python3 -m gateway.server",
+      "source": "gateway/server.py",
+      "status": "implemented",
+      "trigger": "started by Claude Code over stdio"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "intelligence/patterns/cloudsql-postgres/pattern.yaml; version 1.0.0, status ready",
+      "id": "pattern:cloudsql-postgres",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "pattern",
+      "layer": 4,
+      "name": "cloudsql-postgres",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Cloud SQL PostgreSQL instance from a Terraform module",
+      "source": "intelligence/patterns/cloudsql-postgres/pattern.yaml",
+      "status": "implemented",
+      "trigger": "read by workflow commands when the pattern applies"
+    },
+    {
+      "consumers": [
+        "/gke-factory"
+      ],
+      "dependencies": [],
+      "evidence": "intelligence/patterns/gke-app-onboarding/pattern.yaml; version 1.0.0, status ready",
+      "id": "pattern:gke-app-onboarding",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "pattern",
+      "layer": 4,
+      "name": "gke-app-onboarding",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Onboard an application to a shared GKE cluster",
+      "source": "intelligence/patterns/gke-app-onboarding/pattern.yaml",
+      "status": "implemented",
+      "trigger": "read by workflow commands when the pattern applies"
+    },
+    {
+      "consumers": [
+        "agent-team"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/commands/agent-team.md",
+      "id": "command:/agent-team",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/agent-team",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Split a task into two to four genuinely independent workstreams and run them as a native Agent Team (or subagents when teams are off), driven by the Groundwork state engine.",
+      "source": "plugins/groundwork-workflows/commands/agent-team.md",
+      "status": "implemented",
+      "trigger": "engineer types /agent-team"
+    },
+    {
+      "consumers": [
+        "aws-readonly"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/commands/aws-readonly.md",
+      "id": "command:/aws-readonly",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/aws-readonly",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Read-only AWS investigation. Only aws describe-*, list-* and get-* operations run; every other aws call, and credential or secret reads, are refused by a hook.",
+      "source": "plugins/groundwork-workflows/commands/aws-readonly.md",
+      "status": "implemented",
+      "trigger": "engineer types /aws-readonly"
+    },
+    {
+      "consumers": [
+        "/gke-factory",
+        "dev-ops"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/commands/dev-ops.md",
+      "id": "command:/dev-ops",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/dev-ops",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "DevOps factory - turn a ticket into a validated, reviewed Terraform change and a PR body, driven by the Groundwork state engine. No push.",
+      "source": "plugins/groundwork-workflows/commands/dev-ops.md",
+      "status": "implemented",
+      "trigger": "engineer types /dev-ops"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/commands/gke-factory.md",
+      "id": "command:/gke-factory",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/gke-factory",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Alias of /dev-ops for GKE onboarding tickets. Runs the same dev-ops workflow.",
+      "source": "plugins/groundwork-workflows/commands/gke-factory.md",
+      "status": "implemented",
+      "trigger": "engineer types /gke-factory"
+    },
+    {
+      "consumers": [
+        "/dev-ops"
+      ],
+      "dependencies": [],
+      "evidence": ".claude/commands/opsx/apply.md",
+      "id": "command:/opsx:apply",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/opsx:apply",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Implement tasks from an OpenSpec change (Experimental)",
+      "source": ".claude/commands/opsx/apply.md",
+      "status": "implemented",
+      "trigger": "engineer types /opsx:apply"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/commands/opsx/archive.md",
+      "id": "command:/opsx:archive",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/opsx:archive",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Archive a completed change in the experimental workflow",
+      "source": ".claude/commands/opsx/archive.md",
+      "status": "implemented",
+      "trigger": "engineer types /opsx:archive"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/commands/opsx/explore.md",
+      "id": "command:/opsx:explore",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/opsx:explore",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Enter explore mode - think through ideas, investigate problems, clarify requirements",
+      "source": ".claude/commands/opsx/explore.md",
+      "status": "implemented",
+      "trigger": "engineer types /opsx:explore"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/commands/opsx/propose.md",
+      "id": "command:/opsx:propose",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/opsx:propose",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Propose a new change - create it and generate all artifacts in one step",
+      "source": ".claude/commands/opsx/propose.md",
+      "status": "implemented",
+      "trigger": "engineer types /opsx:propose"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/commands/opsx/sync.md",
+      "id": "command:/opsx:sync",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/opsx:sync",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Sync delta specs from a change to main specs",
+      "source": ".claude/commands/opsx/sync.md",
+      "status": "implemented",
+      "trigger": "engineer types /opsx:sync"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/aws-readonly",
+        "/dev-ops",
+        "/solution-design",
+        "/sre-agent",
+        "agent-team",
+        "aws-readonly",
+        "dev-ops",
+        "solution-design",
+        "sre-agent"
+      ],
+      "dependencies": [],
+      "evidence": ".claude/commands/opsx/update.md",
+      "id": "command:/opsx:update",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/opsx:update",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Update a change - revise existing planning artifacts and keep them coherent (Experimental)",
+      "source": ".claude/commands/opsx/update.md",
+      "status": "implemented",
+      "trigger": "engineer types /opsx:update"
+    },
+    {
+      "consumers": [
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/commands/solution-design.md",
+      "id": "command:/solution-design",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/solution-design",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Solution design entry point - requirements, options and evidence-backed DECISION records through the DESIGN playbook and ecc:architect, driven by the Groundwork state engine.",
+      "source": "plugins/groundwork-workflows/commands/solution-design.md",
+      "status": "implemented",
+      "trigger": "engineer types /solution-design"
+    },
+    {
+      "consumers": [
+        "sre-agent"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/commands/sre-agent.md",
+      "id": "command:/sre-agent",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "command",
+      "layer": 5,
+      "name": "/sre-agent",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: mcp__groundwork-gateway__k8s_get, mcp__groundwork-gateway__k8s_describe, mcp__groundwork-gateway__k8s_logs, mcp__groundwork-gateway__k8s_events, mcp__groundwork-gateway__k8s_rollout_status"
+      ],
+      "purpose": "Read-only Kubernetes incident investigation through the groundwork-gateway MCP tools - evidence table, hypotheses accepted or rejected with evidence, RCA report. Never remediates.",
+      "source": "plugins/groundwork-workflows/commands/sre-agent.md",
+      "status": "implemented",
+      "trigger": "engineer types /sre-agent"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-progress-pane/.claude-plugin/plugin.json; version 0.1.0",
+      "id": "plugin:groundwork-progress",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "plugin",
+      "layer": 5,
+      "name": "groundwork-progress",
+      "origin": "Groundwork",
+      "outputs": [
+        "provides hooks"
+      ],
+      "permissions": [],
+      "purpose": "A pane beside the chat showing the current Groundwork task: progress, now, next, approvals and workstreams",
+      "source": "plugins/groundwork-progress-pane/.claude-plugin/plugin.json",
+      "status": "implemented",
+      "trigger": "loaded at session start when enabled"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/.claude-plugin/plugin.json; version 0.1.0",
+      "id": "plugin:groundwork-workflows",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "plugin",
+      "layer": 5,
+      "name": "groundwork-workflows",
+      "origin": "Groundwork",
+      "outputs": [
+        "provides commands",
+        "provides scripts",
+        "provides skills"
+      ],
+      "permissions": [],
+      "purpose": "Thin CloudOps workflow entry points that route into Groundwork playbooks, the task ledger and the workflow state engine",
+      "source": "plugins/groundwork-workflows/.claude-plugin/plugin.json",
+      "status": "implemented",
+      "trigger": "loaded at session start when enabled"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/groundwork_routines.py ROUTINES['doc_drift']",
+      "id": "routine:doc_drift",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/)",
+      "kind": "routine",
+      "layer": 5,
+      "name": "doc_drift",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/routines/results/doc_drift"
+      ],
+      "permissions": [
+        "--permission-mode dontAsk with an explicit allowlist",
+        "read-only"
+      ],
+      "purpose": "scheduled headless `claude -p` routine (read-only)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "launchd schedule (default weekly) or `groundwork routines run doc_drift`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/groundwork_routines.py ROUTINES['jira_eod']",
+      "id": "routine:jira_eod",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/)",
+      "kind": "routine",
+      "layer": 5,
+      "name": "jira_eod",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/routines/results/jira_eod"
+      ],
+      "permissions": [
+        "--permission-mode dontAsk with an explicit allowlist",
+        "mutates"
+      ],
+      "purpose": "scheduled headless `claude -p` routine (mutating)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "launchd schedule (default daily) or `groundwork routines run jira_eod`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/groundwork_routines.py ROUTINES['news']",
+      "id": "routine:news",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/)",
+      "kind": "routine",
+      "layer": 5,
+      "name": "news",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/routines/results/news"
+      ],
+      "permissions": [
+        "--permission-mode dontAsk with an explicit allowlist",
+        "read-only"
+      ],
+      "purpose": "scheduled headless `claude -p` routine (read-only)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "launchd schedule (default daily) or `groundwork routines run news`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/groundwork_routines.py ROUTINES['pr_followup']",
+      "id": "routine:pr_followup",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/)",
+      "kind": "routine",
+      "layer": 5,
+      "name": "pr_followup",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/routines/results/pr_followup"
+      ],
+      "permissions": [
+        "--permission-mode dontAsk with an explicit allowlist",
+        "read-only"
+      ],
+      "purpose": "scheduled headless `claude -p` routine (read-only)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "launchd schedule (default daily) or `groundwork routines run pr_followup`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/groundwork_routines.py ROUTINES['weekly_status']",
+      "id": "routine:weekly_status",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/)",
+      "kind": "routine",
+      "layer": 5,
+      "name": "weekly_status",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/routines/results/weekly_status"
+      ],
+      "permissions": [
+        "--permission-mode dontAsk with an explicit allowlist",
+        "read-only"
+      ],
+      "purpose": "scheduled headless `claude -p` routine (read-only)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "launchd schedule (default weekly) or `groundwork routines run weekly_status`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/groundwork_routines.py ROUTINES['work_digest']",
+      "id": "routine:work_digest",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/)",
+      "kind": "routine",
+      "layer": 5,
+      "name": "work_digest",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/routines/results/work_digest"
+      ],
+      "permissions": [
+        "--permission-mode dontAsk with an explicit allowlist",
+        "read-only"
+      ],
+      "purpose": "scheduled headless `claude -p` routine (read-only)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "launchd schedule (default daily) or `groundwork routines run work_digest`"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/dev-ops",
+        "/solution-design",
+        "/sre-agent"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/skills/independent-review/SKILL.md",
+      "id": "skill:independent-review",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "independent-review",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Get an independent fresh-context review of the current change through a reviewer subagent with the model set, ending in a REVIEW RESULT block bound to the current fingerprint. Use for the review step of every workflow.",
+      "source": "plugins/groundwork-workflows/skills/independent-review/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/skills/openspec-apply-change/SKILL.md",
+      "id": "skill:openspec-apply-change",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "openspec-apply-change",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Implement tasks from an OpenSpec change. Use when the user wants to start implementing, continue implementation, or work through tasks.",
+      "source": ".claude/skills/openspec-apply-change/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/skills/openspec-archive-change/SKILL.md",
+      "id": "skill:openspec-archive-change",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "openspec-archive-change",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Archive a completed change in the experimental workflow. Use when the user wants to finalize and archive a change after implementation is complete.",
+      "source": ".claude/skills/openspec-archive-change/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/skills/openspec-explore/SKILL.md",
+      "id": "skill:openspec-explore",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "openspec-explore",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Enter explore mode - a thinking partner for exploring ideas, investigating problems, and clarifying requirements. Use when the user wants to think through something before or during a change.",
+      "source": ".claude/skills/openspec-explore/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/skills/openspec-propose/SKILL.md",
+      "id": "skill:openspec-propose",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "openspec-propose",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Propose a new change with all artifacts generated in one step. Use when the user wants to quickly describe what they want to build and get a complete proposal with design, specs, and tasks ready for implementation.",
+      "source": ".claude/skills/openspec-propose/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/skills/openspec-sync-specs/SKILL.md",
+      "id": "skill:openspec-sync-specs",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "openspec-sync-specs",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Sync delta specs from a change to main specs. Use when the user wants to update main specs with changes from a delta spec, without archiving the change.",
+      "source": ".claude/skills/openspec-sync-specs/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": ".claude/skills/openspec-update-change/SKILL.md",
+      "id": "skill:openspec-update-change",
+      "inputs": [],
+      "installed_scope": "project (.claude/, loaded when Claude Code opens this repo)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "openspec-update-change",
+      "origin": "OpenSpec",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(openspec:*)"
+      ],
+      "purpose": "Update an OpenSpec change by revising its existing planning artifacts and keeping them coherent with one another. Use when the user wants to revise a change's plan, fold new decisions into it, or reconcile its artifacts…",
+      "source": ".claude/skills/openspec-update-change/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/aws-readonly",
+        "/dev-ops",
+        "/solution-design",
+        "/sre-agent"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/skills/run-workflow/SKILL.md",
+      "id": "skill:run-workflow",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "run-workflow",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Drive a Groundwork workflow run through the deterministic state engine (start, next, claim, submit, fail, status). Used by every groundwork-workflows command; progression comes from the engine, never from prose gates.",
+      "source": "plugins/groundwork-workflows/skills/run-workflow/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [
+        "/dev-ops"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/skills/validate-infra/SKILL.md",
+      "id": "skill:validate-infra",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "validate-infra",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [
+        "allowed-tools: Bash(terraform fmt -check:*), Bash(terraform fmt -check -recursive:*), Bash(terraform init -backend=false:*), Bash(terraform validate:*), Bash(tflint:*), Bash(kubeconform:*)"
+      ],
+      "purpose": "Validate infrastructure code in a directory - terraform fmt -check, terraform validate, tflint, and kubeconform for Kubernetes manifests when present. Use before review of any Terraform or manifest change.",
+      "source": "plugins/groundwork-workflows/skills/validate-infra/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/aws-readonly",
+        "/dev-ops",
+        "/solution-design",
+        "/sre-agent",
+        "agent-team",
+        "aws-readonly",
+        "dev-ops",
+        "solution-design",
+        "sre-agent"
+      ],
+      "dependencies": [],
+      "evidence": "plugins/groundwork-workflows/skills/write-docs/SKILL.md",
+      "id": "skill:write-docs",
+      "inputs": [],
+      "installed_scope": "plugin (installed through the Claude Code plugin marketplace)",
+      "kind": "skill",
+      "layer": 5,
+      "name": "write-docs",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Write the closing document of a workflow (PR body, RCA report, design record, summary or knowledge note) in the Groundwork output contract shape, with evidence references and no secrets.",
+      "source": "plugins/groundwork-workflows/skills/write-docs/SKILL.md",
+      "status": "implemented",
+      "trigger": "model-invoked when the description matches, or by name"
+    },
+    {
+      "consumers": [
+        "ecc:code-reviewer",
+        "lead",
+        "owner",
+        "teammate-a",
+        "teammate-b",
+        "teammate-c",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/agent-team.json; 9 steps",
+      "id": "workflow_definition:agent-team",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "agent-team",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: approval, review, validate, work"
+      ],
+      "purpose": "Three independent workstreams after a shared plan; each teammate owns its own files.",
+      "source": "workflows/agent-team.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start agent-team --task KEY`"
+    },
+    {
+      "consumers": [
+        "cloud-engineer",
+        "ecc:code-reviewer",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/aws-readonly.json; 5 steps",
+      "id": "workflow_definition:aws-readonly",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "aws-readonly",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: review, work"
+      ],
+      "purpose": "Read-only aws CLI verbs only (describe, list, get); no changes.",
+      "source": "workflows/aws-readonly.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start aws-readonly --task KEY`"
+    },
+    {
+      "consumers": [
+        "delivery-engineer",
+        "ecc:code-reviewer",
+        "ecc:planner",
+        "infrastructure-engineer",
+        "owner",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/dev-ops.json; 8 steps",
+      "id": "workflow_definition:dev-ops",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "dev-ops",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: approval, review, validate, work"
+      ],
+      "purpose": "Ticket -> pattern -> plan -> Terraform -> fmt/validate/tflint -> independent review -> human approval -> PR body.",
+      "source": "workflows/dev-ops.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start dev-ops --task KEY`"
+    },
+    {
+      "consumers": [
+        "ecc:architect",
+        "ecc:code-explorer",
+        "ecc:code-reviewer",
+        "ecc:planner",
+        "owner",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/solution-design.json; 8 steps",
+      "id": "workflow_definition:solution-design",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "solution-design",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: approval, review, validate, work"
+      ],
+      "purpose": "Requirements and current-state research run in parallel; the design needs both.",
+      "source": "workflows/solution-design.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start solution-design --task KEY`"
+    },
+    {
+      "consumers": [
+        "ecc:code-reviewer",
+        "sre-engineer",
+        "write-docs"
+      ],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "workflows/sre-agent.json; 6 steps",
+      "id": "workflow_definition:sre-agent",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "workflow_definition",
+      "layer": 5,
+      "name": "sre-agent",
+      "origin": "Groundwork",
+      "outputs": [
+        "<ledger>/runs/<run_id>.json",
+        "<ledger>/runs/<run_id>.transitions.jsonl"
+      ],
+      "permissions": [
+        "step kinds: review, work"
+      ],
+      "purpose": "Gateway tools only; no remediation. Changes can only be requested through k8s_request_change.",
+      "source": "workflows/sre-agent.json",
+      "status": "implemented",
+      "trigger": "`groundwork workflow start sre-agent --task KEY`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork copilot",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork copilot",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "read-only help with what happened in this terminal: explain (see 'groundwork copilot --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork copilot`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork doctor",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork doctor",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "read-only health check (identical to ./setup.sh --doctor)",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork doctor`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork integrations",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork integrations",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Integration Catalog: list/show/refresh/doctor (see 'groundwork integrations --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork integrations`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork policy",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork policy",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "central permission policy: show/doctor/apply/managed (see 'groundwork policy --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork policy`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork progress",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork progress",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "where the current task stands: show / line / html / serve (see 'groundwork progress --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork progress`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork rollback",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork rollback",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "restore a prior installation from an existing backup (see 'groundwork rollback --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork rollback`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork routines",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork routines",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Routines: list/run/doctor/schedule (see 'groundwork routines --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork routines`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork statusline",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork statusline",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "statusline display settings: config list/get/set/unset (see 'groundwork statusline config --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork statusline`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork task",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork task",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "engineering task tracking: list/show/complete/cancel/block (see 'groundwork task --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork task`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork update",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork update",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "check for, or install, a published Groundwork release (see 'groundwork update --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork update`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork usage",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork usage",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "which sessions used the plan most in the last 5h or 7d (see 'groundwork usage --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork usage`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork version",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork version",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "print the installed Groundwork version",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork version`"
+    },
+    {
+      "consumers": [
+        "/agent-team",
+        "/aws-readonly",
+        "/dev-ops",
+        "/solution-design",
+        "/sre-agent",
+        "agent-team",
+        "dev-ops",
+        "solution-design"
+      ],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_cli.py build_parser()",
+      "id": "cli_subcommand:groundwork workflow",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork)",
+      "kind": "cli_subcommand",
+      "layer": 6,
+      "name": "groundwork workflow",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "workflow state engine: list/start/status/next/claim/submit/fail/approve/resume/cancel/diagram (see 'groundwork workflow --help')",
+      "source": "scripts/groundwork_cli.py",
+      "status": "implemented",
+      "trigger": "engineer runs `groundwork workflow`"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/check_routing.py",
+      "id": "script:check_routing",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "check_routing",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Live routing check — model-behaviour evidence, not a unit test.",
+      "source": "scripts/check_routing.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "terraform"
+      ],
+      "evidence": "scripts/groundwork_config.py",
+      "id": "script:groundwork_config",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_config",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/config.json"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork 2.1 capability configuration — read/write/validate the one small, human-readable, no-secrets config file setup.sh's optional capability-selection flow writes to.",
+      "source": "scripts/groundwork_config.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_copilot.py",
+      "id": "script:groundwork_copilot",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_copilot",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Groundwork Copilot — read-only, context-aware help with a failure in YOUR terminal.",
+      "source": "scripts/groundwork_copilot.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude"
+      ],
+      "evidence": "scripts/groundwork_integrations.py",
+      "id": "script:groundwork_integrations",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_integrations",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/config.json",
+        "~/.claude/groundwork/integrations/cache.json",
+        "~/.claude/groundwork/telemetry/events.jsonl"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork 2.1 Integration Catalog — a structured, code-defined catalog of the external-system integrations Groundwork knows about (see docs/INTEGRATIONS.md for the researched narrative this mirrors), each with its capa…",
+      "source": "scripts/groundwork_integrations.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude",
+        "kubectl"
+      ],
+      "evidence": "scripts/groundwork_inventory.py",
+      "id": "script:groundwork_inventory",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_inventory",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "groundwork-inventory — generate docs/inventory.json from the files actually in the repository.",
+      "source": "scripts/groundwork_inventory.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_knowledge.py",
+      "id": "script:groundwork_knowledge",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_knowledge",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Company engineering knowledge repository: layout, validation and index (stdlib plus PyYAML).",
+      "source": "scripts/groundwork_knowledge.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_patterns.py",
+      "id": "script:groundwork_patterns",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_patterns",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Validate and list Groundwork patterns (stdlib plus PyYAML).",
+      "source": "scripts/groundwork_patterns.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_policy.py",
+      "id": "script:groundwork_policy",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_policy",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/managed-settings.json",
+        "~/.claude/groundwork/policy.personal.json"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork central policy: the company base (policy/groundwork-policy.json) plus an optional personal layer (policy.personal.json beside the installed policy) hold the permission rules Groundwork installs. The personal …",
+      "source": "scripts/groundwork_policy.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "launchctl"
+      ],
+      "evidence": "scripts/groundwork_report.py",
+      "id": "script:groundwork_report",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin/groundwork_report.py)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_report",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/inventory.json",
+        "~/.claude/groundwork/report.json",
+        "~/.claude/groundwork/reports",
+        "~/.claude/groundwork/tasks",
+        "~/.claude/groundwork/telemetry/events.jsonl",
+        "~/.claude/groundwork/telemetry/gateway-audit.jsonl",
+        "~/.claude/groundwork/telemetry/tool_events.jsonl",
+        "~/.claude/groundwork/telemetry/usage.jsonl"
+      ],
+      "permissions": [],
+      "purpose": "groundwork-report — deterministic Groundwork health dashboard from local telemetry.",
+      "source": "scripts/groundwork_report.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "claude",
+        "gh",
+        "launchctl"
+      ],
+      "evidence": "scripts/groundwork_routines.py",
+      "id": "script:groundwork_routines",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_routines",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/reports/logs",
+        "~/.claude/groundwork/routines/results",
+        "~/.claude/groundwork/telemetry/routines.jsonl"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork 2.1 Routines — recurring/scheduled automation, distinct from a Playbook (task-routing.md §4).",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "git"
+      ],
+      "evidence": "scripts/groundwork_statusline.py",
+      "id": "script:groundwork_statusline",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_statusline",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/config.json",
+        "~/.claude/groundwork/integrations/cache.json",
+        "~/.claude/groundwork/statusline-config.json",
+        "~/.claude/groundwork/telemetry/events.jsonl",
+        "~/.claude/groundwork/telemetry/usage.jsonl"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork 2.1 statusLine — a Claude Code `statusLine` command rendering Groundwork-specific state. See openspec/changes/add-statusline/ for the full design.",
+      "source": "scripts/groundwork_statusline.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/groundwork_update.py",
+      "id": "script:groundwork_update",
+      "inputs": [],
+      "installed_scope": "user (~/.claude/groundwork/bin)",
+      "kind": "script",
+      "layer": 6,
+      "name": "groundwork_update",
+      "origin": "Groundwork",
+      "outputs": [
+        "~/.claude/groundwork/report.json"
+      ],
+      "permissions": [],
+      "purpose": "Groundwork version/update lifecycle (Next Release Program, Phase 3).",
+      "source": "scripts/groundwork_update.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/merge_settings.py",
+      "id": "script:merge_settings",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "merge_settings",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Merge Groundwork's required settings.json entries into an existing Claude Code settings file, without touching anything else the user has configured.",
+      "source": "scripts/merge_settings.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/migrate_legacy_rules.py",
+      "id": "script:migrate_legacy_rules",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "migrate_legacy_rules",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Move a pre-Groundwork copy of the rules out of the way so they are not loaded twice.",
+      "source": "scripts/migrate_legacy_rules.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/review_check.py",
+      "id": "script:review_check",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "review_check",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Pull request review check: the PR description must carry an independent reviewer's REVIEW RESULT block that reports Must-fix: 0 and names, as `Reviewed:`, the content fingerprint of the PR head commit.",
+      "source": "scripts/review_check.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [],
+      "evidence": "scripts/unmerge_settings.py",
+      "id": "script:unmerge_settings",
+      "inputs": [],
+      "installed_scope": "repo only",
+      "kind": "script",
+      "layer": 6,
+      "name": "unmerge_settings",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "Reverse of merge_settings.py — removes exactly the entries Groundwork's installer added, leaving everything else in settings.json untouched. See merge_settings.py for the list of keys this owns.",
+      "source": "scripts/unmerge_settings.py",
+      "status": "implemented",
+      "trigger": "run by install, by the groundwork CLI, by launchd, or by hand"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_backup.py"
+      ],
+      "evidence": "hooks/groundwork_backup.py",
+      "id": "telemetry_output:~/.claude/groundwork/backups",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/backups",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_backup.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_brief.py"
+      ],
+      "evidence": "hooks/groundwork_brief.py",
+      "id": "telemetry_output:~/.claude/groundwork/briefs",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/briefs",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_brief.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_brief.py"
+      ],
+      "evidence": "hooks/groundwork_brief.py",
+      "id": "telemetry_output:~/.claude/groundwork/briefs/.asked",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/briefs/.asked",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_brief.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_engine.py",
+        "hooks/groundwork_shared.py",
+        "scripts/groundwork_config.py",
+        "scripts/groundwork_integrations.py",
+        "scripts/groundwork_statusline.py"
+      ],
+      "evidence": "hooks/groundwork_engine.py; hooks/groundwork_shared.py; scripts/groundwork_config.py; scripts/groundwork_integrations.py; scripts/groundwork_statusline.py",
+      "id": "telemetry_output:~/.claude/groundwork/config.json",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/config.json",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_engine.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_integrations.py",
+        "scripts/groundwork_statusline.py"
+      ],
+      "evidence": "scripts/groundwork_integrations.py; scripts/groundwork_statusline.py",
+      "id": "telemetry_output:~/.claude/groundwork/integrations/cache.json",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/integrations/cache.json",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_integrations.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_report.py"
+      ],
+      "evidence": "scripts/groundwork_report.py",
+      "id": "telemetry_output:~/.claude/groundwork/inventory.json",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/inventory.json",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_report.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_session_snapshot.py"
+      ],
+      "evidence": "hooks/groundwork_session_snapshot.py",
+      "id": "telemetry_output:~/.claude/groundwork/investigations",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/investigations",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_session_snapshot.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_policy.py"
+      ],
+      "evidence": "scripts/groundwork_policy.py",
+      "id": "telemetry_output:~/.claude/groundwork/managed-settings.json",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/managed-settings.json",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_policy.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_policy.py"
+      ],
+      "evidence": "scripts/groundwork_policy.py",
+      "id": "telemetry_output:~/.claude/groundwork/policy.personal.json",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/policy.personal.json",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_policy.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_report.py",
+        "scripts/groundwork_update.py"
+      ],
+      "evidence": "scripts/groundwork_report.py; scripts/groundwork_update.py",
+      "id": "telemetry_output:~/.claude/groundwork/report.json",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/report.json",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_report.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_report.py"
+      ],
+      "evidence": "scripts/groundwork_report.py",
+      "id": "telemetry_output:~/.claude/groundwork/reports",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/reports",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_report.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_routines.py"
+      ],
+      "evidence": "scripts/groundwork_routines.py",
+      "id": "telemetry_output:~/.claude/groundwork/reports/logs",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/reports/logs",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_progress.py"
+      ],
+      "evidence": "hooks/groundwork_progress.py",
+      "id": "telemetry_output:~/.claude/groundwork/reports/progress.html",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/reports/progress.html",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_progress.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_routines.py"
+      ],
+      "evidence": "scripts/groundwork_routines.py",
+      "id": "telemetry_output:~/.claude/groundwork/routines/results",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/routines/results",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_shared.py"
+      ],
+      "evidence": "hooks/groundwork_shared.py",
+      "id": "telemetry_output:~/.claude/groundwork/state/turns",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/state/turns",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_shared.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_statusline.py"
+      ],
+      "evidence": "scripts/groundwork_statusline.py",
+      "id": "telemetry_output:~/.claude/groundwork/statusline-config.json",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/statusline-config.json",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_statusline.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_tasks.py",
+        "scripts/groundwork_report.py"
+      ],
+      "evidence": "hooks/groundwork_tasks.py; scripts/groundwork_report.py",
+      "id": "telemetry_output:~/.claude/groundwork/tasks",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/tasks",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_tasks.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_brief.py",
+        "hooks/groundwork_telemetry.py",
+        "scripts/groundwork_integrations.py",
+        "scripts/groundwork_report.py",
+        "scripts/groundwork_statusline.py"
+      ],
+      "evidence": "hooks/groundwork_brief.py; hooks/groundwork_telemetry.py; scripts/groundwork_integrations.py; scripts/groundwork_report.py; scripts/groundwork_statusline.py",
+      "id": "telemetry_output:~/.claude/groundwork/telemetry/events.jsonl",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/telemetry/events.jsonl",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_brief.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "gateway/audit.py",
+        "scripts/groundwork_report.py"
+      ],
+      "evidence": "gateway/audit.py; scripts/groundwork_report.py",
+      "id": "telemetry_output:~/.claude/groundwork/telemetry/gateway-audit.jsonl",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/telemetry/gateway-audit.jsonl",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "gateway/audit.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "scripts/groundwork_routines.py"
+      ],
+      "evidence": "scripts/groundwork_routines.py",
+      "id": "telemetry_output:~/.claude/groundwork/telemetry/routines.jsonl",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/telemetry/routines.jsonl",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "scripts/groundwork_routines.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_shared.py",
+        "hooks/groundwork_telemetry.py",
+        "scripts/groundwork_report.py"
+      ],
+      "evidence": "hooks/groundwork_shared.py; hooks/groundwork_telemetry.py; scripts/groundwork_report.py",
+      "id": "telemetry_output:~/.claude/groundwork/telemetry/tool_events.jsonl",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/telemetry/tool_events.jsonl",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_shared.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_telemetry.py",
+        "scripts/groundwork_report.py",
+        "scripts/groundwork_statusline.py"
+      ],
+      "evidence": "hooks/groundwork_telemetry.py; scripts/groundwork_report.py; scripts/groundwork_statusline.py",
+      "id": "telemetry_output:~/.claude/groundwork/telemetry/usage.jsonl",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/telemetry/usage.jsonl",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_telemetry.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    },
+    {
+      "consumers": [],
+      "dependencies": [
+        "hooks/groundwork_engine.py"
+      ],
+      "evidence": "hooks/groundwork_engine.py",
+      "id": "telemetry_output:~/.claude/groundwork/workflows",
+      "inputs": [],
+      "installed_scope": "runtime state (per engineer)",
+      "kind": "telemetry_output",
+      "layer": 6,
+      "name": "~/.claude/groundwork/workflows",
+      "origin": "Groundwork",
+      "outputs": [],
+      "permissions": [],
+      "purpose": "runtime state on the engineer's machine (never in the repo)",
+      "source": "hooks/groundwork_engine.py",
+      "status": "implemented",
+      "trigger": "written or read at runtime"
+    }
+  ],
+  "counts": {
+    "capability": {
+      "implemented": 19,
+      "planned": 0
+    },
+    "cli_subcommand": {
+      "implemented": 13,
+      "planned": 0
+    },
+    "command": {
+      "implemented": 12,
+      "planned": 0
+    },
+    "engine": {
+      "implemented": 1,
+      "planned": 0
+    },
+    "gateway_operation": {
+      "implemented": 7,
+      "planned": 0
+    },
+    "hook": {
+      "implemented": 8,
+      "planned": 0
+    },
+    "hook_library": {
+      "implemented": 7,
+      "planned": 0
+    },
+    "mcp_server": {
+      "implemented": 1,
+      "planned": 0
+    },
+    "pattern": {
+      "implemented": 2,
+      "planned": 0
+    },
+    "playbook": {
+      "implemented": 10,
+      "planned": 0
+    },
+    "plugin": {
+      "implemented": 2,
+      "planned": 0
+    },
+    "policy": {
+      "implemented": 45,
+      "planned": 0
+    },
+    "routine": {
+      "implemented": 6,
+      "planned": 0
+    },
+    "rule": {
+      "implemented": 5,
+      "planned": 0
+    },
+    "script": {
+      "implemented": 16,
+      "planned": 0
+    },
+    "skill": {
+      "implemented": 10,
+      "planned": 0
+    },
+    "telemetry_output": {
+      "implemented": 23,
+      "planned": 0
+    },
+    "workflow_definition": {
+      "implemented": 5,
+      "planned": 0
+    }
+  },
+  "generator": "scripts/groundwork_inventory.py",
+  "layers": {
+    "1": "Native Claude Code",
+    "2": "Governance",
+    "3": "Gateway",
+    "4": "Intelligence",
+    "5": "Workflows",
+    "6": "Observability"
+  },
+  "note": "Generated from repository files. Do not edit by hand; run python3 scripts/groundwork_inventory.py.",
+  "plan": [
+    {
+      "done": 2,
+      "section": 1,
+      "title": "Governance — workstream GOV (session \"Groundwork A\", `<governance worktree>`)",
+      "total": 3
+    },
+    {
+      "done": 5,
+      "section": 2,
+      "title": "Gateway — workstream GW (branch `feat/gateway`)",
+      "total": 5
+    },
+    {
+      "done": 2,
+      "section": 3,
+      "title": "Demo infrastructure — workstream DEMO (branch `feat/demo`)",
+      "total": 3
+    },
+    {
+      "done": 4,
+      "section": 4,
+      "title": "Intelligence — workstream INTEL",
+      "total": 4
+    },
+    {
+      "done": 2,
+      "section": 5,
+      "title": "Workflows plugin — workstream WF (branch `feat/workflows`)",
+      "total": 5
+    },
+    {
+      "done": 3,
+      "section": 6,
+      "title": "Architecture, inventory, dashboard — workstream ARCH (branch `feat/architecture`)",
+      "total": 4
+    },
+    {
+      "done": 1,
+      "section": 7,
+      "title": "Capability registry — workstream CAP (read-only research)",
+      "total": 1
+    },
+    {
+      "done": 2,
+      "section": 8,
+      "title": "Integration and acceptance (main session)",
+      "total": 5
+    },
+    {
+      "done": 10,
+      "section": 9,
+      "title": "State engine — workstream ENGINE (branch `feat/engine`)",
+      "total": 10
+    }
+  ],
+  "schema": 1
+}

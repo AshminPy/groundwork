@@ -642,6 +642,17 @@ verify_install() {
   hooks=0; for h in block_protected_push require_material_review groundwork_session_snapshot groundwork_telemetry groundwork_task_gate groundwork_tasks; do [ -f "$CLAUDE_DIR/hooks/$h.py" ] && hooks=$((hooks + 1)); done
   reg="$(hooks_registered)"
   if [ "$hooks" -eq 6 ] && [ "$reg" -ge 6 ]; then line "Hooks" PASS "6 hook files, $reg registered in settings.json"; else line "Hooks" FAIL "$hooks of 6 hook files, $reg registered"; fi
+  if [ -f "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py" ]; then
+    local pol prc
+    pol="$(CLAUDE_CONFIG_DIR="$CLAUDE_DIR" python3 "$CLAUDE_DIR/groundwork/bin/groundwork_policy.py" doctor --summary 2>&1)" && prc=0 || prc=$?
+    case "$prc" in
+      0) line "Policy" PASS "$pol" ;;
+      1) line "Policy" DRIFT "$pol (details: groundwork policy doctor)" ;;
+      *) line "Policy" FAIL "$pol" ;;
+    esac
+  else
+    line "Policy" "NOT CONFIGURED" "no $CLAUDE_DIR/groundwork/bin/groundwork_policy.py"
+  fi
   if command -v claude >/dev/null 2>&1; then
     local ecc_list ecc_v
     ecc_list="$(claude plugin list 2>/dev/null)" || true
@@ -662,6 +673,12 @@ verify_install() {
         line "ECC" PASS "plugin ecc@ecc $ecc_v (pinned to $ECC_REF)"
       fi
     else line "ECC" "NOT CONFIGURED" "plugin ecc@ecc not listed by 'claude plugin list'"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
+    if printf '%s\n' "$ecc_list" | grep -q "groundwork-workflows@groundwork"; then
+      line "Workflows" PASS "plugin groundwork-workflows@groundwork installed"
+    else line "Workflows" "NOT CONFIGURED" "plugin groundwork-workflows@groundwork not listed (re-run install.sh)"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
+    if [ -f "$CLAUDE_DIR/groundwork/gateway/server.py" ] && claude mcp get groundwork-gateway >/dev/null 2>&1; then
+      line "Gateway" PASS "MCP server groundwork-gateway registered, code in $CLAUDE_DIR/groundwork/gateway"
+    else line "Gateway" "NOT CONFIGURED" "MCP server groundwork-gateway not registered or its code is missing (re-run install.sh)"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
   else line "ECC" FAIL "'claude' not on PATH"; fi
   line "Node" $(node_ok && echo PASS || echo FAIL) "$(command -v node >/dev/null 2>&1 && node --version || echo 'not found'), need >= $NODE_MIN_MAJOR.$NODE_MIN_MINOR.0 (OpenSpec's own requirement)"
   if command -v openspec >/dev/null 2>&1; then

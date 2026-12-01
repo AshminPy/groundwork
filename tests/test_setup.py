@@ -100,7 +100,7 @@ class Box:
         self.home.mkdir(parents=True, exist_ok=True)
         bin_dir = root / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        (bin_dir / "claude").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) echo "ecc@ecc";; *) exit 0;; esac\n')
+        (bin_dir / "claude").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) printf "ecc@ecc\\ngroundwork-workflows@groundwork\\n";; *) exit 0;; esac\n')
         (bin_dir / "openspec").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "1.12.0";; *) exit 0;; esac\n')
         (bin_dir / "npm").write_text('#!/usr/bin/env bash\nexit 0\n')
         for f in ("claude", "openspec", "npm"):
@@ -158,7 +158,7 @@ def test_setup() -> None:
 
         # ---- verify success, then failure
         r = a.run("--verify")
-        check("verify: PASS overall, exit 0, all rows present", r.returncode == 0 and "Overall             PASS" in r.stdout and all(x in r.stdout for x in ("Groundwork version", "Rules", "Playbooks", "Hooks", "ECC", "OpenSpec", "Telemetry", "Dashboard", "Reporting schedule")), r.stdout)
+        check("verify: PASS overall, exit 0, all rows present", r.returncode == 0 and "Overall             PASS" in r.stdout and all(x in r.stdout for x in ("Groundwork version", "Rules", "Playbooks", "Hooks", "ECC", "Workflows", "Gateway", "OpenSpec", "Telemetry", "Dashboard", "Reporting schedule")), r.stdout)
         check("verify changes nothing", len(a.backup_dirs()) == 1)
         (a.cfg / "groundwork" / "VERSION").unlink()
         shutil.rmtree(a.cfg / "groundwork" / "playbooks")
@@ -303,7 +303,7 @@ def test_setup() -> None:
             (clean / "npm").write_text('#!/usr/bin/env bash\nexit 0\n'); os.chmod(clean / "npm", 0o755)
             mk = lambda n, body: ((clean / n).write_text(body), os.chmod(clean / n, 0o755))
             node_stub = 'case "$1" in --version) echo v22.1.0;; -p) echo 22;; esac\n'
-            claude_stub = 'case "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) echo "ecc@ecc";; *) exit 0;; esac\n'
+            claude_stub = 'case "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) printf "ecc@ecc\\ngroundwork-workflows@groundwork\\n";; *) exit 0;; esac\n'
             # package-manager stubs "install" by dropping tool stubs into the installed/ dir (on PATH) and logging the call
             installer = (f'#!/usr/bin/env bash\necho "$0 $*" >> "{root}/pm.log"\n'
                          f'case "$*" in *node*|*nodejs*) printf \'#!/usr/bin/env bash\\n{node_stub}\' > "{tools}/node"; chmod +x "{tools}/node";; esac\n'
@@ -397,7 +397,7 @@ def test_verify_reports_ecc_version() -> None:
             '#!/usr/bin/env bash\n'
             'case "$1" in\n'
             '  --version) echo "2.1.258 (Claude Code)";;\n'
-            '  plugin) printf "Installed plugins:\\n\\n  > ecc@ecc\\n    Version: 2.2.1\\n    Scope: user\\n    Status: enabled\\n";;\n'
+            '  plugin) printf "Installed plugins:\\n\\n  > ecc@ecc\\n    Version: 2.2.1\\n    Scope: user\\n    Status: enabled\\n\\n  > groundwork-workflows@groundwork\\n    Version: 0.1.0\\n";;\n'
             '  *) exit 0;;\n'
             'esac\n'
         )
@@ -416,7 +416,7 @@ def test_verify_reports_ecc_version() -> None:
             '#!/usr/bin/env bash\n'
             'case "$1" in\n'
             '  --version) echo "2.1.258 (Claude Code)";;\n'
-            '  plugin) printf "Installed plugins:\\n\\n  > ecc@ecc\\n    Version: 2.1.9\\n    Scope: user\\n    Status: enabled\\n";;\n'
+            '  plugin) printf "Installed plugins:\\n\\n  > ecc@ecc\\n    Version: 2.1.9\\n    Scope: user\\n    Status: enabled\\n\\n  > groundwork-workflows@groundwork\\n    Version: 0.1.0\\n";;\n'
             '  *) exit 0;;\n'
             'esac\n'
         )

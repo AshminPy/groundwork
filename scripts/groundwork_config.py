@@ -329,6 +329,15 @@ def validate_config(cfg: dict) -> list[str]:
     store = cfg.get("openspec_store")
     if store not in (None, "") and not (isinstance(store, str) and STORE_ID_RE.match(store)):
         problems.append(f"openspec_store: '{store}' is not a store id (kebab-case: lowercase letters, numbers, single hyphens)")
+    notes = cfg.get("knowledge_notes")
+    if notes is not None:
+        roots = notes.get("roots") if isinstance(notes, dict) else None
+        if not isinstance(roots, list) or not all(isinstance(r, str) and r for r in roots):
+            problems.append("knowledge_notes.roots must be a list of folder paths")
+        else:
+            for r in roots:
+                if not Path(os.path.expanduser(r)).is_absolute():
+                    problems.append(f"knowledge_notes.roots: '{r}' is not an absolute path")
     for secret_word in ("token", "password", "secret", "api_key", "apikey", "credential", "cookie"):
         if secret_word in json.dumps(cfg).lower():
             problems.append(f"config appears to contain a '{secret_word}'-like key — never store credentials here")

@@ -86,6 +86,9 @@ def test_validate_config_catches_problems() -> None:
         check(f"config containing a '{secret_key}'-like key is flagged (never store credentials here)",
               any("credentials" in p for p in problems), problems)
     check("a genuinely valid config has zero problems", mod.validate_config(mod.default_config("sre-cloudops")) == [])
+    check("absolute knowledge_notes.roots accepted", mod.validate_config({"knowledge_notes": {"roots": ["/notes", "~/vault"]}}) == [])
+    check("relative knowledge_notes root flagged", any("not an absolute path" in p for p in mod.validate_config({"knowledge_notes": {"roots": ["notes"]}})))
+    check("knowledge_notes.roots as non-list flagged", any("must be a list" in p for p in mod.validate_config({"knowledge_notes": {"roots": "/notes"}})))
     finish()
 
 
