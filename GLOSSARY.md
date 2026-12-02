@@ -53,7 +53,7 @@ The owner-started read of every **Source** that produces the **Day list**.
 _Avoid_: triage (triage is one step of **Intake**), sync, standup
 
 **Intake item**:
-One ticket, chat ask or chat question found by **Intake**. It becomes a **Task** when it carries a ticket key or asks for a change, and a **Request** otherwise.
+One ticket, chat ask or chat question found by **Intake**. It becomes a **Task** when it carries a ticket key, or when it asks for a change and **Intake** hands it over as an explicit "task:"; otherwise it is a **Request**.
 _Avoid_: item, work item, ticket
 
 **Day list**:
