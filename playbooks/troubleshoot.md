@@ -27,4 +27,4 @@ Find the real cause of a failure with evidence, apply or recommend the smallest 
 ## Output Format
 Main response headings: **Status** (fixed / root cause found / not verified / blocked) · **Root cause** (plain language; "hypothesis" if not proven) · **Fix** · **Validation** · **Remaining risk / next action** (only when needed).
 Technical details carries the exact error, the proving log lines or path, the fix command, and the validation command with its result.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Then `Technical details` and `Evidence & references` when they add something.

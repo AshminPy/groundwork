@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic checks for hooks/groundwork_reply_check.py — no Claude Code needed.
 
+Since 2.8.0 (openspec/changes/gw-2-8-core-layer/) the hook no longer checks the reply format; it checks claims against
+the session's own tool output, citations against the repositories the session worked in, and contract requirement
+changes. tests/test_core_layer_scenarios.py replays the full sequence; this file covers the parts in isolation.
+
 Run: python3 tests/test_reply_check.py   (or: python3 -m pytest tests -q)
 """
 import importlib.util
@@ -43,10 +47,50 @@ def load_module():
     return mod
 
 
+SESSION = "s-reply-check"
+_BOUND: dict = {}
+_TMP = tempfile.TemporaryDirectory(prefix="gw-reply-check-")
+
+
+def bound_config(cfg: str | None = None) -> str:
+    """A config directory in which SESSION has an open Task bound to it: since 2.8 only Task sessions are
+    claim-checked (Requests and untracked sessions never are)."""
+    cfg = cfg or str(Path(_TMP.name) / "cfg")
+    if cfg not in _BOUND:
+        repo = Path(_TMP.name) / f"repo-{len(_BOUND)}"
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "CLAUDE_CONFIG_DIR": cfg}
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=git_env)
+        for session in (SESSION, "s1"):
+            subprocess.run(["python3", str(REPO_ROOT / "hooks" / "groundwork_task_gate.py")], check=True,
+                           env=git_env, capture_output=True, text=True, input=json.dumps({
+                               "hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": session,
+                               "prompt": "COR-990: add the fixture config for the reply check"}))
+        _BOUND[cfg] = str(repo)
+    return cfg
+
+
+def record_test_pass(cfg: str | None = None) -> None:
+    """A passing test run recorded by the task gate on the fixture Task's current code (since 2.8 a "tests pass"
+    claim needs one, by fingerprint)."""
+    cfg = bound_config(cfg)
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": cfg, "GIT_CONFIG_GLOBAL": os.devnull}
+    for event in ("PreToolUse", "PostToolUse"):
+        subprocess.run(["python3", str(REPO_ROOT / "hooks" / "groundwork_task_gate.py")], env=env, capture_output=True,
+                       text=True, input=json.dumps({"hook_event_name": event, "cwd": _BOUND[cfg], "session_id": SESSION,
+                                                    "tool_name": "Bash", "tool_use_id": "rc-test",
+                                                    "tool_input": {"command": "python3 -m pytest -q"},
+                                                    "tool_response": {"stdout": "3 passed"}}))
+
+
 def run(payload, env_extra=None, raw=None) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env.pop("GROUNDWORK_REPLY_CHECK", None)
     env.update(env_extra or {})
+    env["CLAUDE_CONFIG_DIR"] = bound_config(env_extra.get("CLAUDE_CONFIG_DIR") if env_extra else None)
+    if raw is None and isinstance(payload, dict):
+        payload = {"session_id": SESSION, **payload}
     return subprocess.run(["python3", str(HOOK)], input=raw if raw is not None else json.dumps(payload),
                           capture_output=True, text=True, timeout=30, env=env)
 
@@ -61,93 +105,53 @@ def transcript(tmp: Path, tool_names, name="t.jsonl") -> Path:
     return p
 
 
-LINE_META = "`Harness metadata · Groundwork 2.6.0 · IMPLEMENT · single agent · evidence: repo, tests · validation: verified`"
-META = "```\nHARNESS METADATA\nGroundwork 2.4.0 · IMPLEMENT\nExecution:   single agent\nEvidence:    repo / tests\nValidation:  verified\n```"
-TECH = "**Technical details**\n- Command: `python3 -m pytest tests -q` → 12 passed\n\n"
-EVID = "**Evidence & references**\n- `hooks/parser.py:42` — the new empty-input branch\n\n"
-FULL = "Complete. The parser now accepts empty input.\n\n" + TECH + EVID + META
+META = "`Harness metadata · Groundwork 2.8.0 · IMPLEMENT · single agent · evidence: repo · validation: verified`"
+EVID = "**Evidence**\n- `hooks/parser.py:42` — the new empty-input branch\n\n"
+FULL = "Complete. The parser now accepts empty input.\n\n" + EVID + META
 
 
-def test_check_reply() -> None:
+def test_find_claims() -> None:
     m = load_module()
-    print("check_reply")
-    check("no tools: never asks, even for an empty reply", m.check_reply("", []) == [])
-    check("bookkeeping-only tools count as no tools",
-          m.check_reply("ok", ["ToolSearch", "TodoWrite", "mcp__ccd_turn__update_plan", "mcp__ccd_turn__wrap_up"]) == [])
-    got = m.check_reply(FULL, ["Bash"])
-    check("complete reply after Bash: nothing missing", got == [], str(got))
-    got = m.check_reply(FULL.replace(META, ""), ["Bash"])
-    check("missing metadata is reported", got == ["metadata"], str(got))
-    bold_meta = FULL.replace(META, "**Harness metadata**\nGroundwork 2.4.0 · IMPLEMENT\nValidation: verified")
-    check("bold 'Harness metadata' heading counts", "metadata" not in m.check_reply(bold_meta, ["Bash"]))
-    no_tech = FULL.replace(TECH, "")
-    check("Technical details required when Bash ran", m.check_reply(no_tech, ["Bash"]) == ["technical_details"])
-    check("Technical details not required for a read-only turn", m.check_reply(no_tech, ["Read", "Grep"]) == [])
-    mention = no_tech.replace("Complete.", "Complete. See the Technical details below.")
-    check("an inline mention is not a Technical details section", m.check_reply(mention, ["Bash"]) == ["technical_details"])
-    no_ref = FULL.replace("- `hooks/parser.py:42` — the new empty-input branch", "- the parser was checked")
-    check("file-changing turn with no reference anywhere is reported", m.check_reply(no_ref, ["Bash", "Edit"]) == ["evidence"])
-    check("file-changing turn with no Evidence section is reported", m.check_reply(FULL.replace(EVID, ""), ["Write"]) == ["evidence"])
-    check("Bash-only turn does not need the Evidence section (owner, compact reply format)", m.check_reply(FULL.replace(EVID, ""), ["Bash"]) == [])
-    for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        check(f"{tool} counts as a file-changing turn", m.check_reply(FULL.replace(EVID, ""), ["Bash", tool]) == ["evidence"])
-    inline = FULL.replace(EVID, "").replace("Complete.", "Complete. The fix is at `hooks/parser.py:42`.")
-    check("inline file:line without an Evidence & references section is reported on a file-changing turn",
-          m.check_reply(inline, ["Bash", "Edit"]) == ["evidence"], str(m.check_reply(inline, ["Bash", "Edit"])))
-    empty_section = FULL.replace("- `hooks/parser.py:42` — the new empty-input branch", "- see above")
-    check("an Evidence section with no link or file:line inside it is reported",
-          m.check_reply(empty_section + "\nAlso `hooks/parser.py:42`.", ["Bash", "Edit"]) == ["evidence"])
-    in_meta = FULL.replace(EVID, "").replace("Validation:  verified", "Validation:  verified https://example.com/x")
-    check("a link inside the metadata block does not count as the Evidence section", "evidence" in m.check_reply(in_meta, ["Bash", "Edit"]))
-    read_only = FULL.replace(TECH, "").replace(EVID, "")
-    check("read-only tool turns do not need the Evidence section", m.check_reply(read_only, ["Read"]) == [])
-    line_only = "Complete. The parser now accepts empty input.\n\n" + TECH + EVID + LINE_META
-    check("one-line metadata satisfies the metadata check", m.check_reply(line_only, ["Bash", "Edit"]) == [], str(m.check_reply(line_only, ["Bash", "Edit"])))
-    check("a reply opening with the metadata line misses the explanation", "explanation" in m.check_reply(LINE_META + "\n\nDone.", ["Read"]))
-    check("a mention of harness metadata in prose is not the line", "metadata" in m.check_reply("Done. The Harness metadata line moved.", ["Read"]))
-    check("a prose line starting with 'Harness metadata:' is not the line", "metadata" in m.check_reply("Done.\nHarness metadata: the block is removed", ["Read"]))
-    check("one-line metadata as the first line misses the explanation", "explanation" in m.check_reply(LINE_META + "\n\nDone.", ["Read"]))
-    for heading in ("## Evidence & references", "Evidence and references", "**Evidence**", "### Evidence & References"):
-        variant = FULL.replace("**Evidence & references**", heading)
-        check(f"evidence heading variant accepted: {heading}", m.check_reply(variant, ["Bash"]) == [])
-    for ref in ("https://code.claude.com/docs/en/hooks", "[hooks docs](https://code.claude.com/docs/en/hooks)",
-                "`scripts/merge_settings.py:120-140`", "tests/test_x.py:7"):
-        variant = FULL.replace("`hooks/parser.py:42`", ref)
-        check(f"evidence reference form accepted: {ref}", m.check_reply(variant, ["Bash"]) == [])
-    tech_first = TECH + EVID + META
-    check("reply opening with Technical details misses the explanation", "explanation" in m.check_reply(tech_first, ["Bash"]))
-    import time as _t
-    t0 = _t.monotonic()
-    m.check_reply("Done. " + "a" * 20000 + "\n" + META, ["Bash"])
-    check("a 20,000-character token is checked in well under a second", _t.monotonic() - t0 < 1.0, f"{_t.monotonic() - t0:.2f}s")
-    saved = m.has_metadata
-    m.has_metadata = None
-    check("telemetry module unavailable: metadata check cannot pass silently but never crashes",
-          isinstance(m.check_reply(FULL, ["Bash"]), list))
-    m.has_metadata = saved
-    got = m.check_reply(META, ["Bash", "Edit"])
-    check("metadata-only reply misses explanation, technical details and evidence",
-          got == ["explanation", "technical_details", "evidence"], str(got))
+    print("find_claims")
+    kinds = lambda text: [k for k, _ in m.find_claims(text)]  # noqa: E731
+    check("pushed", kinds("Committed and pushed to origin.") == ["pushed"])
+    check("tests pass", kinds("All tests pass.") == ["tests pass"])
+    check("the tests are green", kinds("The tests are green now.") == ["tests pass"])
+    check("plan succeeded", kinds("Terraform plan succeeded with 2 to add.") == ["plan ran"])
+    check("merged", kinds("PR #12 was merged into main.") == ["merged"])
+    for text in ("Not pushed yet.", "I have not pushed the branch.", "Nothing was pushed.", "It will be pushed after review.",
+                 "Once merged into main, deploy it.", "If the tests pass, merge it.", "Tests should pass after this.",
+                 "Run `git push` now.", "```\ngit push  # pushed\n```", "The settings are merged by merge_settings.py.",
+                 "This branch has not been merged."):
+        check(f"not an affirmative claim: {text!r}", kinds(text) == [], str(m.find_claims(text)))
     finish()
 
 
-def test_classify_prompt() -> None:
+def test_session_events_and_dirs() -> None:
     m = load_module()
-    print("classify_prompt")
-    check("single strong signal routes", m.classify_prompt("debug this crash in the parser") == "TROUBLESHOOT")
-    check("explain question routes", m.classify_prompt("explain how the snapshot hook works") == "EXPLAIN")
-    check("two categories -> no route (low confidence adds nothing)",
-          m.classify_prompt("review the design and deploy it") is None)
-    check("no signal -> no route", m.classify_prompt("ok") is None)
-    check("slash command -> no route", m.classify_prompt("/compact") is None)
+    print("session_events / command_dirs")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        p = tmp / "t.jsonl"
+        lines = [{"type": "user", "message": {"content": "first"}},
+                 {"type": "assistant", "cwd": "/w", "message": {"content": [
+                     {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "pytest -q"}}]}},
+                 {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a",
+                                                           "content": [{"type": "text", "text": "1 failed"}],
+                                                           "is_error": True}]}},
+                 {"type": "user", "message": {"content": "second"}},
+                 {"type": "assistant", "cwd": "/w", "message": {"content": [
+                     {"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": "pytest -q"}}]}},
+                 {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b", "content": "ok"}]}}]
+        p.write_text("\n".join(json.dumps(x) for x in lines) + "\nnot json\n")
+        ev = m.session_events(str(p))
+        check("tool calls in order with their result and turn",
+              [(e["ok"], e["turn"], e["output"]) for e in ev] == [(False, 1, "1 failed"), (True, 2, "ok")], str(ev))
+        check("an unreadable transcript gives no events", m.session_events(str(tmp / "missing.jsonl")) == [])
+    check("cd and git -C targets are directories the command works in",
+          m.command_dirs("cd /a/b && git -C ../c status", "/w") == ["/w", "/a/b", "/a/c"])
+    check("an unsplittable command gives only its cwd", m.command_dirs("echo 'unterminated", "/w") == ["/w"])
     finish()
-
-
-def playbook_home(tmp: Path) -> Path:
-    pb = tmp / "groundwork" / "playbooks"
-    pb.mkdir(parents=True)
-    (pb / "troubleshoot.md").write_text("# T\n\n## Output Format\nHeadings: Status · Root cause · Fix.\n\n## Other\nignored\n")
-    return tmp
 
 
 def context_of(r: subprocess.CompletedProcess) -> str:
@@ -158,19 +162,12 @@ def context_of(r: subprocess.CompletedProcess) -> str:
 def test_prompt_hook() -> None:
     print("UserPromptSubmit")
     with tempfile.TemporaryDirectory() as d:
-        env = {"CLAUDE_CONFIG_DIR": str(playbook_home(Path(d)))}
-        r = run({"hook_event_name": "UserPromptSubmit", "prompt": "debug this crash in the parser"}, env)
-        ctx = context_of(r)
-        check("prompt hook exits 0", r.returncode == 0, r.stderr)
-        check("reminder added", "Harness metadata ·" in ctx and "Evidence & references" in ctx and "recap" in ctx, ctx)
-        check("confident route adds that playbook's Output Format", "Root cause" in ctx and "ignored" not in ctx, ctx)
-        check("context stays small", len(ctx) < 2000, str(len(ctx)))
-        ctx = context_of(run({"hook_event_name": "UserPromptSubmit", "prompt": "review the design and deploy it"}, env))
-        check("low-confidence route: reminder only", "Output Format" not in ctx and "Harness metadata ·" in ctx, ctx)
+        env = {"CLAUDE_CONFIG_DIR": str(Path(d))}
+        r = run({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "debug this crash in the parser"}, env)
+        check("prompt hook exits 0 and adds no reminder or playbook", r.returncode == 0 and r.stdout.strip() == "",
+              r.stdout + r.stderr)
         r = run({"hook_event_name": "UserPromptSubmit", "prompt": "/compact"}, env)
         check("slash command: no output", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
-        r = run({"hook_event_name": "UserPromptSubmit", "prompt": "explain how hooks work"}, env)
-        check("missing playbook file: reminder only, no crash", r.returncode == 0 and "Harness metadata ·" in context_of(r), r.stderr)
     finish()
 
 
@@ -178,57 +175,88 @@ def test_stop_hook() -> None:
     print("Stop")
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
-        base = {"hook_event_name": "Stop", "transcript_path": str(transcript(tmp, ["Bash"])), "stop_hook_active": False}
+        base = {"hook_event_name": "Stop", "transcript_path": str(transcript(tmp, ["Bash"])), "stop_hook_active": False,
+                "cwd": str(tmp)}
+        r = run({**base, "last_assistant_message": "Read the logs; the proxy restarts at 02:00."})
+        check("a reply with no claim and no citation: no output (format is not checked)", r.stdout.strip() == "", r.stdout)
         r = run({**base, "last_assistant_message": "Done."})
+        check("\"Done.\" in a session that edited no code needs no test evidence (2.8)", r.stdout.strip() == "",
+              r.stdout)
+        r = run({**base, "last_assistant_message": "Done. All tests pass and the branch is pushed."})
         out = json.loads(r.stdout) if r.stdout.strip() else {}
-        check("tool turn missing parts is asked once (block)", out.get("decision") == "block", r.stdout)
-        check("reason names the missing parts",
-              all(w in out.get("reason", "") for w in ("Harness metadata ·", "Technical details")), out.get("reason", ""))
-        r = run({**base, "last_assistant_message": FULL})
-        check("complete reply: no output", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
-        r = run({**base, "stop_hook_active": True, "last_assistant_message": "Done."})
+        check("claims without session evidence are asked once (block)", out.get("decision") == "block", r.stdout)
+        check("reason names each claim and the evidence it needs",
+              all(w in out.get("reason", "") for w in ("tests pass", "pushed", "git push", "test command")),
+              out.get("reason", ""))
+        r = run({**base, "stop_hook_active": True, "last_assistant_message": "All tests pass."})
         check("never asks again when stop_hook_active", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
         chat = transcript(tmp, [], name="chat.jsonl")
         r = run({**base, "transcript_path": str(chat), "last_assistant_message": "Sure, here is the answer."})
-        check("chat turn (no tools) untouched", r.stdout.strip() == "", r.stdout)
-        r = run({**base, "transcript_path": str(tmp / "missing.jsonl"), "last_assistant_message": "Done."})
+        check("chat turn (no tools) with no claim untouched", r.stdout.strip() == "", r.stdout)
+        r = run({**base, "transcript_path": str(chat), "last_assistant_message": "All tests pass."})
+        check("a claim in a turn with no tools is still checked against the session", '"block"' in r.stdout, r.stdout)
+        code = tmp / "code"
+        code.mkdir()
+        subprocess.run(["git", "init", "-q", str(code)], check=True)
+        earlier = tmp / "earlier.jsonl"
+        earlier.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "user", "message": {"content": "run the tests"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a", "name": "Edit",
+                                                           "input": {"file_path": str(code / "x.py")}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": "ok"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "b", "name": "Bash",
+                                                           "input": {"command": "python3 -m pytest -q"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b", "content": "3 passed"}]}},
+            {"type": "user", "message": {"content": "did they pass?"}}]) + "\n")
+        record_test_pass()
+        r = run({**base, "transcript_path": str(earlier), "last_assistant_message": "Yes, all tests pass."})
+        check("a no-tool turn's claim is supported by a passing test earlier in the session, after the last edit",
+              r.stdout.strip() == "", r.stdout)
+        later = tmp / "later.jsonl"
+        later.write_text(earlier.read_text().replace(
+            '{"type": "user", "message": {"content": "did they pass?"}}',
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c", "name": "Edit",
+                                                                      "input": {"file_path": str(code / "y.py")}}]}}) +
+            "\n" +
+            json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "c",
+                                                                 "content": "ok"}]}}) + "\n" +
+            '{"type": "user", "message": {"content": "did they pass?"}}'))
+        r = run({**base, "transcript_path": str(later), "last_assistant_message": "Yes, all tests pass."})
+        check("a passing test before a later edit does not support \"tests pass\"", '"block"' in r.stdout, r.stdout)
+        r = run({**base, "transcript_path": str(tmp / "missing.jsonl"), "last_assistant_message": "All tests pass."})
         check("unreadable transcript: fail open", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
-        r = run({**base, "last_assistant_message": "Done."}, {"GROUNDWORK_REPLY_CHECK": "off"})
+        r = run({**base, "last_assistant_message": "All tests pass."}, {"GROUNDWORK_REPLY_CHECK": "off"})
         check("kill switch disables the check", r.stdout.strip() == "", r.stdout)
-        r = run({**base, "hook_event_name": "SubagentStop", "last_assistant_message": "Done."})
+        r = run({**base, "hook_event_name": "SubagentStop", "last_assistant_message": "All tests pass."})
         check("SubagentStop ignored", r.stdout.strip() == "", r.stdout)
         r = run(None, raw="not json")
         check("bad stdin: exit 0, no output", r.returncode == 0 and r.stdout.strip() == "", r.stderr)
         r = run({k: v for k, v in base.items()})
         check("missing last_assistant_message: fail open (no request)", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
-        r = run({**base, "stop_hook_active": True, "last_assistant_message": FULL})
-        check("complete reply with stop_hook_active: no output", r.stdout.strip() == "", r.stdout)
-        r = run({"hook_event_name": "UserPromptSubmit", "prompt": "debug this crash"}, {"GROUNDWORK_REPLY_CHECK": "off"})
-        check("kill switch disables the prompt reminder too", r.stdout.strip() == "", r.stdout)
     finish()
 
 
 def test_stop_without_transcript() -> None:
     """Sessions that are not saved (claude -p --no-session-persistence, some CI and SDK runs) have no transcript.
-    The turn's tool use then comes from Groundwork's per-tool-call telemetry since the prompt was submitted."""
+    The turn's tool use then comes from Groundwork's per-tool-call telemetry since the prompt was submitted; with no
+    transcript there is no session evidence, so a claim is asked about."""
     print("Stop without a transcript")
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         events = tmp / "tool_events.jsonl"
         env = {"CLAUDE_CONFIG_DIR": str(tmp / "cfg"), "GROUNDWORK_TOOL_TELEMETRY_PATH": str(events)}
+
         def tool(sid, ts):
             with events.open("a") as f:
                 f.write(json.dumps({"schema": 1, "ts": ts, "session_id": sid, "tool": "Read", "category": "builtin",
                                     "success": True}) + "\n")
         import time as _t
-        now = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime())
         missing = str(tmp / "never-written.jsonl")
         stop = {"hook_event_name": "Stop", "session_id": "s1", "transcript_path": missing, "stop_hook_active": False,
-                "last_assistant_message": "Done."}
+                "last_assistant_message": "All tests pass."}
         r = run(stop, env)
         check("no prompt marker yet: fail open (no output)", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
         run({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "read the config"}, env)
-        # after the marker is written: taken before it, a second boundary in between made the call look older (flaky)
         now = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime())
         tool("s1", "2000-01-01T00:00:00Z")   # an older turn's tool call
         tool("other", now)                   # another session's tool call
@@ -237,9 +265,9 @@ def test_stop_without_transcript() -> None:
         tool("s1", now)
         r = run(stop, env)
         out = json.loads(r.stdout) if r.stdout.strip() else {}
-        check("a tool call since the prompt, missing parts: asked once", out.get("decision") == "block", r.stdout)
-        r = run({**stop, "last_assistant_message": FULL}, env)
-        check("complete reply: no output", r.stdout.strip() == "", r.stdout)
+        check("a tool call since the prompt and an unsupported claim: asked once", out.get("decision") == "block", r.stdout)
+        r = run({**stop, "last_assistant_message": "Read the config."}, env)
+        check("no claim: no output", r.stdout.strip() == "", r.stdout)
         r = run({**stop, "stop_hook_active": True}, env)
         check("never asks twice (stop_hook_active)", r.stdout.strip() == "", r.stdout)
         run({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "/compact"}, env)
@@ -248,7 +276,8 @@ def test_stop_without_transcript() -> None:
 
 
 if __name__ == "__main__":
-    for fn in (test_check_reply, test_classify_prompt, test_prompt_hook, test_stop_hook, test_stop_without_transcript):
+    for fn in (test_find_claims, test_session_events_and_dirs, test_prompt_hook, test_stop_hook,
+               test_stop_without_transcript):
         try:
             fn()
         except AssertionError:

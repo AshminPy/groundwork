@@ -82,6 +82,10 @@ rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/hooks/groundwork_tasks.py" \
       "$CLAUDE_DIR/hooks/groundwork_reply_check.py" \
       "$CLAUDE_DIR/hooks/groundwork_brief.py" \
+      "$CLAUDE_DIR/hooks/groundwork_contract.py" \
+      "$CLAUDE_DIR/hooks/groundwork_core_state.py" \
+      "$CLAUDE_DIR/hooks/groundwork_progress.py" \
+      "$CLAUDE_DIR/groundwork/installed-files.txt" \
       "$CLAUDE_DIR/commands/gw-approve.md" \
       "$CLAUDE_DIR/commands/gw-cancel.md"
 rmdir "$CLAUDE_DIR/commands" 2>/dev/null || true
@@ -126,10 +130,16 @@ rm -f "$CLAUDE_DIR"/hooks/__pycache__/block_protected_push.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_task_gate.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_tasks.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_reply_check.*.pyc \
-      "$CLAUDE_DIR"/hooks/__pycache__/groundwork_brief.*.pyc 2>/dev/null || true
+      "$CLAUDE_DIR"/hooks/__pycache__/groundwork_brief.*.pyc \
+      "$CLAUDE_DIR"/hooks/__pycache__/groundwork_contract.*.pyc \
+      "$CLAUDE_DIR"/hooks/__pycache__/groundwork_core_state.*.pyc \
+      "$CLAUDE_DIR"/hooks/__pycache__/groundwork_progress.*.pyc 2>/dev/null || true
 rmdir "$CLAUDE_DIR/hooks/__pycache__" 2>/dev/null || true
-if [ -d "$CLAUDE_DIR/groundwork/telemetry" ] || [ -d "$CLAUDE_DIR/groundwork/reports" ] || [ -d "$CLAUDE_DIR/groundwork/investigations" ] || [ -d "$CLAUDE_DIR/groundwork/tasks" ] || [ -d "$CLAUDE_DIR/groundwork/briefs" ]; then
-  for kept in telemetry reports investigations tasks briefs; do
+# Per-session before-call records of the core layer: working state only, not kept.
+rm -rf "$CLAUDE_DIR/groundwork/watch"
+[ -f "$CLAUDE_DIR/groundwork/core-layer.log" ] && echo "Kept $CLAUDE_DIR/groundwork/core-layer.log (the core layer's audit log) — delete it yourself if you do not want it."
+if [ -d "$CLAUDE_DIR/groundwork/telemetry" ] || [ -d "$CLAUDE_DIR/groundwork/reports" ] || [ -d "$CLAUDE_DIR/groundwork/investigations" ] || [ -d "$CLAUDE_DIR/groundwork/tasks" ] || [ -d "$CLAUDE_DIR/groundwork/briefs" ] || [ -d "$CLAUDE_DIR/groundwork/contracts" ]; then
+  for kept in telemetry reports investigations tasks briefs contracts; do
     [ -d "$CLAUDE_DIR/groundwork/$kept" ] && echo "Kept $CLAUDE_DIR/groundwork/$kept/ (your data) — delete it yourself if you do not want it."
   done
 else

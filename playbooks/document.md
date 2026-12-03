@@ -22,4 +22,4 @@ Produce a document that its intended audience can use, grounded in the actual co
 
 ## Output Format
 Main response headings: **Deliverable** (path or artifact) · **Important gaps or assumptions** (only when relevant). The document itself follows the requested audience and format — do not force status fields into it.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Then `Technical details` and `Evidence & references` when they add something.

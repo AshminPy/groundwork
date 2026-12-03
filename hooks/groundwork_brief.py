@@ -30,7 +30,10 @@ Events:
                Goal and Next step; separately, if a Decisions or Rejected line cites no link or
                file:line, ask once per session to add one. Never when `stop_hook_active`.
   SessionStart load the current branch's brief as context (startup, resume, clear and compact),
-               Next step first, then the latest decision-log entries, capped, labelled as data to verify.
+               Next step first, then the latest decision-log entries, capped, labelled as data to verify —
+               only when it belongs to this session: updated within 7 days, and its task (recorded in the
+               Snapshot section) is open and bound to the session, or this same session wrote it.
+  UserPromptSubmit  a prompt that names the brief's open task loads it (same 7-day limit).
 
 Fail-open: any error means no output and exit 0. GROUNDWORK_BRIEF=off disables it.
 """
@@ -55,6 +58,7 @@ MAX_CONTEXT = 2400
 SUBSTANTIVE_TURNS = 3
 TELEMETRY_TAIL = 2 * 1024 * 1024
 MARKER_KEEP_S = 8 * 86400
+BRIEF_TTL_S = 7 * 86400  # a brief not updated for this long is never injected
 JUDGMENT_ORDER = ("Next step", "Goal", "Decisions", "Verified facts", "Rejected")
 LOG_SECTIONS = ("decisions", "rejected")
 LOG_LINE_CAP = 500
@@ -154,8 +158,25 @@ def refresh_snapshot(text: str, facts: list) -> str:
     return text[:m.start()] + block + ("\n" + tail if tail else "")
 
 
+def _tasks():
+    try:
+        import groundwork_tasks as gt
+        return gt
+    except Exception:
+        return None
+
+
 def git_facts(cwd: str, session_id: str, event: str, tools: list) -> list:
     facts = [f"updated by: {event} · session {session_id[:12] or 'unknown'}"]
+    gt = _tasks()
+    if gt is not None:
+        try:
+            root = gt.repo_root(cwd)
+            task = gt.active_task(root, session_id) if root else None
+        except Exception:
+            task = None
+        if task:
+            facts.append(f"task: {task['key']}")
     branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
     head = git(cwd, "log", "-1", "--format=%h %s")
     if branch:
@@ -399,13 +420,81 @@ def render_context(path: Path, text: str) -> str:
     return out[:MAX_CONTEXT]
 
 
+TASK_FACT = re.compile(r"^-[ \t]+task:[ \t]+([A-Z][A-Z0-9]{1,9}-\d{1,7})[ \t]*$", re.MULTILINE)
+SESSION_FACT = re.compile(r"^-[ \t]+updated by:[^\n]*\bsession[ \t]+(\S+)", re.MULTILINE)
+
+
+def brief_owner(text: str) -> tuple[str | None, str | None]:
+    """(task key, session id prefix) recorded in the brief's hook-written Snapshot section."""
+    snap = next((body for head, body in sections(text) if SNAPSHOT_TITLE.match(head)), "")
+    task, session = TASK_FACT.search(snap), SESSION_FACT.search(snap)
+    return (task.group(1) if task else None), (session.group(1) if session else None)
+
+
+def brief_belongs(path: Path, text: str, cwd: str, session_id: str, named: list | None = None) -> bool:
+    """The brief is this session's: updated within BRIEF_TTL_S, and its task is open and bound to the session (or
+    named in the prompt), or it was written by this same session (resume, compaction). A brief from another task or
+    an old one is never injected (openspec/changes/gw-2-8-core-layer/, design §6)."""
+    try:
+        if time.time() - path.stat().st_mtime > BRIEF_TTL_S:
+            return False
+    except OSError:
+        return False
+    if os.environ.get("GROUNDWORK_SESSION_CONTEXT", "").lower() == "off":
+        try:  # session binding switched off: any recent brief of this branch loads, as in 2.6; the use is logged
+            import groundwork_core_state as gcs
+            gcs.log("brief loaded without session binding (GROUNDWORK_SESSION_CONTEXT=off)", str(path))
+        except Exception:
+            pass
+        return True
+    key, writer = brief_owner(text)
+    if not key:
+        return bool(session_id) and writer == session_id[:12]
+    gt = _tasks()
+    if gt is None:
+        return False
+    try:
+        root = gt.repo_root(cwd)
+        task = gt.load_task(root, key) if root else None
+    except Exception:
+        return False
+    if not task or not gt.is_open(task):
+        return False
+    return key in (named or []) or (bool(session_id) and session_id in gt.task_sessions(task))
+
+
+def _emit(event: str, path: Path, text: str) -> None:
+    ctx = render_context(path, text)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": ctx}}))
+
+
 def on_session_start(data: dict) -> None:
-    path = brief_path(str(data.get("cwd") or ""))
+    cwd = str(data.get("cwd") or "")
+    path = brief_path(cwd)
     if path is None or not path.is_file():
         return
     text = path.read_text(encoding="utf-8", errors="replace")[:50_000]
-    ctx = render_context(path, text)
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
+    if brief_belongs(path, text, cwd, str(data.get("session_id") or "")):
+        _emit("SessionStart", path, text)
+
+
+def on_prompt(data: dict) -> None:
+    """A prompt that names the brief's task loads the brief (the task may belong to an earlier session)."""
+    prompt = str(data.get("prompt") or "")
+    gt = _tasks()
+    if gt is None or not prompt.strip() or prompt.lstrip()[:1] in "/<!":
+        return
+    named = gt.find_keys(prompt[:4000])
+    if not named:
+        return
+    cwd = str(data.get("cwd") or "")
+    path = brief_path(cwd)
+    if path is None or not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8", errors="replace")[:50_000]
+    key, _writer = brief_owner(text)
+    if key in named and brief_belongs(path, text, cwd, str(data.get("session_id") or ""), named):
+        _emit("UserPromptSubmit", path, text)
 
 
 def main() -> None:
@@ -422,6 +511,8 @@ def main() -> None:
             on_stop(data)
         elif event == "SessionStart":
             on_session_start(data)
+        elif event == "UserPromptSubmit":
+            on_prompt(data)
     except SystemExit:
         raise
     except Exception:

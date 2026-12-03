@@ -169,6 +169,19 @@ def cmd_copilot(extra_argv: list[str]) -> int:
     return result.returncode
 
 
+INSTALLED_PROGRESS_PY = CLAUDE_DIR / "hooks" / "groundwork_progress.py"
+CLONE_PROGRESS_PY = Path(__file__).resolve().parent.parent / "hooks" / "groundwork_progress.py"
+
+
+def cmd_progress(extra_argv: list[str]) -> int:
+    script = CLONE_PROGRESS_PY if CLONE_PROGRESS_PY.is_file() else INSTALLED_PROGRESS_PY
+    if not script.exists():
+        print(f"progress: {INSTALLED_PROGRESS_PY} not found — is Groundwork installed? "
+              "(re-run install.sh, or run hooks/groundwork_progress.py directly from a repo clone)", file=sys.stderr)
+        return 1
+    return subprocess.run([sys.executable, str(script), *extra_argv]).returncode
+
+
 def cmd_task(extra_argv: list[str]) -> int:
     if not INSTALLED_TASKS_PY.exists():
         print(f"task: {INSTALLED_TASKS_PY} not found — is Groundwork installed? "
@@ -237,6 +250,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="engineering task tracking: list/show/complete/cancel/block (see 'groundwork task --help')",
         add_help=False,
     )
+    sub.add_parser(
+        "progress",
+        help="where the current task stands: show / line / html / serve (see 'groundwork progress --help')",
+        add_help=False,
+    )
     return parser
 
 
@@ -260,6 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_copilot(argv[1:])
     if argv and argv[0] == "task":
         return cmd_task(argv[1:])
+    if argv and argv[0] == "progress":
+        return cmd_progress(argv[1:])
     if argv and argv[0] == "usage":
         return cmd_usage(argv[1:])
     parser = build_parser()

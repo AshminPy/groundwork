@@ -22,4 +22,4 @@ Recommend one design that satisfies today's requirement with the smallest sound 
 
 ## Output Format
 Main response headings: **Recommendation** · **Design** · **Why** · **Important tradeoffs / risks** · **Next action** (only when needed). The DECISION record for MATERIAL choices belongs in the OpenSpec design or Technical details.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Then `Technical details` and `Evidence & references` when they add something.

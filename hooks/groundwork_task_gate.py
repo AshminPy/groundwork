@@ -37,7 +37,7 @@ except Exception:
     pr_review_problem = None
 
     def is_review_call(name, tool_input):
-        target = " ".join(str((tool_input or {}).get(f, "") or "") for f in ("subagent_type", "name"))
+        target = str((tool_input or {}).get("subagent_type", "") or "")
         return name in ("Agent", "Task") and re.search(r"(?<![a-zA-Z])review", target, re.I) is not None
 
     def parse_review_result(text):
@@ -1116,9 +1116,48 @@ def add_context(event: str, text: str) -> None:
     emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
 
+CASE_INSENSITIVE_FS = sys.platform == "darwin"  # APFS and HFS+ default to case-insensitive names
+
+
+def _fold(path: str) -> str:
+    """A resolved path in the form the file system compares names: casefolded on macOS, where `GROUNDWORK/Tasks`
+    and `groundwork/tasks` are the same folder."""
+    real = os.path.realpath(path)
+    return real.casefold() if CASE_INSENSITIVE_FS else real
+
+
 def under(path: str, base: Path) -> bool:
-    real, b = os.path.realpath(path), os.path.realpath(str(base))
-    return real == b or real.startswith(b + os.sep)
+    real, b = _fold(path), _fold(str(base))
+    return real == b or real.startswith(b.rstrip(os.sep) + os.sep)
+
+
+try:
+    import groundwork_core_state as gcs  # core-layer decisions; this module only emits them
+except Exception:
+    gcs = None
+
+
+def core_checks(data: dict, tool: str, ti: dict, cwd: str) -> str | None:
+    """Reviewer file-tool rule, task CLI wrappers, the review launch gate, the file-tool contract gate and git's own
+    data; then the change watch for Bash calls and reviews. A core denial is emitted at once; a core ask is returned,
+    so the gate's own denials run before it. Without the core module (a partial install) a session with a tracked
+    task is refused rather than left ungated."""
+    if gcs is None:
+        if gt.session_tasks(str(data.get("session_id") or "")):
+            deny("Groundwork: the core-layer module (groundwork_core_state.py) is missing, so this tracked session "
+                 "cannot be checked. Re-run the installer.")
+        return None
+    sh = sys.modules[__name__]
+    pending = None
+    for kind, text in gcs.pre_tool(sh, data, tool, ti, cwd):
+        if kind == "deny":
+            deny(text)
+        elif kind == "ask":
+            pending = pending or text
+        else:
+            gcs.log("allowed", text, str(ti.get("command") or ti.get("file_path") or ""))
+    gcs.watch_before(sh, data, tool, ti)
+    return pending
 
 
 # ---------------------------------------------------------------------------------------------- events
@@ -1132,6 +1171,7 @@ def on_prompt(data: dict) -> None:
     root = res["root"]
     if res["action"] == "created":
         t = res["tasks"][0]
+        contract = gcs.intake_note(root, t) if gcs is not None else ""
         if t.get("tier") == gt.MATERIAL:
             risk = t.get("risk") or {}
             status = res.get("openspec") or "exists"
@@ -1159,10 +1199,10 @@ def on_prompt(data: dict) -> None:
                 f"review subagent ending with a REVIEW RESULT block), then run: {gt.task_cli()} complete {t['key']}. "
                 "Archive the change natively when it is done (/opsx:archive or openspec archive).\n"
                 f"Intake checklist:\n{checklist}\n"
-                f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}"))
+                f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}{contract}"))
         add_context("UserPromptSubmit", (
             f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement and test. When done: "
-            f"{gt.task_cli()} complete {t['key']}."))
+            f"{gt.task_cli()} complete {t['key']}.{contract}"))
     tasks = [t for t in res["tasks"] if t]
     if tasks:
         lead = ("[Groundwork] this continues the open task(s) below; no new task was recorded."
@@ -1172,7 +1212,7 @@ def on_prompt(data: dict) -> None:
 
 def config_paths() -> set[str]:
     cdir = gt.claude_dir()
-    return {os.path.realpath(str(cdir / n)) for n in ("settings.json", "settings.local.json")}
+    return {_fold(str(cdir / n)) for n in ("settings.json", "settings.local.json")}
 
 
 def check_file(tool: str, path: str, cwd: str) -> None:
@@ -1184,14 +1224,23 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         path = os.path.join(cwd, path)
     if tool in FILE_TOOLS and under(path, gt.tasks_root()):
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
-    if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
-                               or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
-        ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).")
+    gw = gt.claude_dir() / "groundwork"
+    notes_ok = any(under(path, gw / d) for d in ("briefs", "investigations", "contracts"))
+    if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or _fold(path) in config_paths()
+                               or (under(path, gw) and not notes_ok)
+                               or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path,
+                                            re.I if CASE_INSENSITIVE_FS else 0)):
+        ask("this edits Claude Code settings or Groundwork's hooks, code or records (it can change what is "
+            "checked).")
+    name = os.path.basename(path).lower()
+    if tool in FILE_TOOLS and (name in ("sitecustomize.py", "usercustomize.py") or name.endswith(".pth")):
+        ask(f"this writes {os.path.basename(path)}, which Python runs at start-up for every interpreter that loads "
+            "it.")
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
         ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).")
 
 
-PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "groundwork/tasks")
+PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "GROUNDWORK_CONTRACT", "groundwork/tasks")
 
 
 GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body", "-F", "--body-file",
@@ -1357,9 +1406,9 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                 continue
             for d in where:
                 p = os.path.normpath(os.path.join(d, w))
-                real = os.path.realpath(p)
+                real = _fold(p)
                 # the config directory itself (`rm -rf .claude`, `mv .claude x`), or a protected path inside it
-                if real == os.path.realpath(cdir) or real in config_paths() or any(under(p, Path(b)) for b in protected):
+                if real == _fold(cdir) or real in config_paths() or any(under(p, Path(b)) for b in protected):
                     return True
                 # a glob whose folder is the config directory or a protected one (`rm -rf ../*` from plugins/)
                 if any(ch in w for ch in "*?[") and resolves_folder(os.path.dirname(p)):
@@ -1367,8 +1416,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         return False
 
     def resolves_folder(folder: str) -> bool:
-        real = os.path.realpath(folder)
-        return real == os.path.realpath(cdir) or any(under(folder, Path(b)) for b in protected)
+        return _fold(folder) == _fold(cdir) or any(under(folder, Path(b)) for b in protected)
 
     bodies = heredoc_bodies(cmd)
     assigns = _literal_assignments(segs)
@@ -1426,6 +1474,14 @@ def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    pending = None
+    try:
+        pending = core_checks(data, tool, ti, cwd)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        pending = (f"an internal error stopped the task-contract check of this call ({type(exc).__name__}); confirm "
+                   "it yourself.")
     try:
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
@@ -1437,6 +1493,8 @@ def on_pre(data: dict) -> None:
         raise
     except Exception as exc:
         ask(f"an internal error stopped the check of this call ({type(exc).__name__}); confirm it yourself.")
+    if pending:
+        ask(pending)
 
 
 CREDENTIAL_FILE_READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "jq", "yq", "wc", "diff", "stat",
@@ -1453,17 +1511,25 @@ def _credential_read(label: str) -> bool:
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
-    if tool not in COMMAND_TOOLS and tool not in ("Agent", "Task"):
-        return
-    cwd = data.get("cwd") or os.getcwd()
-    root = gt.repo_root(cwd)
-    if not root:
-        return
-    tasks = gt.open_tasks(root)
-    if not tasks:
-        return
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-    notes = []
+    try:
+        early = gcs.after_call(sys.modules[__name__], data) if gcs is not None else []
+    except Exception:
+        early = []  # risk is raised again on the next change; a check is run again
+    review_counts, review_note = True, ""
+    if gcs is not None and tool in ("Agent", "Task") and is_review_call(tool, ti):
+        try:
+            review_counts, review_note = gcs.review_finished(sys.modules[__name__], data)
+        except Exception:
+            pass
+    cwd = data.get("cwd") or os.getcwd()
+    root = gt.repo_root(cwd) if tool in COMMAND_TOOLS or tool in ("Agent", "Task") else None
+    tasks = gt.open_tasks(root) if root else []
+    notes = list(early) + ([review_note] if review_note else [])
+    if not tasks:
+        if notes:
+            add_context(event, "[Groundwork] " + " ".join(notes))
+        return
     if isinstance(ti.get("command"), str):
         segs = split_segments(ti["command"]) or []
         resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
@@ -1494,12 +1560,14 @@ def on_post(data: dict) -> None:
                 gt.record_verification(root, t["key"], what, ok, detail)
                 notes.append(f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}.")
                 continue
+            # stored and reported only as its shape (program, subcommands, flags): never argument values
+            shape = gcs.command_shape(what) if gcs is not None else os.path.basename(what.split()[0] if what else "")
             for task in tasks:  # every operation is recorded; only the first three are reported
                 if task.get("tier") == gt.MATERIAL:
-                    gt.record_operation(root, task["key"], what)
+                    gt.record_operation(root, task["key"], shape)
             ops += 1
             if ops <= 3:
-                notes.append(f"sensitive operation recorded (`{gt.clip(what, 80)}`); verification counts only after it.")
+                notes.append(f"sensitive operation recorded (`{gt.clip(shape, 80)}`); verification counts only after it.")
         if ok and "archive" in ti["command"]:
             # Native archive (openspec archive, or the /opsx:archive move into openspec/changes/archive/) completes
             # the task when its evidence is in place.
@@ -1508,7 +1576,7 @@ def on_post(data: dict) -> None:
                     done, msg = gt.complete(root, t["key"])
                     notes.append(f"{t['key']}: change archived; " + (msg.splitlines()[0] if done else
                                  "not complete yet — " + "; ".join(m.strip(" -") for m in msg.splitlines()[1:3])))
-    if tool in ("Agent", "Task") and is_review_call(tool, ti):
+    if tool in ("Agent", "Task") and is_review_call(tool, ti) and review_counts:
         resp = data.get("tool_response")
         if isinstance(resp, dict) and resp.get("status") not in (None, "completed"):
             notes.append(f"A review that has not finished ({resp.get('status')}) is not captured as evidence; run the "
@@ -1527,7 +1595,11 @@ def on_post(data: dict) -> None:
 
 def main() -> None:
     if os.environ.get("GROUNDWORK_TASK_GATE", "").lower() == "off":
+        if gcs is not None:
+            gcs.log("task gate skipped (GROUNDWORK_TASK_GATE=off)", "every Groundwork task and core-layer check of this "
+                    "event was skipped")
         sys.exit(0)
+    gt.HOOK_PROCESS = True  # the GROUNDWORK_<PIECE>=off switches are honoured only in the hook process
     try:
         data = json.load(sys.stdin)
         if not isinstance(data, dict):

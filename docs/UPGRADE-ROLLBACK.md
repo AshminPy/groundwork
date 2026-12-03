@@ -44,7 +44,11 @@ After upgrading ECC specifically, check `claude plugin details ecc@ecc` for chan
 
 Nothing else changes for a 1.0.0 install: the same keys are merged, plus the `hooks.SessionStart` snapshot entry (1.1.0), the `hooks.Stop` telemetry entry (1.3.0), the report generator and its launchd schedule (1.4.0), and `env.GROUNDWORK_PROFILE` when a profile is chosen (1.5.0).
 
+**Upgrading from 2.6.0 to 2.8.0 with open tasks:** tasks recorded by 2.6.0 have no contract file and are not held to one. File changes, launching a review and completing need none, and they keep 2.6.0's rules. `groundwork task contract <KEY>` opts such a task in. Every task recorded since 2.8.0 is held to its contract, even if the file is deleted.
+
 ## Rolling back
+
+**From 2.8.0 to 2.6.0, use `groundwork rollback --version 2.6.0` (or `./setup.sh --rollback`), not `groundwork update --version 2.6.0`.** The rollback restores the backup taken before 2.8.0 was installed, so `rules/groundwork/core-contract.md` and the 2.8 hooks are removed. A re-install of 2.6.0 through `update` runs 2.6.0's own installer. That installer does not know the 2.8 files, so it leaves `core-contract.md` loaded next to the 2.6 rules.
 
 **Back to exactly the `~/.claude` you had before Groundwork** (time machine):
 ```bash

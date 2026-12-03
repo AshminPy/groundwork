@@ -623,6 +623,23 @@ PY
 
 settings_env() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("env",{}).get(sys.argv[2],""))' "$CLAUDE_DIR/settings.json" "$1" 2>/dev/null || true; }
 
+progress_warnings() {  # progress-pane keys (settings env or environment) that point outside the active config dir
+  python3 - "$CLAUDE_DIR" <<'PY' 2>/dev/null || true
+import json, os, sys
+cdir = os.path.realpath(sys.argv[1])
+try:
+    env = json.load(open(os.path.join(cdir, "settings.json"))).get("env", {}) or {}
+except Exception:
+    env = {}
+for k in ("GROUNDWORK_PROGRESS_CONFIG_DIR", "GROUNDWORK_PROGRESS_SCRIPT"):
+    v = env.get(k) or os.environ.get(k)
+    if isinstance(v, str) and v:
+        p = os.path.realpath(os.path.expanduser(v))
+        if not (p == cdir or p.startswith(cdir + os.sep)):
+            print(f"{k}={v} points outside {cdir} (the progress pane reads another installation)")
+PY
+}
+
 VERIFY_FAILS=0
 line() {  # line LABEL STATE detail
   local label="$1" state="$2" detail="${3:-}"
@@ -635,8 +652,8 @@ verify_install() {
   local v rules pbs hooks reg tel sched
   v="$(cat "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || true)"
   if [ -n "$v" ]; then line "Groundwork version" PASS "$v"; else line "Groundwork version" "NOT CONFIGURED" "no $CLAUDE_DIR/groundwork/VERSION"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
-  rules="$(count_files "$CLAUDE_DIR/rules/groundwork" '*.md')"
-  if [ "$rules" -ge 5 ]; then line "Rules" PASS "$rules rule files"; else line "Rules" FAIL "$rules of 5 rule files under rules/groundwork"; fi
+  rules=0; for r in core-contract evidence-policy architecture-quality; do [ -f "$CLAUDE_DIR/rules/groundwork/$r.md" ] && rules=$((rules + 1)); done
+  if [ "$rules" -eq 3 ]; then line "Rules" PASS "3 rule files"; else line "Rules" FAIL "$rules of 3 rule files under rules/groundwork (core-contract, evidence-policy, architecture-quality)"; fi
   pbs="$(count_files "$CLAUDE_DIR/groundwork/playbooks" '*.md')"
   if [ "$pbs" -ge 10 ]; then line "Playbooks" PASS "$pbs playbooks"; else line "Playbooks" FAIL "$pbs of 10 playbooks"; fi
   hooks=0; for h in block_protected_push require_material_review groundwork_session_snapshot groundwork_telemetry groundwork_task_gate groundwork_tasks; do [ -f "$CLAUDE_DIR/hooks/$h.py" ] && hooks=$((hooks + 1)); done
@@ -687,6 +704,10 @@ verify_install() {
     sched="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("schedule","weekly"))' "$CLAUDE_DIR/groundwork/report.json" 2>/dev/null || echo weekly)"
     line "Reporting schedule" PASS "$sched (generator installed)"
   else line "Reporting schedule" FAIL "report generator missing at $REPORT"; fi
+  local pwarn
+  while IFS= read -r pwarn; do
+    [ -n "$pwarn" ] && line "Progress pane" WARN "$pwarn"
+  done < <(progress_warnings)
   if [ "$VERIFY_FAILS" -eq 0 ]; then line "Overall" PASS "all checks passed"; else line "Overall" FAIL "$VERIFY_FAILS check(s) need attention"; fi
   [ "$VERIFY_FAILS" -eq 0 ]
 }

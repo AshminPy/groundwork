@@ -95,7 +95,9 @@ REVIEW_PATTERN = re.compile(r"(?<![a-zA-Z])review", re.IGNORECASE)
 CHECKBOX_UNDONE = re.compile(r"^[ \t]*-[ \t]*\[[ \t]\]", re.MULTILINE)
 CHECKBOX_ANY = re.compile(r"^[ \t]*-[ \t]*\[[ xX]\]", re.MULTILINE)
 AGENT_TOOLS = ("Task", "Agent")
-AGENT_REVIEW_FIELDS = ("subagent_type", "name")
+# Only the subagent's type identifies a reviewer (2.8): it is what reaches the hook input as agent_type. A teammate or
+# subagent that is a reviewer only by its `name` is not counted.
+AGENT_REVIEW_FIELDS = ("subagent_type",)
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
 # A reviewer must emit this short structured block (same shape/tolerance as the existing
@@ -258,7 +260,7 @@ def scan_transcript(transcript_path: str):
                     if btype == "tool_use":
                         name = block_.get("name", "")
                         if is_review_call(name, block_.get("input")):
-                            reviews.append({"must_fix": None, "reviewed": None,
+                            reviews.append({"must_fix": None, "reviewed": None, "id": block_.get("id"),
                                             "subagent": is_subagent_call(name)})
                             tid = block_.get("id")
                             if tid:
@@ -374,12 +376,47 @@ def pr_review_problem(transcript_path: str, root: str, rev: str = "HEAD") -> str
     return None
 
 
+def discounted_review_ids(cwd: str) -> set[str]:
+    """Review calls during which the repository changed (recorded by the task gate): they do not count."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(cwd)
+        return {i for t in (gt.open_tasks(root) if root else []) for i in t.get("discounted_reviews") or []}
+    except Exception:
+        return set()
+
+
+def plan_check_gate(cwd: str, session_id: str, names: str) -> None:
+    """Blocks when the session's open MATERIAL task has a contract plan step without a passing check on the current
+    code. Returns when there is nothing to block."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(cwd)
+        task = gt.active_task(root, session_id) if root and session_id else None
+        problems = gt.plan_check_problems(root, task) if task and task.get("tier") == gt.MATERIAL else []
+        if problems and not gt.piece_on("DONE"):
+            import groundwork_core_state as gcs
+            gcs.log("plan checks not required at stop (GROUNDWORK_DONE=off)", "; ".join(problems))
+            return
+    except Exception:
+        return
+    if problems:
+        deny(f"require_material_review: OpenSpec change(s) [{names}] are complete, but {task['key']}'s contract plan "
+             "checks have not all passed on the current code: " + "; ".join(problems) + ". Run each check command "
+             "exactly as written in the contract after the last change.")
+
+
 def deny(reason: str) -> None:
     print(json.dumps({"decision": "block", "reason": reason}))
     sys.exit(0)
 
 
 def main() -> None:
+    try:
+        import groundwork_tasks as _gt
+        _gt.HOOK_PROCESS = True  # the GROUNDWORK_<PIECE>=off switches are honoured only in hook processes
+    except Exception:
+        pass
     try:
         data = json.load(sys.stdin)
         if not isinstance(data, dict):
@@ -407,6 +444,8 @@ def main() -> None:
         sys.exit(0)  # transcript unreadable/unparseable — fail open, as always
 
     names = ", ".join(candidates)
+    discounted = discounted_review_ids(cwd)
+    reviews = [r for r in reviews if not r.get("id") or r["id"] not in discounted]  # the repo changed during them
     inline_only = bool(reviews) and not any(r["subagent"] for r in reviews)
     reviews = [r for r in reviews if r["subagent"]]
 
@@ -424,8 +463,8 @@ def main() -> None:
         deny(
             f"require_material_review: OpenSpec change(s) [{names}] have every task checked off, "
             "but no independent fresh-context review was dispatched this session (looked for an "
-            "Agent/Task call whose subagent_type or name contains \"review\" — e.g. ecc:code-reviewer, "
-            "ecc:security-reviewer, ecc:python-reviewer, or a reviewer teammate). Dispatch an appropriate "
+            "Agent/Task call whose subagent_type contains \"review\" — e.g. ecc:code-reviewer, "
+            "ecc:security-reviewer, ecc:python-reviewer; a reviewer by name only does not count). Dispatch an appropriate "
             "reviewer subagent on the diff with the output of `groundwork task fingerprint`, and ask it to end "
             "with a REVIEW RESULT block (Verdict, Must-fix: N, Reviewed: <fingerprint>). Fix any MUST FIX "
             "findings, then finish."
@@ -455,6 +494,7 @@ def main() -> None:
                 f"includes Reviewed: {current}."
             )
             return
+        plan_check_gate(cwd, str(data.get("session_id") or ""), names)
         sys.exit(0)
 
     # The most recent review's own result reports unresolved MUST FIX findings. An edit and a

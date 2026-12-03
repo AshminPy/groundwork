@@ -15,7 +15,7 @@ _Avoid_: Groundwork (when meaning this layer), automation
 ## Work
 
 **Task**:
-A unit of engineering work the owner hands over with a ticket key (a Jira key such as `COR-123`, or `FD-23453` for a Freshdesk ticket) or an explicit "task:". Only a **Task** goes through the **Contract** steps.
+A unit of engineering work the owner hands over with a ticket key (a Jira key such as `COR-123`, or `FD-23453` for a Freshdesk ticket) in a prompt that asks for work, or with an explicit "task:". Only a **Task** goes through the **Contract** steps.
 _Avoid_: job, ticket (the ticket is the **Task**'s source, not the **Task**)
 
 **Request**:

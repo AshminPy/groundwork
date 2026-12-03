@@ -23,4 +23,4 @@ Answer a question about current state, technology, or fact with evidence the use
 
 ## Output Format
 Main response headings: **Answer** · **Key findings** · **Unknowns** (material uncertainty only; omit if none) · **Evidence summary** · **Recommendation** (only when appropriate or requested).
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Then `Technical details` and `Evidence & references` when they add something.

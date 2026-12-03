@@ -40,10 +40,26 @@ def finish() -> None:
     assert not failures, "\n".join(failures)
 
 
+class _FrozenClock:
+    """The time module as the status line sees it in these tests, with time() fixed at load: ages printed in whole
+    seconds then never differ between two renders that straddle a second boundary ("0s" vs "1s"). Tests that set
+    their own clock assign `mod.time.time` on this object, never on the real module."""
+
+    def __init__(self):
+        self._frozen = time.time()
+
+    def time(self):
+        return self._frozen
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def load_module():
     spec = importlib.util.spec_from_file_location("gw_statusline", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    mod.time = _FrozenClock()
     return mod
 
 

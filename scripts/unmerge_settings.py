@@ -49,6 +49,7 @@ from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
     TASK_GATE_CMD,
     TASK_GATE_EVENTS,
     drop_command,
+    legacy_commands,
     TELEMETRY_CMD,
     ownership_path,
     parse_args,
@@ -85,6 +86,9 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
         remove_hook(hooks, event, REPLY_CHECK_CMD, removed)
     for event, _timeout, _message in BRIEF_EVENTS:
         remove_hook(hooks, event, BRIEF_CMD, removed)
+    for cmd in legacy_commands():
+        for event in list(hooks):
+            remove_hook(hooks, event, cmd, removed)
     if "hooks" in data and not data["hooks"]:
         del data["hooks"]
 

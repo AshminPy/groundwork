@@ -310,17 +310,20 @@ def test_events() -> None:
               and "## Snapshot" in path.read_text(), r.stderr)
         check("PreCompact never blocks compaction", r.stdout.strip() == "", r.stdout)
         path.write_text(path.read_text().replace("## Goal\n", "## Goal\nShip feature 3.\n"))
-        r = run({"hook_event_name": "SessionStart", "cwd": str(repo), "session_id": "s2", "source": "compact"}, home)
+        r = run({"hook_event_name": "SessionStart", "cwd": str(repo), "session_id": "s1", "source": "compact"}, home)
         ctx = context(r)
         check("SessionStart reloads the brief verbatim", "Ship feature 3." in ctx and str(path) in ctx, ctx)
         check("reload is labelled as data and capped", "data" in ctx.lower() and len(ctx) <= 2600, str(len(ctx)))
-        git(repo, "checkout", "-q", "-b", "other")
         r = run({"hook_event_name": "SessionStart", "cwd": str(repo), "session_id": "s2", "source": "startup"}, home)
+        check("another session with no task bound never loads this session's brief", "Ship feature 3." not in context(r),
+              context(r))
+        git(repo, "checkout", "-q", "-b", "other")
+        r = run({"hook_event_name": "SessionStart", "cwd": str(repo), "session_id": "s1", "source": "startup"}, home)
         check("another branch never loads this branch's brief", "Ship feature 3." not in context(r), context(r))
         git(repo, "checkout", "-q", "main")
 
         big = "## Goal\n" + ("word " * 2000) + "\n## Next step\nfinish\n"
-        path.write_text("# Task brief: main\n\n" + big + "\n## Snapshot (hook-written)\n- x\n")
+        path.write_text("# Task brief: main\n\n" + big + "\n## Snapshot (hook-written)\n- updated by: Stop · session s3\n")
         ctx = context(run({"hook_event_name": "SessionStart", "cwd": str(repo), "session_id": "s3", "source": "resume"}, home))
         check("oversized brief: Next step still shown, output capped", "finish" in ctx and len(ctx) <= 2600, str(len(ctx)))
 

@@ -6,12 +6,12 @@ Idempotent: safe to run repeatedly (on install, update, or re-run). Never overwr
 the file wholesale — only adds/updates the specific keys Groundwork owns:
   - hooks.PreToolUse / hooks.Stop / hooks.SessionStart / hooks.PostToolUse /
     hooks.PostToolUseFailure / hooks.UserPromptSubmit:
-    appends Groundwork's fifteen hook entries (seven hook scripts;
+    appends Groundwork's sixteen hook entries (seven hook scripts;
     groundwork_telemetry.py is registered three times — Stop for its per-turn
     record, PostToolUse/PostToolUseFailure for its per-tool-call record —
     groundwork_task_gate.py four times, see TASK_GATE_EVENTS,
     groundwork_reply_check.py twice, see REPLY_CHECK_EVENTS, and
-    groundwork_brief.py three times, see BRIEF_EVENTS) if not already
+    groundwork_brief.py four times, see BRIEF_EVENTS) if not already
     present (matched by command string, so re-running never duplicates). A task-gate
     entry left by an older install under an event no longer listed is removed.
   - permissions.deny: adds Groundwork's destructive-command deny patterns, skipping
@@ -47,14 +47,29 @@ import stat
 import sys
 from pathlib import Path
 
-PUSH_CMD = "python3 ~/.claude/hooks/block_protected_push.py"
-REVIEW_CMD = "python3 ~/.claude/hooks/require_material_review.py"
-SNAPSHOT_CMD = "python3 ~/.claude/hooks/groundwork_session_snapshot.py"
-TELEMETRY_CMD = "python3 ~/.claude/hooks/groundwork_telemetry.py"
+def config_prefix() -> str:
+    """How hook commands name the config directory: `~/.claude` for the default one, else the quoted absolute path
+    of $CLAUDE_CONFIG_DIR, so an install into another config directory runs its own hooks."""
+    import shlex
+    cdir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not cdir or os.path.realpath(os.path.expanduser(cdir)) == os.path.realpath(os.path.expanduser("~/.claude")):
+        return "~/.claude"
+    return shlex.quote(os.path.abspath(os.path.expanduser(cdir)))
+
+
+P = config_prefix()
+# Every hook runs isolated (-I: no PYTHON* variables, no user site-packages, no script or current directory on the
+# search path) and without site (-S: no site-packages, so no .pth file or sitecustomize runs at start-up). The hooks
+# use the standard library only.
+PY = "python3 -I -S"
+PUSH_CMD = f"{PY} {P}/hooks/block_protected_push.py"
+REVIEW_CMD = f"{PY} {P}/hooks/require_material_review.py"
+SNAPSHOT_CMD = f"{PY} {P}/hooks/groundwork_session_snapshot.py"
+TELEMETRY_CMD = f"{PY} {P}/hooks/groundwork_telemetry.py"
 # Task tracking (openspec/changes/add-task-lifecycle-gate/): one script on four events. UserPromptSubmit records the
 # task; PreToolUse asks the owner before a sensitive action (matcher "" so a new tool cannot slip past); PostToolUse
 # and PostToolUseFailure record evidence. Older installs also registered UserPromptExpansion; merge removes it.
-TASK_GATE_CMD = "python3 ~/.claude/hooks/groundwork_task_gate.py"
+TASK_GATE_CMD = f"{PY} {P}/hooks/groundwork_task_gate.py"
 TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("UserPromptSubmit", None, 30, "Groundwork task intake..."),
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
@@ -62,22 +77,23 @@ TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("PostToolUseFailure", "Bash", 20, "Groundwork task evidence..."),
 )
 RETIRED_TASK_GATE_EVENTS = ("UserPromptExpansion",)
-# Reply format check (feature 6 of openspec/changes/core-evidence-continuity): a format reminder at prompt time and
-# a once-only check of the final reply at Stop.
-REPLY_CHECK_CMD = "python3 ~/.claude/hooks/groundwork_reply_check.py"
+# Reply check (2.8): a turn marker at prompt time and a once-only check of the final reply's claims, citations and
+# Out-of-contract changes at Stop.
+REPLY_CHECK_CMD = f"{PY} {P}/hooks/groundwork_reply_check.py"
 REPLY_CHECK_EVENTS = (  # (event, timeout seconds, status message)
-    ("UserPromptSubmit", 5, "Groundwork reply format reminder..."),
-    ("Stop", 10, "Checking Groundwork reply format..."),
+    ("UserPromptSubmit", 5, "Groundwork turn marker..."),
+    ("Stop", 10, "Checking Groundwork reply claims..."),
 )
-# Per-task brief (feature 3 of openspec/changes/core-evidence-continuity): reload at session start, snapshot before
-# compaction and after tool-using turns, and one request per session for Goal/Next step.
-BRIEF_CMD = "python3 ~/.claude/hooks/groundwork_brief.py"
+# Per-task brief: reload at session start or when a prompt names its task, snapshot before compaction and after
+# tool-using turns, and one request per session for Goal/Next step.
+BRIEF_CMD = f"{PY} {P}/hooks/groundwork_brief.py"
 BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("SessionStart", 10, "Loading Groundwork task brief..."),
     ("PreCompact", 10, "Saving Groundwork task brief..."),
     ("Stop", 10, "Updating Groundwork task brief..."),
+    ("UserPromptSubmit", 10, "Loading Groundwork task brief..."),
 )
-STATUSLINE_CMD = "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"
+STATUSLINE_CMD = f"{PY} {P}/groundwork/bin/groundwork_statusline.py"
 STATUSLINE_VALUE = {"type": "command", "command": STATUSLINE_CMD}
 # Built-in Claude Code output style (code.claude.com/docs/en/output-styles) that leads with the
 # result and drops preamble/narration/recaps, while keeping full detail for anything needed to act
@@ -170,6 +186,21 @@ def has_command(entries: list, command: str) -> bool:
             if h.get("command") == command:
                 return True
     return False
+
+
+def _older_forms(cmd: str) -> set[str]:
+    """Earlier spellings of a command: plain `python3` instead of the isolated interpreter, and `~/.claude` instead of
+    this install's config directory."""
+    forms = {cmd, cmd.replace(PY, "python3", 1)}
+    if P != "~/.claude":
+        forms |= {f.replace(P, "~/.claude", 1) for f in forms}
+    return forms - {cmd}
+
+
+def legacy_commands() -> list[str]:
+    """Groundwork's hook commands as an earlier install wrote them; merge replaces them with the current ones."""
+    return sorted({f for c in (PUSH_CMD, REVIEW_CMD, SNAPSHOT_CMD, TELEMETRY_CMD, TASK_GATE_CMD, REPLY_CHECK_CMD,
+                               BRIEF_CMD) for f in _older_forms(c)})
 
 
 def drop_command(hooks: dict, event: str, command: str) -> bool:
@@ -279,6 +310,13 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> 
         if has_command(hooks.get(event, []), TASK_GATE_CMD):
             drop_command(hooks, event, TASK_GATE_CMD)
             changed.append(f"hooks.{event}: removed retired groundwork_task_gate.py entry")
+    # An earlier install into this non-default config directory named `~/.claude` in its hook commands, so those
+    # entries ran the default directory's hooks. They are replaced by the entries above.
+    for cmd in legacy_commands():
+        for event in list(hooks):
+            if has_command(hooks.get(event, []), cmd):
+                drop_command(hooks, event, cmd)
+                changed.append(f"hooks.{event}: removed entry naming the default config directory ({cmd})")
 
     permissions = data.setdefault("permissions", {})
     deny = permissions.setdefault("deny", [])
@@ -302,7 +340,8 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> 
         ecc_config["hook_profile"] = "standard"
         changed.append("pluginConfigs['ecc@ecc'].options.hook_profile=standard")
 
-    if "statusLine" not in data:
+    if "statusLine" not in data or (isinstance(data["statusLine"], dict)
+                                    and data["statusLine"].get("command") in _older_forms(STATUSLINE_CMD)):
         data["statusLine"] = dict(STATUSLINE_VALUE)
         changed.append(f"statusLine={STATUSLINE_CMD}")
 

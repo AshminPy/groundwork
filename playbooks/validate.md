@@ -23,4 +23,4 @@ Prove whether something behaves as required, using the strongest evidence availa
 ## Output Format
 Main response headings: **Result** (pass / fail / partial / not verified) · **What was verified** · **Failures** (only if any) · **Next action** (only if required).
 Technical details carries the command → observed result per requirement.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Then `Technical details` and `Evidence & references` when they add something.

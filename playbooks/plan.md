@@ -22,4 +22,4 @@ Produce an executable, ordered plan whose steps another engineer could carry out
 
 ## Output Format
 Main response headings: **Goal** · **Plan** (numbered phases/steps, each with its verification) · **Dependencies / risks** (only when material) · **Done when**.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Then `Technical details` and `Evidence & references` when they add something.

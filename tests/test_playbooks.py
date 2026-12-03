@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Deterministic checks for the task-routing rule and playbooks — no Claude Code needed.
+"""Deterministic checks for the always-loaded rules and the playbooks — no Claude Code needed.
 
 Run: python3 tests/test_playbooks.py   (or: python3 -m pytest tests -q)
-Proves the artefacts and the install layout. It does NOT prove that Claude routes correctly —
-that is model behaviour; see scripts/check_routing.py for the live scenario check.
+Proves the artefacts and the install layout: the core contract replaced the routing and output-contract rules
+(openspec/changes/gw-2-8-core-layer-on-2-6/), and the playbooks stay installed as reference material.
 """
 import json
 import os
@@ -15,16 +15,16 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ROUTER = REPO_ROOT / "rules" / "task-routing.md"
-CONTRACT = REPO_ROOT / "rules" / "output-contract.md"
-MAX_CONTRACT_LINES = 58  # was 50 pre-2.0; the Groundwork 2.0 "Review result" section (D3) needed a few more, still well under MAX_ROUTER_LINES's precedent of 60 for an always-loaded rule file
+CORE = REPO_ROOT / "rules" / "core-contract.md"
+MAX_CORE_WORDS = 850
+RULES = ["architecture-quality.md", "core-contract.md", "evidence-policy.md"]
+RETIRED_RULES = ["engineering-workflow.md", "output-contract.md", "task-routing.md"]
 PLAYBOOKS = REPO_ROOT / "playbooks"
 CATEGORIES = ["research", "explain", "design", "plan", "implement",
               "troubleshoot", "validate", "audit", "deploy", "document"]
 SECTIONS = ["## Goal", "## Workflow", "## Evidence", "## Ask Before Acting When",
             "## Completion Criteria", "## Output Format"]
 MAX_PLAYBOOK_BYTES = 4000
-MAX_ROUTER_LINES = 60
 
 _FAILURES: list[str] = []
 PASS = FAIL = 0
@@ -47,35 +47,25 @@ def finish() -> None:
     assert not failures, "\n".join(failures)
 
 
-def test_router_and_playbooks() -> None:
-    print("task-routing.md / playbooks")
-    router = ROUTER.read_text()
-    check("router exists and stays small", ROUTER.is_file() and len(router.splitlines()) <= MAX_ROUTER_LINES,
-          f"{len(router.splitlines())} lines")
-    check("router names the playbook path", "~/.claude/groundwork/playbooks/" in router)
-    check("router says the existing rule wins on conflict", "existing rule wins" in router)
-    check("router carries the material-ambiguity rule", "Ask before acting only when" in router)
-    check("router points at the global output contract", "## 5. Universal output contract" in router and "`output-contract.md`" in router)
-    check("router distinguishes Playbook/Routine/Role/Skill/Tool (2.1)", "**Routine**" in router and "**Role**" in router and "**Skill**" in router and "**Tool**" in router)
+def test_core_contract_and_playbooks() -> None:
+    print("core-contract.md / playbooks")
+    rules = sorted(p.name for p in (REPO_ROOT / "rules").glob("*.md"))
+    check("exactly the three always-loaded rules ship", rules == RULES, str(rules))
+    core = CORE.read_text()
+    check(f"core contract stays within {MAX_CORE_WORDS} words", len(core.split()) <= MAX_CORE_WORDS, str(len(core.split())))
+    for needle in ("## Task or Request", "## What the gates check", "## Filling the contract", "## Switches",
+                   "groundwork task contract <KEY>", "REVIEW RESULT", "evidence-policy.md", "CHECK:", "EXPECT:",
+                   "not judged by their text", "Out-of-contract change", "type contains \"review\""):
+        check(f"core contract contains: {needle}", needle in core)
+    check("no reply-shape rule is shipped (2.7's compact-reply rules are not carried over)", "## Reply shape" not in core)
+    for gone in RETIRED_RULES:
+        check(f"no shipped rule or playbook names the retired {gone}",
+              not any(gone in p.read_text() for p in list((REPO_ROOT / "rules").glob("*.md")) +
+                      list(PLAYBOOKS.glob("*.md"))))
     for sym in "◆◐◇▲■↳⌁":  # → stays allowed as an ordinary arrow in prose ("command → result")
-        check(f"no legacy symbol {sym} left in contract or playbooks", sym not in CONTRACT.read_text() and not any(sym in q.read_text() for q in PLAYBOOKS.glob("*.md")))
-    contract = CONTRACT.read_text()
-    check("output contract exists and stays small", CONTRACT.is_file() and len(contract.splitlines()) <= MAX_CONTRACT_LINES, f"{len(contract.splitlines())} lines")
-    for needle in ("## Layer 1", "## Layer 2", "## Layer 3", "Technical details", "Evidence & references",
-                   "Omit any section that has nothing useful", "Never imply verification that did not happen",
-                   "Do not print routing or playbook debug lines", "Clean output never hides",
-                   "written in user language", "no file names or paths", "it never removes it",
-                   "## Harness metadata", "Harness metadata · Groundwork", "never a fenced block or bullets", "never invented", "This line is what the telemetry hook records",
-                   "does not repeat that recap", "evidence only (never a restated Status",
-                   "## Checklist style", "`[x]` completed or verified", "`[ ]` pending", "`[!]` an important risk",
-                   "`[-]` not applicable", "no emojis or decorative symbols", "never on every sentence",
-                   "never to imply failure", "Heading `Technical details`", "Heading `Evidence & references`",
-                   "Do not narrate routine read-only investigation", "quieter execution is not less verification",
-                   "permission/approval gate", "a blocker", "a security concern", "destructive or mutating action",
-                   "genuinely long-running work where progress information is useful"):
-        check(f"output contract contains: {needle[:40]}", needle in contract)
+        check(f"no legacy symbol {sym} left in the core contract or playbooks",
+              sym not in core and not any(sym in q.read_text() for q in PLAYBOOKS.glob("*.md")))
     for cat in CATEGORIES:
-        check(f"router lists {cat.upper()}", f"| {cat.upper()} |" in router)
         pb = PLAYBOOKS / f"{cat}.md"
         check(f"playbook {cat}.md exists", pb.is_file())
         if not pb.is_file():
@@ -84,13 +74,12 @@ def test_router_and_playbooks() -> None:
         missing = [s for s in SECTIONS if s not in text]
         check(f"{cat}.md has the six sections", not missing, f"missing {missing}")
         check(f"{cat}.md within {MAX_PLAYBOOK_BYTES} bytes", len(text.encode()) <= MAX_PLAYBOOK_BYTES, str(len(text.encode())))
-        check(f"{cat}.md does not restate the router's category table", "| RESEARCH |" not in text)
-        check(f"{cat}.md inherits the global layers instead of restating them", "per `output-contract.md`" in text and "## Layer" not in text)
+        check(f"{cat}.md does not restate a category table", "| RESEARCH |" not in text)
+        check(f"{cat}.md does not restate the retired layered output", "## Layer" not in text)
     extra = sorted(p.stem for p in PLAYBOOKS.glob("*.md") if p.stem not in CATEGORIES)
     check("no undeclared playbooks", not extra, str(extra))
     check("implement.md keeps the completion block (existing rule wins)",
           "Code / Tests / Reviewed / Merged / Deployed / Live validated" in (PLAYBOOKS / "implement.md").read_text())
-    check("router installed rule list includes output-contract", (REPO_ROOT / "rules" / "output-contract.md").is_file())
     # a playbook's Output Format must still cover what its own Completion Criteria demand
     check("research.md output names Unknowns (its completion criteria require them)", "**Unknowns**" in (PLAYBOOKS / "research.md").read_text())
     check("design.md output keeps a visible risks heading", "risks**" in (PLAYBOOKS / "design.md").read_text())
@@ -128,13 +117,24 @@ def test_install_copies_playbooks() -> None:
                    # host's real platform (production-code override in groundwork_report.py's
                    # is_macos(), mirroring setup.sh's own GROUNDWORK_OS pattern; unset for real users).
                    GROUNDWORK_OS="darwin")
+        (cfg / "rules" / "groundwork").mkdir(parents=True)
+        for old in RETIRED_RULES:  # what a 2.6.0 install left behind
+            (cfg / "rules" / "groundwork" / old).write_text("old rule\n")
         for i in (1, 2):
             r = subprocess.run(["bash", str(REPO_ROOT / "install.sh")], capture_output=True, text=True, env=env, timeout=120)
             check(f"install run {i} exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
         installed = sorted(p.name for p in (cfg / "groundwork" / "playbooks").glob("*.md"))
         check("all ten playbooks installed", installed == sorted(f"{c}.md" for c in CATEGORIES), str(installed))
-        check("router installed under rules/groundwork", (cfg / "rules" / "groundwork" / "task-routing.md").is_file())
-        check("output contract installed under rules/groundwork", (cfg / "rules" / "groundwork" / "output-contract.md").is_file())
+        installed_rules = sorted(p.name for p in (cfg / "rules" / "groundwork").glob("*.md"))
+        check("exactly the three rules are installed under rules/groundwork", installed_rules == RULES, str(installed_rules))
+        retired = list((cfg / "groundwork" / "retired").rglob("*.md")) if (cfg / "groundwork" / "retired").is_dir() else []
+        check("the 2.6.0 rules present before the first install were moved aside, not deleted",
+              sorted(p.name for p in retired) == RETIRED_RULES and all(p.read_text() == "old rule\n" for p in retired),
+              str(retired))
+        manifest = (cfg / "groundwork" / "installed-files.txt").read_text().split()
+        check("the install manifest lists the shipped rules and hooks",
+              "rules/groundwork/core-contract.md" in manifest and "hooks/groundwork_core_state.py" in manifest
+              and not any(r in " ".join(manifest) for r in RETIRED_RULES), str(manifest))
         version_text = (cfg / "groundwork" / "VERSION").read_text().strip() if (cfg / "groundwork" / "VERSION").exists() else ""
         check("VERSION written from CHANGELOG", re.fullmatch(r"\d+\.\d+\.\d+", version_text) is not None, version_text or "missing")
         check("telemetry hook installed", (cfg / "hooks" / "groundwork_telemetry.py").is_file())
@@ -310,7 +310,7 @@ def test_setup_node_still_too_old_after_install() -> None:
 
 
 if __name__ == "__main__":
-    for t in (test_router_and_playbooks, test_install_copies_playbooks, test_install_node_version_check,
+    for t in (test_core_contract_and_playbooks, test_install_copies_playbooks, test_install_node_version_check,
               test_setup_node_still_too_old_after_install):
         try:
             t()

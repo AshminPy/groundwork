@@ -23,4 +23,4 @@ Judge whether an implementation, configuration, policy or design safely meets a 
 ## Output Format
 Main response headings: **Result** (pass / pass with issues / fail / not verified) · **MUST FIX** (omit if none) · **NICE TO HAVE** (only when valuable) · **Evidence summary**.
 Technical details carries locations (file:line / resource) and reproduction output per finding.
-Then, per `output-contract.md`: `Technical details` and `Evidence & references` when they add something.
+Then `Technical details` and `Evidence & references` when they add something.

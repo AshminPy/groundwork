@@ -56,9 +56,11 @@ except Exception:
     def openspec_location(root: str) -> tuple[Path, str, str]:
         return Path(root), "", ""
 try:
+    import groundwork_tasks as _gt
     from groundwork_tasks import open_task_lines  # task ledger (openspec/changes/add-task-lifecycle-gate/)
 except Exception:
-    def open_task_lines(cwd: str, limit: int = 700) -> list[str]:
+    _gt = None
+    def open_task_lines(cwd: str, limit: int = 700, session_id: str = "") -> list[str]:
         return []
 
 MAX_CHARS = 2500
@@ -530,7 +532,7 @@ def investigation_facts(cwd: str) -> list[str]:
     if not path.is_file():
         return [
             "investigation continuity: no saved investigation file for this repo yet "
-            f"(would be at {clip(str(path), 160)} — see engineering-workflow.md §7 for when to write one)"
+            f"(would be at {clip(str(path), 160)} — see core-contract.md for when to write one)"
         ]
     content = strip_control_chars(read_text(path, limit=INVESTIGATION_READ_LIMIT)).strip()
     if not content:
@@ -542,7 +544,7 @@ def investigation_facts(cwd: str) -> list[str]:
         f"investigation continuity: saved investigation file at {clip(str(path), 160)} — "
         "hints to verify against current repository/runtime evidence, never fact on their own "
         "(evidence-policy.md §8); a hypothesis recorded below as rejected stays rejected unless "
-        "new evidence explicitly reopens it (engineering-workflow.md §7):",
+        "new evidence explicitly reopens it (core-contract.md):",
         content,
     ]
 
@@ -559,7 +561,7 @@ def harness_line() -> str:
     return f"harness: Groundwork {clip(version, 20)}; profile: {clip(profile, 40)}"
 
 
-def build_snapshot(cwd: str) -> str:
+def build_snapshot(cwd: str, session_id: str = "") -> str:
     git_lines = git_facts(cwd)
     spec_lines = openspec_facts(cwd)
     if not git_lines and not spec_lines:
@@ -582,7 +584,7 @@ def build_snapshot(cwd: str) -> str:
     # task, a verification, a review) must survive the prefix cut. The section bounds itself to MAX_TASK_CHARS and the cap
     # grows by exactly its length, so it never displaces other facts and a repository without tasks is unchanged.
     try:
-        task_lines = open_task_lines(cwd, MAX_TASK_CHARS)
+        task_lines = open_task_lines(cwd, MAX_TASK_CHARS, session_id)
     except Exception:
         task_lines = []
     cap = MAX_CHARS + (len("\n".join(task_lines)) + 1 if task_lines else 0)
@@ -593,7 +595,7 @@ def build_snapshot(cwd: str) -> str:
     lines += command_facts(cwd)
     closing = [
         DATA_END,
-        'On "continue this project": follow engineering-workflow.md §7 — reconstruct the '
+        'On "continue this project": follow core-contract.md — reconstruct the '
         "DONE / PARTIAL / MISSING / BLOCKED / UNVERIFIED table from the repository before changing anything.",
     ]
     if git_lines:
@@ -615,6 +617,8 @@ def build_snapshot(cwd: str) -> str:
 def main() -> None:
     if os.environ.get("GROUNDWORK_SNAPSHOT", "").lower() == "off":
         sys.exit(0)
+    if _gt is not None:
+        _gt.HOOK_PROCESS = True  # GROUNDWORK_SESSION_CONTEXT=off is honoured here, as in every hook
     try:
         data = json.load(sys.stdin)
     except Exception:
@@ -622,7 +626,7 @@ def main() -> None:
     cwd = data.get("cwd") if isinstance(data, dict) else None
     cwd = cwd or os.getcwd()
     try:
-        text = build_snapshot(cwd)
+        text = build_snapshot(cwd, str((data or {}).get("session_id") or "") if isinstance(data, dict) else "")
     except Exception:
         sys.exit(0)
     if not text:

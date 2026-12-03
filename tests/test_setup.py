@@ -148,7 +148,7 @@ def test_setup() -> None:
         r = a.run("--non-interactive", "--profile", "work")
         check("fresh machine: setup exits 0", r.returncode == 0, r.stdout[-800:] + r.stderr[-800:])
         check("fresh machine: backup created with existed=no and no claude copy", len(a.backup_dirs()) == 1 and "existed=no" in (a.backup_dirs()[0] / "BACKUP-INFO.txt").read_text() and not (a.backup_dirs()[0] / "claude").exists())
-        check("fresh machine: installed (VERSION, rules, playbooks, hooks, generator)", (a.cfg / "groundwork" / "VERSION").is_file() and len(list((a.cfg / "rules" / "groundwork").glob("*.md"))) == 5 and len(list((a.cfg / "groundwork" / "playbooks").glob("*.md"))) == 10 and (a.cfg / "hooks" / "groundwork_telemetry.py").is_file() and (a.cfg / "groundwork" / "bin" / "groundwork_report.py").is_file())
+        check("fresh machine: installed (VERSION, rules, playbooks, hooks, generator)", (a.cfg / "groundwork" / "VERSION").is_file() and sorted(p.name for p in (a.cfg / "rules" / "groundwork").glob("*.md")) == ["architecture-quality.md", "core-contract.md", "evidence-policy.md"] and len(list((a.cfg / "groundwork" / "playbooks").glob("*.md"))) == 10 and (a.cfg / "hooks" / "groundwork_telemetry.py").is_file() and (a.cfg / "groundwork" / "bin" / "groundwork_report.py").is_file())
         check("work profile set through settings env", a.settings()["env"].get("GROUNDWORK_PROFILE") == "work", json.dumps(a.settings().get("env")))
         check("agent teams disabled by default", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS" not in a.settings().get("env", {}))
         check("weekly schedule by default (config + one plist)", json.loads((a.cfg / "groundwork" / "report.json").read_text())["schedule"] == "weekly" and len(list(a.agents.glob("*.plist"))) == 1)
@@ -179,7 +179,7 @@ def test_setup() -> None:
         bk2 = b.backup_dirs()
         check("repeated setup: exits 0, second backup added, first backup intact", r2.returncode == 0 and len(bk2) == 2 and (bk2[0] / "claude" / "my-notes.md").read_text() == "mine\n", r2.stdout[-400:])
         hooks = [h["command"] for ev in b.settings()["hooks"].values() for g in ev for h in g["hooks"]]
-        check("repeated setup: idempotent settings (15 hook entries once, profile kept)", len(hooks) == 15 and b.settings()["env"]["GROUNDWORK_PROFILE"] == "personal" and json.loads((b.cfg / "groundwork" / "report.json").read_text())["schedule"] == "monthly")
+        check("repeated setup: idempotent settings (16 hook entries once, profile kept)", len(hooks) == 16 and b.settings()["env"]["GROUNDWORK_PROFILE"] == "personal" and json.loads((b.cfg / "groundwork" / "report.json").read_text())["schedule"] == "monthly")
 
         # ---- agent teams enabled; yearly + disabled schedules; other profile via prompt
         c = Box(tmp / "c")

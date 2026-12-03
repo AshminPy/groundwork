@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.8.0 — unreleased
+
+Groundwork 2.8.0 adds an enforced core layer on top of 2.6.0. It does not include 2.7.0's additions; only 2.7's
+progress tracker is carried over. Design and decisions: [docs/CORE-LAYER.md](docs/CORE-LAYER.md),
+`openspec/changes/gw-2-8-core-layer-on-2-6/`, [docs/adr](docs/adr).
+
+- **Task contract.** A Task is work with a ticket key or a `task:` prompt, bound to its session. Until its contract
+  validates, file tools write only to the contract, notes, plans, the scratchpad and Obsidian vaults outside a
+  repository. Writes into `.git` ask every time. Cancelling a Task asks every time.
+- **Shell commands are not judged by their text.** While a contract is incomplete, the Task repository's state is
+  compared before and after each shell command. A change is an Out-of-contract change, and the next reply must
+  report it.
+- **Claims.** Replies that say pushed, merged, tests pass, plan ran, done, fixed or verified need supporting output
+  from the session.
+- **Done rules.** Completion needs a valid contract, every plan check passing on the current code, and no changed
+  file outside the plan.
+- **Risk raise.** Changes touching IAM, security groups, firewall or network resources make the Task MATERIAL with
+  high risk.
+- **Reviews.** A reviewer is identified by its subagent type only. It is launched after the plan checks pass, and a
+  review during which the repository changed does not count. Documentation-only edits keep a review current.
+- **Session context.** The snapshot and brief show only the session's own Tasks. Briefs older than 7 days are not
+  loaded.
+- **Rules.** `rules/core-contract.md` replaces engineering-workflow, output-contract and task-routing, and the
+  reply-format check is removed.
+- **Installer.** A manifest retires files no longer shipped. Installing into a non-default `CLAUDE_CONFIG_DIR` runs
+  that directory's hooks. The doctor warns about progress-pane keys that point at another config directory. A new
+  command, `groundwork progress`, is added.
+- **Switches.** `GROUNDWORK_CLAIMS|CONTRACT|DONE|RISK|REVIEW|SESSION_CONTEXT=off` turn a piece off for a trial. Hooks
+  honour them and log each use; the task CLI does not.
+
+**Tasks recorded by 2.6.0** have no contract file and are not held to one. File changes, launching a review and
+completing need none, and they keep 2.6.0's rules. `groundwork task contract <KEY>` opts such a Task in. Every Task
+recorded since 2.8.0 is held to its contract, even if the file is deleted.
+
+**Rollback**: `groundwork rollback --version 2.6.0` (or `./setup.sh --rollback`) is the only supported downgrade.
+`groundwork update --version 2.6.0` runs 2.6.0's own installer, which leaves `core-contract.md` in place.
+
 ## 2.6.0 — 2026-11-19
 
 Groundwork 2.6.0 binds independent review to the exact code it covered, checks it again in CI, checks cited files

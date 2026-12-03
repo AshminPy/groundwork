@@ -40,6 +40,11 @@ except Exception:  # fail-open: a partial install keeps the in-repo behaviour
         return Path(root), "", ""
 
 try:
+    import groundwork_contract as gc  # task contract parser (openspec/changes/gw-2-8-core-layer-on-2-6/)
+except Exception:  # a partial install has no contract: nothing is created and nothing is gated on it
+    gc = None
+
+try:
     import fcntl  # POSIX; Groundwork supports macOS and Linux only
 except ImportError:  # pragma: no cover
     fcntl = None
@@ -80,9 +85,13 @@ def task_cli() -> str:
     return f"python3 {Path(__file__).resolve()}"
 
 
+# Every git call Groundwork makes: never start a repository's fsmonitor program or its hooks.
+SAFE_GIT = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+
+
 def git(cwd, *args, timeout: float = GIT_TIMEOUT):
     try:
-        r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace",
+        r = subprocess.run(["git", *SAFE_GIT, "-C", str(cwd), *args], capture_output=True, text=True, errors="replace",
                            timeout=timeout, stdin=subprocess.DEVNULL, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
     except Exception:
         return None
@@ -113,12 +122,24 @@ def ledger_dir(root: str) -> Path:
 
 
 KEY_SAFE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,7}$")
+CHANGE_SAFE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,120}$")
 
 
 def task_file(root: str, key: str) -> Path:
     if not KEY_SAFE.match(key or ""):
         raise ValueError(f"not a task key: {key!r}")
     return ledger_dir(root) / f"{key}.json"
+
+
+def contracts_root() -> Path:
+    return claude_dir() / "groundwork" / "contracts"
+
+
+def contract_path(root: str, key: str) -> Path:
+    """The task's contract file: one per task key, beside the ledger's repository key (outside the repository)."""
+    if not KEY_SAFE.match(key or ""):
+        raise ValueError(f"not a task key: {key!r}")
+    return contracts_root() / repo_key(root) / f"{key}.md"
 
 
 def now() -> float:
@@ -224,9 +245,71 @@ def update_task(root: str, key: str, fn):
         return True
 
 
+# ---------------------------------------------------------------------------------------------- session binding
+
+MAX_SESSIONS = 20
+
+
+def task_sessions(task: dict) -> dict[str, float]:
+    """{session id: when it was last bound}. A record written before binding existed counts its creator as bound."""
+    raw = task.get("sessions")
+    out = {}
+    for k, v in (raw.items() if isinstance(raw, dict) else ()):
+        try:
+            out[str(k)] = float(v or 0)
+        except (TypeError, ValueError):
+            out[str(k)] = 0.0
+    creator = str(task.get("session_id") or "")
+    if creator and creator not in out:
+        out[creator] = float(task.get("created_at") or 0)
+    return out
+
+
+def bind_session(task: dict, session_id: str) -> None:
+    """Record that `session_id` created or named the task (newest binding last; at most MAX_SESSIONS kept)."""
+    if not session_id:
+        return
+    sessions = task_sessions(task)
+    sessions[session_id] = now()
+    task["sessions"] = dict(sorted(sessions.items(), key=lambda kv: kv[1])[-MAX_SESSIONS:])
+
+
+def bound_tasks(root: str, session_id: str) -> list[dict]:
+    """Open tasks bound to the session, most recently bound first."""
+    if not session_id:
+        return []
+    found = [(task_sessions(t)[session_id], t) for t in open_tasks(root) if session_id in task_sessions(t)]
+    return [t for _ts, t in sorted(found, key=lambda x: x[0], reverse=True)]
+
+
+def active_task(root: str, session_id: str) -> dict | None:
+    tasks = bound_tasks(root, session_id)
+    return tasks[0] if tasks else None
+
+
+def bind_sessions(root: str, keys: list[str], session_id: str) -> None:
+    for key in keys:
+        update_task(root, key, lambda t: bind_session(t, session_id))
+
+
+def session_tasks(session_id: str) -> list[tuple[str, dict]]:
+    """[(repository root, task)] for every open task bound to the session, in every repository's ledger, most recently
+    bound first. A session working from outside a repository is still bound to its tasks."""
+    if not session_id:
+        return []
+    found = []
+    for root in _all_roots():
+        for t in open_tasks(root):
+            ts = task_sessions(t).get(session_id)
+            if ts is not None:
+                found.append((ts, root, t))
+    found.sort(key=lambda x: x[0], reverse=True)
+    return [(root, t) for _ts, root, t in found]
+
+
 # ---------------------------------------------------------------------------------------------- intake
 
-KEY_RE = re.compile(r"(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]{1,9}-\d{1,7})(?![A-Za-z0-9_-])")
+KEY_RE =re.compile(r"(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]{1,9}-\d{1,7})(?![A-Za-z0-9_-])")
 NOT_TICKET_PREFIXES = {"UTF", "SHA", "ISO", "RFC", "AES", "HTTP", "TLS", "SSL", "MD", "IPV", "RSA", "ECDSA",
                        "PEP", "CWE", "GPT", "ES", "ECMA", "SMS", "MP", "WCAG"}
 QUESTION_RE = re.compile(
@@ -313,16 +396,20 @@ def work_key(text: str, key: str) -> bool:
         r"(?<![A-Za-z0-9_-])" + k + r"\s*(?:[:–—]|-(?=\s))", text or ""))
 
 
+EXPLICIT_TASK_RE = re.compile(r"^\s*task\s*:\s*", re.IGNORECASE)
+
+
 def classify(text: str) -> dict | None:
     """Deterministic intake classification. None: not engineering work (or not intake-eligible input)."""
     raw = (text or "").strip()
     if not raw or raw[0] in "/<!":  # slash command, system envelope (<task-notification>, <wake> …), shell escape
         return None
-    head = raw[:4000]
+    explicit = bool(EXPLICIT_TASK_RE.match(raw))  # "task: …" asks for a tracked Task without a ticket key
+    head = EXPLICIT_TASK_RE.sub("", raw, count=1)[:4000] if explicit else raw[:4000]
     lower = head.lower()
     keys = find_keys(head)
-    question = bool(QUESTION_RE.match(head))
-    action = ACTION_RE.search(head)
+    question = bool(QUESTION_RE.match(head)) and not explicit
+    action = ACTION_RE.search(head) or (re.search(r"\S+", head) if explicit else None)
     categories, signals = [], []
     for cat, phrases in RISK_SIGNALS.items():
         hits = [p for p in phrases if _has(lower, p)]
@@ -350,7 +437,8 @@ def classify(text: str) -> dict | None:
     if not action and keys:
         checklist.append("Scope is unknown from the prompt alone: establish what the ticket asks for before planning")
     return {"kind": "task", "keys": keys, "tier": tier, "categories": categories, "signals": signals[:20],
-            "level": level, "checklist": checklist, "action": action.group(1).lower() if action else None}
+            "level": level, "checklist": checklist, "action": action.group(0).lower() if action else None,
+            "explicit": explicit}
 
 
 def title_of(text: str, keys: list[str]) -> str:
@@ -436,22 +524,29 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         primary = next((k for k in new if work_key(text, k)), None) or next(iter(opened), None) or \
             next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
     current = load_task(root, primary) if primary else None
+    # A session is bound to an open task only by a work prompt for it (not a question, and the key heads the prompt
+    # or a clause): its keyless follow-ups, gates and context then belong to it. "How did COR-3 do this?" binds nothing.
+    bind_sessions(root, [t["key"] for t in existing if is_open(t) and is_task and work_key(text, t["key"])], session_id)
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action"):
-        return _escalate(root, current, cls, text)
+        return _escalate(root, current, cls, text, session_id)
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text)
     if not is_task or (current and not reopen):
+        existing = [load_task(root, t["key"]) or t for t in existing]
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
-    if cls["tier"] == STANDARD and not cls["keys"]:
-        return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
     if not cls["keys"]:
-        # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision).
-        active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
-        if active:
-            return {"action": "existing", "tasks": active, "root": root, "suppressed": True}
+        # A keyless prompt continues only a task this session created or named (an answer, a revision); another
+        # session's open task is never attached. Only an explicit "task:" prompt records a new keyless Task.
+        bound = bound_tasks(root, session_id)
+        if bound:
+            if bound[0].get("tier") == STANDARD and cls["tier"] == MATERIAL and cls.get("action"):
+                return _escalate(root, bound[0], cls, text, session_id)
+            return {"action": "existing", "tasks": bound[:1], "root": root, "suppressed": True}
+        if not cls.get("explicit"):
+            return None  # a Request, not a Task: never tracked or gated
     with locked(root):
         key = primary or next_gw_key(root)
         current = load_task(root, key)
@@ -470,14 +565,17 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
         }
         status = None
+        task["baseline_files"] = dirty_baseline(root)  # the owner's work in progress before the task began
         if cls["tier"] == MATERIAL:
             task["change"] = _new_change_name(root, key, title)
             status = ensure_openspec_change(root, task["change"])
             task["openspec_intake"] = status
         head = (git(root, "rev-parse", "HEAD") or "").strip()
         task["base_commit"] = head or EMPTY_TREE
+        bind_session(task, session_id)
         add_history(task, "intake", f"{task['tier']} task recorded from a prompt")
         save_task(root, task)
+    ensure_contract(root, task)
     return {"action": "created", "tasks": [task], "root": root, "openspec": status}
 
 
@@ -492,7 +590,7 @@ def _new_change_name(root: str, key: str, title: str) -> str:
     return name if n == 1 else f"{name}-{n}"
 
 
-def _escalate(root: str, task: dict, cls: dict, text: str) -> dict:
+def _escalate(root: str, task: dict, cls: dict, text: str, session_id: str = "") -> dict:
     """An open STANDARD task whose key returns with MATERIAL signals becomes MATERIAL and gets an OpenSpec change."""
     with locked(root):
         t = load_task(root, task["key"])
@@ -505,9 +603,63 @@ def _escalate(root: str, task: dict, cls: dict, text: str) -> dict:
         t["change"] = _new_change_name(root, t["key"], t.get("title", ""))
         status = ensure_openspec_change(root, t["change"])
         t["openspec_intake"] = status
+        bind_session(t, session_id)
         add_history(t, "escalated", "STANDARD -> MATERIAL: the prompt named infrastructure, data, security, production or deployment work")
         save_task(root, t)
     return {"action": "created", "tasks": [t], "root": root, "openspec": status, "escalated": True}
+
+
+# ---------------------------------------------------------------------------------------------- risk from changes
+
+# What a change touches, not what the prompt says: IAM, security groups, firewall and network resources. One table.
+RETIER_PATTERNS = (
+    ("AWS IAM resource", re.compile(r"\baws_iam_\w+")),
+    ("AWS security group", re.compile(r"\baws_security_group\w*|\bsecurity_group_rule\b")),
+    ("Google IAM binding", re.compile(r"\bgoogle_project_iam\w*|\bgoogle_\w*_iam_\w+")),
+    ("Google firewall rule", re.compile(r"\bgoogle_compute_firewall\w*")),
+    ("AWS network ACL", re.compile(r"\baws_network_acl\w*")),
+    ("AWS VPC", re.compile(r"\baws_vpc\w*")),
+    ("AWS IAM command", re.compile(r"\baws\s+iam\s")),
+    ("gcloud IAM binding", re.compile(r"\bgcloud\b[^\n]*\badd-iam-policy-binding\b")),
+    ("Kubernetes role binding", re.compile(r"\bkubectl\b[^\n]*\b(?:role|clusterrole)binding\b", re.IGNORECASE)),
+)
+
+
+def retier_reason(text: str) -> str | None:
+    """Why a change with this content or command is high risk, or None."""
+    for label, rx in RETIER_PATTERNS:
+        m = rx.search(text or "")
+        if m:
+            return f"{label} ({clip(m.group(0), 60)})"
+    return None
+
+
+def retier(root: str, key: str, reason: str) -> bool:
+    """Raise the task to high risk for what it changes; a STANDARD task becomes MATERIAL with an OpenSpec change.
+    Returns True when the task changed."""
+    changed = []
+
+    def apply(t):
+        risk = t.setdefault("risk", {})
+        if t.get("tier") == STANDARD:
+            t["tier"] = MATERIAL
+            t["change"] = t.get("change") or _new_change_name(root, t["key"], t.get("title", ""))
+            t["openspec_intake"] = ensure_openspec_change(root, t["change"])
+            add_history(t, "escalated", f"STANDARD -> MATERIAL: the change touches {reason}")
+            changed.append(True)
+        if risk.get("level") != "high":
+            risk["level"] = "high"
+            if not changed:
+                add_history(t, "risk-raised", f"risk high: the change touches {reason}")
+            changed.append(True)
+        cats = risk.setdefault("categories", [])
+        if "security" not in cats:
+            cats.append("security")
+    task = load_task(root, key)
+    if not task or not is_open(task) or (task.get("tier") == MATERIAL and (task.get("risk") or {}).get("level") == "high"):
+        return False
+    update_task(root, key, apply)
+    return bool(changed)
 
 
 # ---------------------------------------------------------------------------------------------- plan (native OpenSpec)
@@ -554,8 +706,12 @@ def _simple_command(cmd: str) -> bool:
 
 
 def change_dir(root: str, task: dict) -> Path:
-    """The task's OpenSpec change directory; after a native `openspec archive` it is the archived copy."""
+    """The task's OpenSpec change directory; after a native `openspec archive` it is the archived copy. A change name
+    that is not one safe path segment (a ledger edited to `../../infra`) resolves to a directory that never exists,
+    so it can neither exempt repository files from the contract nor point the plan elsewhere."""
     name = task.get("change", "")
+    if name and not CHANGE_SAFE.match(str(name)):
+        return changes_root(root) / ".invalid-change-name"
     changes = changes_root(root)
     live = changes / name
     if not name or live.is_dir():
@@ -617,10 +773,410 @@ def phase(root: str, task: dict, plan: dict | None = None) -> str:
     return "archived" if is_archived(root, task) else "verifying"
 
 
+# ---------------------------------------------------------------------------------------------- contract
+
+# Set by the hooks that import this module (their own process). The GROUNDWORK_* off switches are honoured only
+# there: the task CLI ignores them, so Claude cannot lift a gate by setting a variable on a command it runs.
+HOOK_PROCESS = False
+
+
+def piece_on(name: str) -> bool:
+    """A core-layer piece is on unless the owner switched it off in settings (GROUNDWORK_<NAME>=off), which only a
+    hook process honours."""
+    return not (HOOK_PROCESS and os.environ.get(f"GROUNDWORK_{name}", "").lower() == "off")
+
+
+def contract_gate_on() -> bool:
+    return gc is not None and piece_on("CONTRACT")
+
+
+def has_contract(root: str, task: dict) -> bool:
+    """The task is held to a contract: every task recorded since 2.8.0 (`contract_required` in the ledger, so deleting
+    the file never turns the gates off; a missing file then reads as "no contract yet"), or any task whose contract
+    file exists. Only a task carried over from an earlier release without one is not."""
+    if task.get("contract_required"):
+        return True
+    try:
+        return bool(task.get("key")) and contract_path(root, task["key"]).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def ensure_contract(root: str, task: dict) -> Path | None:
+    """Create the task's contract from the template when it does not exist (never overwrites one)."""
+    if gc is None:
+        return None
+    path = contract_path(root, task["key"])
+    if not task.get("contract_required"):
+        task["contract_required"] = True
+        update_task(root, task["key"], lambda t: t.__setitem__("contract_required", True))
+    try:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            risk = "high" if (task.get("risk") or {}).get("level") == "high" else "low"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(gc.template(task["key"], task.get("title", ""), risk, task_cli()))
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
+    return path
+
+
+def read_contract(root: str, key: str) -> str:
+    try:
+        path = contract_path(root, key)
+        return "" if path.is_symlink() or not path.is_file() else path.read_text(errors="replace")
+    except (OSError, ValueError):
+        return ""
+
+
+def contract_problems(root: str, task: dict, required_risk: str | None = None) -> list[str]:
+    """Why the task's contract does not validate yet ([] when it does, or without the contract module).
+    `required_risk="high"` checks it as if the task were already high risk (a change about to raise it)."""
+    if gc is None or not task.get("key"):
+        return []
+    text = read_contract(root, task["key"])
+    if not text:
+        return [f"no contract yet (create it: {task_cli()} contract {task['key']})"]
+    high = (task.get("risk") or {}).get("level") == "high" or required_risk == "high"
+    return gc.validate(text, "high" if high else None)
+
+
+def note_first_change(root: str, key: str) -> None:
+    """At the first change, keep the requirements and plan checks as they were, so later edits can be reported."""
+    def apply(t):
+        if t.get("first_change_at"):
+            return
+        text = read_contract(root, key)
+        t["first_change_at"] = now()
+        t["contract_baseline"] = gc.requirements(text) if gc is not None else {}
+        t["plan_baseline"] = gc.plan_lines(text) if gc is not None else {}
+        add_history(t, "first-change", "contract validated; first change made")
+    task = load_task(root, key)
+    if task and not task.get("first_change_at"):
+        update_task(root, key, apply)
+
+
+def unconfirmed_requirement_changes(root: str, task: dict) -> list[str]:
+    """Requirements and plan steps (CHECK / EXPECT) removed or edited after the first change, not reported yet."""
+    if gc is None or not task.get("first_change_at"):
+        return []
+    text = read_contract(root, task["key"])
+    changes = gc.requirement_changes(task.get("contract_baseline") or {}, gc.requirements(text))
+    changes += [f"plan {c}" for c in gc.requirement_changes(task.get("plan_baseline") or {}, gc.plan_lines(text))]
+    reported = set(task.get("requirement_changes_reported") or [])
+    return [c for c in changes if c not in reported]
+
+
+def mark_requirement_changes_reported(root: str, key: str, changes: list[str]) -> None:
+    def apply(t):
+        t["requirement_changes_reported"] = (list(t.get("requirement_changes_reported") or []) + changes)[-MAX_EVIDENCE:]
+        for c in changes:
+            add_history(t, "requirement-changed", c + " (needs owner confirmation)")
+    update_task(root, key, apply)
+
+
+def record_out_of_contract(root: str, key: str, detail: str, paths: list[str] | None = None) -> None:
+    """An Out-of-contract change: the repository changed while the contract was incomplete, or during a review. It
+    stays pending until a reply reports it, even if the change is undone meanwhile (report_out_of_contract)."""
+    def apply(t):
+        t["out_of_contract"] = (list(t.get("out_of_contract") or []) + [
+            {"at": now(), "detail": clip(detail, 300), "paths": list(paths or [])[:20], "reported": False}
+        ])[-MAX_EVIDENCE:]
+        add_history(t, "out-of-contract", detail)
+    update_task(root, key, apply)
+
+
+def unreported_out_of_contract(task: dict) -> list[dict]:
+    return [e for e in task.get("out_of_contract") or [] if not e.get("reported")]
+
+
+OOC_MENTION = re.compile(r"\bout[- ]of[- ]contract\b", re.IGNORECASE)
+# A report says what happened ("that was an out-of-contract change", "a command wrote … out of contract"); a general
+# statement ("Groundwork tracks out-of-contract changes") or an avoidance is not one.
+OOC_REPORT = re.compile(r"\b(?:was|were|is|are|made|wrote|written|changed|created|deleted|removed|modified|happened|"
+                        r"occurred|caused|added|edited|undid|undone|reverted|restored)\b", re.IGNORECASE)
+OOC_NEGATION = re.compile(r"\b(?:no|not|never|none|nothing|without|zero|neither|nor)\b|n't\b", re.IGNORECASE)
+
+
+def reply_reports(entry: dict, text: str) -> bool:
+    """A reply reports an Out-of-contract change when it names a path the change touched, or calls it an
+    out-of-contract change in a clause that does not deny it ("there were no out-of-contract changes" is not a
+    report)."""
+    text = text or ""
+    # a changed path counts only as a whole token: `infra/a.tf` is not named by `infra/a.tf.bak` or `xinfra/a.tf`
+    if any(p and re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-]|\.\w)", text) for p in entry.get("paths") or []):
+        return True
+    for clause in re.split(r"[.!?;:\n]+", text):
+        if OOC_MENTION.search(clause) and not OOC_NEGATION.search(clause) and OOC_REPORT.search(clause):
+            return True
+    return False
+
+
+def report_out_of_contract(root: str, key: str, text: str) -> list[str]:
+    """Marks the pending Out-of-contract changes the reply reports; returns the details of those it does not."""
+    missing: list[str] = []
+
+    def apply(t):
+        for e in t.get("out_of_contract") or []:
+            if e.get("reported"):
+                continue
+            if reply_reports(e, text):
+                e["reported"] = True
+            else:
+                missing.append(e.get("detail", ""))
+    update_task(root, key, apply)
+    return missing
+
+
+def changed_paths(root: str, limit: int = 20) -> list[str]:
+    """Paths git status reports now (rename targets included), for matching a reply that reports them."""
+    out = git(root, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=all") or ""
+    return [ln[3:].split(" -> ")[-1].strip('"') for ln in out.splitlines() if len(ln) > 3][:limit]
+
+
+def plan_checks(root: str, task: dict) -> list[dict]:
+    """The contract's plan steps that declare a CHECK command (an untouched template step declares none)."""
+    if gc is None or not task.get("key"):
+        return []
+    return [s for s in gc.plan_steps(read_contract(root, task["key"]))
+            if s["check"] and not any(p in s["check"] or p in s["expect"] for p in gc.PLACEHOLDERS)]
+
+
+def record_plan_check(root: str, key: str, step: str, cmd: str, ok: bool, exit_code: int | None) -> None:
+    def apply(t):
+        ev = t.setdefault("evidence", {})
+        ev["plan_checks"] = (ev.get("plan_checks", []) + [
+            {"step": step, "cmd": cmd, "ok": bool(ok), "exit_code": exit_code, "at": now(),
+             "fingerprint": fingerprint(root, t)}])[-MAX_EVIDENCE * 2:]
+        add_history(t, "plan-check", f"{step} {'passed' if ok else 'FAILED'}: {cmd}")
+    update_task(root, key, apply)
+
+
+def record_test_run(root: str, key: str, cmd: str, ok: bool) -> None:
+    """A test runner the session executed, with its result and the fingerprint of the code it ran on: a "tests
+    pass" claim needs a passing run on the current code, so a change made after the run (by any tool) shows."""
+    def apply(t):
+        ev = t.setdefault("evidence", {})
+        ev["test_runs"] = (ev.get("test_runs", []) + [
+            {"cmd": clip(cmd, 200), "ok": bool(ok), "at": now(), "fingerprint": fingerprint(root, t)}])[-MAX_EVIDENCE:]
+    update_task(root, key, apply)
+
+
+def passing_test_on_current_code(root: str, task: dict, fp: str | None = None) -> bool:
+    runs = (task.get("evidence") or {}).get("test_runs", [])
+    if not runs:
+        return False
+    fp = fp or fingerprint(root, task)
+    current = [r for r in runs if r.get("fingerprint") == fp]
+    return bool(current) and bool(current[-1].get("ok"))
+
+
+def plan_check_problems(root: str, task: dict, fp: str | None = None) -> list[str]:
+    """Plan steps without a passing check on the current code (the latest run of each step on `fp` decides)."""
+    steps = plan_checks(root, task)
+    if not steps:
+        return []
+    fp = fp or fingerprint(root, task)
+    runs = (task.get("evidence") or {}).get("plan_checks", [])
+    problems = []
+    for s in steps:
+        mine = [r for r in runs if r.get("step") == s["id"] and r.get("cmd") == s["check"]]
+        current = [r for r in mine if r.get("fingerprint") == fp]
+        if current and current[-1].get("ok"):
+            continue
+        why = ("its last run on the current code failed" if current else
+               "not re-run since the code changed" if mine else "never run")
+        problems.append(f"plan step {s['id']} check `{s['check']}` has no passing run on the current code ({why}); "
+                        "run it exactly as written")
+    return problems
+
+
+def _blob(root: str, rel: str) -> str:
+    p = os.path.join(root, rel)
+    if not os.path.lexists(p):
+        return "gone"
+    if os.path.isdir(p):
+        return "dir"
+    return (git(root, "hash-object", "--no-filters", "--", rel) or "").strip() or "?"
+
+
+def dirty_baseline(root: str, limit: int = 500) -> dict:
+    """{path: content hash} of the files already changed or untracked when the task began (the owner's work in
+    progress), so completion can tell them from the task's own changes."""
+    out = git(root, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all") or ""
+    paths = [e[3:] for e in out.split("\0") if len(e) > 3]
+    return {rel: _blob(root, rel) for rel in paths[:limit] if _scope_path(rel)}
+
+
+def changed_files(root: str, task: dict) -> list[str]:
+    """Files the task changed, except openspec/, generated caches and documentation-only paths: uncommitted and
+    untracked changes against HEAD, plus files in commits made by this repository's git user since the task began
+    (from the merge base with the task's base commit, so commits brought in by a pull or checkout do not count).
+    Files that were already changed when the task began and still have the same content are the owner's work in
+    progress, not the task's."""
+    files = set((git(root, "diff", "--name-only", "-z", "HEAD", "--") or "").split("\0"))
+    files |= set((git(root, "ls-files", "-z", "--others", "--exclude-standard") or "").split("\0"))
+    base = task.get("base_commit") or ""
+    if base and base != EMPTY_TREE:
+        mb = (git(root, "merge-base", base, "HEAD") or "").strip()
+        ident = re.search(r"<([^>]*)>", git(root, "var", "GIT_AUTHOR_IDENT") or "")
+        me = (ident.group(1) if ident else "").strip().lower()
+        log_out = git(root, "log", "--no-merges", "--format=%x01%ae", "--name-only", "-z", f"{mb}..HEAD") if mb else ""
+        for chunk in (log_out or "").split("\x01")[1:]:
+            lines = [x for x in chunk.replace("\0", "\n").split("\n") if x.strip()]
+            if lines and me and lines[0].strip().lower() == me:
+                files |= set(lines[1:])
+    baseline = task.get("baseline_files") or {}
+    keep = {f for f in files if f and _scope_path(f) and not _docs_only(f)
+            and not (f in baseline and _blob(root, f) == baseline[f])}
+    return sorted(keep)
+
+
+def _named_in(rel: str, text: str) -> bool:
+    """`rel` or one of its parent directories appears in `text` as a path of its own."""
+    candidates = [rel] + ["/".join(rel.split("/")[:i]) for i in range(len(rel.split("/")) - 1, 0, -1)]
+    return any(re.search(r"(?<![\w./-])" + re.escape(c) + r"(?:/|(?![\w.-]))", text) for c in candidates)
+
+
+def stray_change_problems(root: str, task: dict) -> list[str]:
+    """Changed files the contract's Plan never names (a path, or a directory that holds it, in a plan step)."""
+    if gc is None or not task.get("key"):
+        return []
+    plan = "\n".join(gc.parse(read_contract(root, task["key"]))["sections"].get("plan", []))
+    if not plan.strip():
+        return []
+    stray = [rel for rel in changed_files(root, task) if not _named_in(rel, plan)]
+    if not stray:
+        return []
+    shown = ", ".join(stray[:20]) + (f" (+{len(stray) - 20} more)" if len(stray) > 20 else "")
+    return [f"changed file(s) no contract plan step names: {shown}. Name each in the plan step that changes it (or "
+            "its directory), or confirm with the owner"]
+
+
+def status_entries(root: str) -> dict | None:
+    """{path: "status code, size, modification time"} for each path git status lists (untracked included), outside
+    openspec/ and generated caches; None when git cannot read the repository. Two snapshots tell which paths a call
+    changed, as opposed to files that were already changed before it."""
+    out = git(root, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if out is None:
+        return None
+    entries = {}
+    items = out.split("\0")
+    i = 0
+    while i < len(items):
+        e = items[i]
+        i += 1
+        if len(e) < 4:
+            continue
+        if e[0] in "RC":
+            i += 1  # the rename source follows as its own item
+        rel = e[3:]
+        if not _scope_path(rel):
+            continue
+        try:
+            st = os.lstat(os.path.join(root, rel))
+            entries[rel] = f"{e[:2]}\t{st.st_size}\t{st.st_mtime_ns}"
+        except OSError:
+            entries[rel] = f"{e[:2]}\tgone"
+    return entries
+
+
+def repo_status(root: str) -> str | None:
+    """A record of the work tree that the change detection compares before and after a Bash call or a review:
+    `git status --porcelain` (untracked files included) plus each listed file's size and modification time, so a
+    second change to an already-modified file shows too. None when git cannot read the repository."""
+    out = git(root, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if out is None:
+        return None
+    # The checked-out commit and branch: a checkout, reset or commit from a clean tree leaves the status empty.
+    parts = [f"HEAD\t{(git(root, 'rev-parse', '-q', '--verify', 'HEAD') or '').strip()}\t"
+             f"{(git(root, 'symbolic-ref', '-q', 'HEAD') or '').strip()}"]
+    for entry in out.split("\0"):
+        # openspec/ (the plan, which hooks create and update) and generated caches are outside the comparison, as
+        # they are outside the fingerprint
+        if len(entry) < 4 or not _scope_path(entry[3:]):
+            continue
+        try:
+            st = os.lstat(os.path.join(root, entry[3:]))
+            parts.append(f"{entry}\t{st.st_size}\t{st.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{entry}\tgone")
+    # What hides a change from `git status`: index flags (assume-unchanged, skip-worktree) with the flagged files'
+    # size and time, and the ignore rules that are not in the work tree (info/exclude, core.excludesFile,
+    # submodule.*.ignore).
+    for rel in flagged_paths(root):
+        try:
+            st = os.lstat(os.path.join(root, rel))
+            parts.append(f"flag\t{rel}\t{st.st_size}\t{st.st_mtime_ns}")
+        except OSError:
+            parts.append(f"flag\t{rel}\tgone")
+    parts.append("ignore\t" + hidden_rules_digest(root))
+    # A `.git` entry planted in a tracked directory makes git treat that directory as another repository and stop
+    # listing its changes; the entries themselves are part of the state.
+    parts += [f"nested-git\t{d}" for d in nested_git_dirs(root)]
+    # openspec/ content is outside the comparison, but what each change folder is (a folder, or a link to somewhere
+    # else) is part of it: a change folder swapped for a link would point the plan's exemption at other files.
+    if os.path.islink(os.path.join(root, "openspec")):
+        parts.append(f"link\topenspec\t{os.readlink(os.path.join(root, 'openspec'))}")
+    for sub in ("openspec", "openspec/changes", "openspec/changes/archive"):
+        try:
+            with os.scandir(os.path.join(root, sub)) as it:
+                for e in it:
+                    if e.is_symlink():
+                        parts.append(f"link\t{sub}/{e.name}\t{os.readlink(e.path)}")
+        except OSError:
+            pass
+    return hashlib.sha256("\n".join(parts).encode("utf-8", "replace")).hexdigest() + f":{len(parts)}"
+
+
+def nested_git_dirs(root: str, limit: int = 5000) -> list[str]:
+    """Directories holding tracked files (or the Task's own work) that contain a `.git` entry of their own."""
+    dirs = set()
+    for f in (git(root, "ls-files", "-z", "--cached") or "").split("\0")[:limit * 4]:
+        parts = f.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            dirs.add("/".join(parts[:i]))
+        if len(dirs) > limit:
+            break
+    return sorted(d for d in dirs if os.path.lexists(os.path.join(root, d, ".git")))
+
+
+def flagged_paths(root: str, env: dict | None = None) -> list[str]:
+    """Index entries marked assume-unchanged (lower-case tag) or skip-worktree (`S`) in `git ls-files -v`."""
+    out = (_git_in(root, env, "ls-files", "-v", "-z") if env else git(root, "ls-files", "-v", "-z")) or ""
+    return [e[2:] for e in out.split("\0") if len(e) > 2 and (e[0].islower() or e[0] == "S")]
+
+
+def hidden_rules_digest(root: str) -> str:
+    """Hash of the ignore rules kept outside the work tree, so a rule added to hide a new file is itself a change."""
+    chunks = []
+    info = (git(root, "rev-parse", "--git-path", "info/exclude") or "").strip()
+    excludes = (git(root, "config", "--path", "--get", "core.excludesFile") or "").strip()
+    for p in (os.path.join(root, info) if info else "", os.path.expanduser(excludes) if excludes else ""):
+        try:
+            with open(p, "rb") as fh:
+                chunks.append(hashlib.sha256(fh.read()).hexdigest())
+        except OSError:
+            chunks.append("-")
+    chunks.append(git(root, "config", "--get-regexp", r"^submodule\..*\.ignore$") or "")
+    chunks.append(excludes)
+    return hashlib.sha256("\0".join(chunks).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def status_summary(root: str, limit: int = 8) -> str:
+    """The changed paths git reports now, for the owner-facing message."""
+    out = git(root, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=all") or ""
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    return ", ".join(ln[3:] for ln in lines[:limit]) + (f" (+{len(lines) - limit} more)" if len(lines) > limit else "")
+
+
 # ---------------------------------------------------------------------------------------------- evidence
 
 # Generated caches that running the verification itself creates; never part of the fingerprint.
-GENERATED_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+GENERATED_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".terraform"}
 FINGERPRINT_TIMEOUT = 8  # per git call; keeps a slow tree from stalling a hook in most cases
 LARGE_UNTRACKED = 5_000_000  # untracked files above this are fingerprinted by size and mtime, not hashed
 
@@ -629,9 +1185,41 @@ def _generated(rel: str) -> bool:
     return any(part in GENERATED_CACHE_DIRS for part in rel.split("/")[:-1])
 
 
+DOC_SUFFIXES = (".md", ".png", ".jpg", ".jpeg", ".gif", ".svg")
+
+
+def _docs_only(rel: str) -> bool:
+    """A documentation file, by its own path: CHANGELOG.md at the root, any file named README.md, or a Markdown or image
+    file under docs/. A file inside a directory that merely has such a name (`README.md/x.py`) is not. Documentation
+    edits never change what the code does, so they keep reviews and checks current."""
+    if rel == "CHANGELOG.md" or rel.rsplit("/", 1)[-1] == "README.md":
+        return True
+    return rel.startswith("docs/") and rel.endswith(DOC_SUFFIXES)
+
+
+def _drop_docs(root: str, env: dict) -> bool:
+    """Remove documentation files (_docs_only, decided per file path) from the temporary index; per file, not by glob,
+    because a glob such as `**/README.md` also matches a directory of that name. False when git fails."""
+    listed = _git_in(root, env, "ls-files", "-z", "--cached")
+    if listed is None:
+        return False
+    docs = [f for f in listed.split("\0") if f and _docs_only(f)]
+    if not docs:
+        return True
+    try:
+        r = subprocess.run(["git", *SAFE_GIT, "-C", root, "rm", "-q", "--cached", "--ignore-unmatch",
+                            "--pathspec-from-file=-",
+                            "--pathspec-file-nul"], input="\0".join(":(literal)" + f for f in docs) + "\0",
+                           capture_output=True, text=True, errors="replace", timeout=FINGERPRINT_TIMEOUT,
+                           env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", **env})
+    except Exception:
+        return False
+    return r.returncode == 0
+
+
 def _git_in(root: str, env: dict, *args) -> str | None:
     try:
-        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, errors="replace",
+        r = subprocess.run(["git", *SAFE_GIT, "-C", root, *args], capture_output=True, text=True, errors="replace",
                            timeout=FINGERPRINT_TIMEOUT, stdin=subprocess.DEVNULL,
                            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", **env})
     except Exception:
@@ -657,12 +1245,20 @@ def fingerprint(root: str, task: dict) -> str:
         os.mkdir(os.path.join(tmp, "objects"))
         env = {"GIT_INDEX_FILE": tmp_index, "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
                "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(objects)}
+        # assume-unchanged and skip-worktree make `git add` skip a changed file; they are cleared in the temporary
+        # index, except for skip-worktree files a sparse checkout left off disk.
+        sparse = (git(root, "config", "--bool", "--get", "core.sparseCheckout") or "").strip() == "true"
+        flagged = [p for p in flagged_paths(root, env) if not sparse or os.path.lexists(os.path.join(root, p))]
+        # one flag per call: git update-index applies only the last of several marking options
+        if flagged and (_git_in(root, env, "update-index", "--no-assume-unchanged", "--", *flagged) is None or
+                        _git_in(root, env, "update-index", "--no-skip-worktree", "--", *flagged) is None):
+            return "unavailable-" + os.urandom(8).hex()
         caches = [f":(exclude,glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]
         # Large untracked files (provider binaries, downloads) are fingerprinted by size and mtime instead of
         # hashed, so the cost stays bounded (found by independent review: 150 MB untracked took ~9 s).
         big = []
         for rel in (git(root, "ls-files", "-z", "--others", "--exclude-standard") or "").split("\0"):
-            if rel and not rel.startswith("openspec/") and not _generated(rel):
+            if rel and not rel.startswith("openspec/") and not _generated(rel) and not _docs_only(rel):
                 try:
                     st = os.lstat(os.path.join(root, rel))
                 except OSError:
@@ -673,7 +1269,8 @@ def fingerprint(root: str, task: dict) -> str:
         tree = None
         if _git_in(root, env, "add", "-A", "--", ".", ":(exclude)openspec", *caches, *skip) is not None and \
                 _git_in(root, env, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", "openspec",
-                        *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is not None:
+                        *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is not None and \
+                _drop_docs(root, env):
             tree = (_git_in(root, env, "write-tree") or "").strip()
     if not tree:
         return "unavailable-" + os.urandom(8).hex()
@@ -695,7 +1292,7 @@ def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
                "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(os.path.join(root, objects))}
         if _git_in(root, env, "read-tree", sha) is None or _git_in(
                 root, env, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", "openspec",
-                *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is None:
+                *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is None or not _drop_docs(root, env):
             return None
         tree = (_git_in(root, env, "write-tree") or "").strip()
     return tree[:16] or None
@@ -849,9 +1446,22 @@ def scope_lines(root: str, task: dict, indent: str = "  ") -> list[str]:
 
 
 def completion_problems(root: str, task: dict, plan: dict | None = None, state: dict | None = None) -> list[str]:
-    """What a MATERIAL task still lacks to complete on evidence. STANDARD tasks complete when the user says so."""
+    """What a task still lacks to complete on evidence: when it has a contract, a valid contract, every plan check
+    passing on the current code and no changed file outside the plan (any tier); for MATERIAL tasks also the OpenSpec
+    tasks, declared verifications and review."""
+    contract = []
+    if gc is not None and has_contract(root, task):
+        contract = [f"task contract: {p}" for p in contract_problems(root, task)]
+        contract += stray_change_problems(root, task) + plan_check_problems(root, task)
+        if contract and not piece_on("DONE"):
+            try:
+                import groundwork_core_state as gcs
+                gcs.log("done rules not required (GROUNDWORK_DONE=off)", f"{task['key']}: " + "; ".join(contract))
+            except Exception:
+                pass
+            contract = []
     if task.get("tier") != MATERIAL:
-        return []
+        return contract
     plan = plan or read_plan(root, task)
     problems = []
     if not plan["exists"]:
@@ -874,7 +1484,7 @@ def completion_problems(root: str, task: dict, plan: dict | None = None, state: 
                         "with a REVIEW RESULT block: Verdict / Must-fix)")
     elif state["review"] > 0:
         problems.append(f"the latest review reported {state['review']} MUST FIX finding(s); fix them and get a fresh review")
-    return problems
+    return problems + contract
 
 
 def complete(root: str, key: str) -> tuple[bool, str]:
@@ -941,6 +1551,11 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
         return "none"
     if task.get("blockers"):
         return f"blocked: {clip(task['blockers'][-1].get('reason'), 160)}"
+    if not task.get("first_change_at") and contract_gate_on() and has_contract(root, task):
+        missing = contract_problems(root, task)
+        if missing:
+            return (f"fill the task contract ({len(missing)} item(s) missing; `{task_cli()} contract {key}` prints "
+                    "its path and what is missing): no file change is allowed before it validates")
     if task.get("tier") != MATERIAL:
         return f"implement and test; then: {task_cli()} complete {key}"
     plan = plan or read_plan(root, task)
@@ -1003,17 +1618,30 @@ def render(root: str, task: dict, detail: bool = False) -> str:
     return "\n".join(lines)
 
 
-def open_task_lines(cwd: str, limit: int = 700) -> list[str]:
-    """Compact lines for the SessionStart snapshot: every open task in this repository's ledger."""
+def open_task_lines(cwd: str, limit: int = 700, session_id: str = "") -> list[str]:
+    """Compact lines for the SessionStart snapshot: the open tasks bound to this session in full, every other open
+    task of the repository as a count only (another session's task is not this session's work)."""
     root = repo_root(cwd)
     if not root:
         return []
-    tasks = open_tasks(root)
-    if not tasks:
+    every = open_tasks(root)
+    if not every:
         return []
-    tasks.sort(key=lambda t: (t.get("tier") != MATERIAL, -float(t.get("created_at", 0))))
-    lines = [f"open tasks (Groundwork task ledger; details: {task_cli()} show <KEY>):"]
-    used = len(lines[0])
+    tasks = bound_tasks(root, session_id) if piece_on("SESSION_CONTEXT") else every
+    if not piece_on("SESSION_CONTEXT") and len(every) > len(bound_tasks(root, session_id)):
+        try:
+            import groundwork_core_state as gcs
+            gcs.log("other sessions' tasks shown (GROUNDWORK_SESSION_CONTEXT=off)",
+                    f"{len(every)} open task(s) listed for session {str(session_id)[:12]}")
+        except Exception:
+            pass
+    others = len(every) - len(tasks)
+    other_line = (f"other open tasks in this repository (not bound to this session): {others} ({task_cli()} list; "
+                  "naming a key in a work prompt binds that task to the session)") if others else ""
+    if not tasks:
+        return [other_line]
+    lines = [f"this session's open tasks (Groundwork task ledger; details: {task_cli()} show <KEY>):"]
+    used = len(lines[0]) + len(other_line)
     for i, t in enumerate(tasks):
         plan = read_plan(root, t) if t.get("change") else None
         state = evidence_state(root, t, plan) if plan and t.get("tier") == MATERIAL else None
@@ -1025,7 +1653,7 @@ def open_task_lines(cwd: str, limit: int = 700) -> list[str]:
             break
         lines.append(row)
         used += len(row)
-    return lines
+    return lines + ([other_line] if other_line else [])
 
 
 # ---------------------------------------------------------------------------------------------- CLI
@@ -1050,6 +1678,9 @@ def main(argv=None) -> int:
     s.add_argument("--all", action="store_true")
     sub.add_parser("status", help="same as list")
     s = sub.add_parser("show", help="one task in full")
+    s.add_argument("key")
+    s = sub.add_parser("contract", help="the task's contract file (created from the template when missing) and "
+                                        "what it still lacks")
     s.add_argument("key")
     s = sub.add_parser("intake", help="record a task from a description (normally done by the prompt hook)")
     s.add_argument("text", nargs="+")
@@ -1131,6 +1762,23 @@ def main(argv=None) -> int:
             return 1
         print(render(root, t, detail=True))
         return 0
+    if a.cmd == "contract":
+        t = load_task(root, key)
+        if not t:
+            print(f"no task {key} in {root}", file=sys.stderr)
+            return 1
+        path = ensure_contract(root, t)
+        if path is None:
+            print("the contract module is not installed", file=sys.stderr)
+            return 1
+        print(f"contract: {path}")
+        problems = contract_problems(root, t)
+        if not problems:
+            print("valid: file changes for this task are allowed")
+            return 0
+        print(f"not valid yet ({len(problems)}):")
+        print("\n".join(f"  - {p}" for p in problems))
+        return 1
     if a.cmd == "note":
         ok = add_note(root, key, " ".join(a.text)) is not None
         msg = f"{key}: note recorded (not a task; nothing was changed)" if ok else f"no task {key} in this repository's ledger"

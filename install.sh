@@ -87,10 +87,28 @@ echo ""
 echo "-- Installing Groundwork rules and hooks --"
 python3 "$HERE/scripts/migrate_legacy_rules.py" "$CLAUDE_DIR"
 mkdir -p "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/groundwork/playbooks"
+# Rules and hooks an earlier install placed that this release no longer ships are moved aside (never deleted), so a
+# retired rule is not loaded any more. Previous installs are read from the manifest written below; installs from
+# before the manifest existed are covered by the list of files those releases shipped and this one does not.
+MANIFEST="$CLAUDE_DIR/groundwork/installed-files.txt"
+RETIRED_DIR="$CLAUDE_DIR/groundwork/retired/$(date +%Y%m%d-%H%M%S)"
+SHIPPED="$(cd "$HERE" && { for f in rules/*.md; do echo "rules/groundwork/${f#rules/}"; done; ls hooks/*.py; })"
+PRE_MANIFEST="rules/groundwork/engineering-workflow.md
+rules/groundwork/output-contract.md
+rules/groundwork/task-routing.md"
+{ [ -f "$MANIFEST" ] && cat "$MANIFEST"; printf '%s\n' "$PRE_MANIFEST"; } | while IFS= read -r rel; do
+  case "$rel" in *..*|*/*/*/*|*[[:space:]]*) continue ;; rules/groundwork/*.md|hooks/*.py) ;; *) continue ;; esac
+  if ! printf '%s\n' "$SHIPPED" | grep -qxF -- "$rel" && [ -f "$CLAUDE_DIR/$rel" ] && [ ! -L "$CLAUDE_DIR/$rel" ]; then
+    mkdir -p "$RETIRED_DIR/$(dirname "$rel")"
+    mv "$CLAUDE_DIR/$rel" "$RETIRED_DIR/$rel"
+    echo "  retired $rel (no longer shipped; moved to $RETIRED_DIR/$rel)"
+  fi
+done
 cp "$HERE"/rules/*.md "$CLAUDE_DIR/rules/groundwork/"
 cp "$HERE"/hooks/*.py "$CLAUDE_DIR/hooks/"
-# Task playbooks are read on demand by rules/task-routing.md; they live outside rules/ so
-# Claude Code never auto-loads them (see docs/ARCHITECTURE.md "Task routing").
+printf '%s\n' "$SHIPPED" > "$MANIFEST"
+# Task playbooks are reference material read on demand; they live outside rules/ so Claude Code never auto-loads them,
+# and no rule or hook routes prompts to them.
 cp "$HERE"/playbooks/*.md "$CLAUDE_DIR/groundwork/playbooks/"
 chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/require_material_review.py \
@@ -99,7 +117,9 @@ chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/groundwork_task_gate.py \
          "$CLAUDE_DIR"/hooks/groundwork_tasks.py \
          "$CLAUDE_DIR"/hooks/groundwork_reply_check.py \
-         "$CLAUDE_DIR"/hooks/groundwork_brief.py
+         "$CLAUDE_DIR"/hooks/groundwork_brief.py \
+         "$CLAUDE_DIR"/hooks/groundwork_contract.py \
+         "$CLAUDE_DIR"/hooks/groundwork_progress.py
 # Earlier builds installed owner commands /gw-approve and /gw-cancel; task tracking no longer uses them.
 rm -f "$CLAUDE_DIR/commands/gw-approve.md" "$CLAUDE_DIR/commands/gw-cancel.md"
 # Health dashboard generator (no server, no LLM): installed beside the playbooks; the configured

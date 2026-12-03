@@ -72,16 +72,16 @@ def test_stop_hook_citations() -> None:
         out = json.loads(r.stdout) if r.stdout.strip() else {}
         check("unresolved citation -> asked once", out.get("decision") == "block"
               and "hooks/missing.py:3" in out.get("reason", "") and "absolute path" in out.get("reason", ""), r.stdout)
-        check("format parts already present are not requested", "is missing" not in out.get("reason", ""), out)
+        check("the reply format is not requested", "is missing" not in out.get("reason", ""), out)
         r = run({**base, "stop_hook_active": True, "last_assistant_message": bad})
         check("never asks twice", r.stdout.strip() == "", r.stdout)
         chat = transcript(tmp, [], name="chat.jsonl")
         r = run({**base, "transcript_path": str(chat), "last_assistant_message": bad})
         check("chat turn with a bad citation -> untouched", r.stdout.strip() == "", r.stdout)
-        r = run({**base, "last_assistant_message": "Done. See hooks/missing.py:3"})
+        r = run({**base, "last_assistant_message": "Done, all tests pass. See hooks/missing.py:3"})
         out = json.loads(r.stdout) if r.stdout.strip() else {}
-        check("missing parts and a bad citation -> one combined request",
-              out.get("decision") == "block" and "is missing" in out.get("reason", "")
+        check("an unsupported claim and a bad citation -> one combined request",
+              out.get("decision") == "block" and "tests pass" in out.get("reason", "")
               and "hooks/missing.py:3" in out.get("reason", ""), r.stdout)
     finish()
 

@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,9 @@ def finish() -> None:
 
 def run_script(script: Path, payload: dict | None = None, args: list[str] | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     full_env = dict(os.environ)
+    if script in (MERGE, UNMERGE):
+        # Hook commands name the config directory; these tests expect the default one unless they pass their own.
+        full_env["CLAUDE_CONFIG_DIR"] = os.path.expanduser("~/.claude")
     if env:
         full_env.update(env)
     return subprocess.run(
@@ -205,13 +209,19 @@ def test_review_gate() -> None:
         check("complete + Skill review only -> block as not independent", '"decision": "block"' in out
               and "inline as a Skill" in out, out)
 
-        # 6. Agent Team reviewer teammate: Agent call with name, no subagent_type, naming the current fingerprint -> allow
+        # 6. Since 2.8.0 a reviewer only by name (an Agent Team teammate, no subagent_type) does not count; a typed
+        # reviewer naming the current fingerprint does.
         teammate_input = {"name": "security-reviewer", "prompt": "Audit src/auth for MUST FIX findings",
                           "description": "Audit auth module"}
         t = write_review_events(tmp, "with-teammate-review.jsonl", [
             {"kind": "review", "id": "m1", "review_name": "Agent", "input": teammate_input, "result": current}])
         out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + reviewer teammate by name, current fingerprint -> allow", out == "", out)
+        check("complete + reviewer teammate by name only -> block (not counted)", '"decision": "block"' in out, out)
+        teammate_input = {"subagent_type": "security-reviewer", "name": "sec-1", "prompt": "Audit src/auth"}
+        t = write_review_events(tmp, "with-typed-review.jsonl", [
+            {"kind": "review", "id": "m1", "review_name": "Agent", "input": teammate_input, "result": current}])
+        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
+        check("complete + typed reviewer, current fingerprint -> allow", out == "", out)
 
         # 6b. the code changes after the review: the approval is stale
         (repo / "app.py").write_text("print('changed after review')\n")
@@ -791,7 +801,7 @@ def test_session_snapshot() -> None:
         check("terraform dirs discovered", "terraform validate / plan in: iac/agent" in text, text)
         check("CI workflows listed", "CI workflows: ci.yml" in text, text)
         check("signal dirs counted", "tests(1)" in text and ".github/workflows(1)" in text, text)
-        check("continuation pointer present", "engineering-workflow.md §7" in text, text)
+        check("continuation pointer present", "follow core-contract.md" in text, text)
         check("within cap", len(text) <= 2500, str(len(text)))
 
         # cap: many changes with long names
@@ -1578,10 +1588,42 @@ def test_settings_merge() -> None:
         data = load(fresh)
         events = ("PreToolUse", "Stop", "SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "PreCompact")
         cmds = [h["command"] for ev in events for g in data["hooks"][ev] for h in g["hooks"]]
-        check("fresh: fifteen hook entries registered (seven hook scripts; telemetry three times, task gate four times, reply check twice, brief three times)",
-              len(cmds) == 15 and sum(1 for c in cmds if "telemetry" in c) == 3 and sum(1 for c in cmds if "task_gate" in c) == 4
-              and sum(1 for c in cmds if "reply_check" in c) == 2 and sum(1 for c in cmds if "groundwork_brief" in c) == 3
+        check("fresh: sixteen hook entries registered (seven hook scripts; telemetry three times, task gate four times, reply check twice, brief four times)",
+              len(cmds) == 16 and sum(1 for c in cmds if "telemetry" in c) == 3 and sum(1 for c in cmds if "task_gate" in c) == 4
+              and sum(1 for c in cmds if "reply_check" in c) == 2 and sum(1 for c in cmds if "groundwork_brief" in c) == 4
               and any("snapshot" in c for c in cmds) and "UserPromptExpansion" not in data["hooks"], r.stdout)
+        check("fresh: commands run isolated, without site, from the default config directory",
+              all(c.startswith("python3 -I -S ~/.claude/") for c in cmds), cmds)
+        upg = tmp / "upgrade-plain.json"
+        upg.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "python3 ~/.claude/hooks/groundwork_telemetry.py"},
+            {"type": "command", "command": "mine.sh"}]}]}}))
+        run_script(MERGE, args=[str(upg)])
+        ucmds = [h["command"] for ev in load(upg)["hooks"].values() for g in ev for h in g["hooks"]]
+        check("upgrade: plain `python3` entries from an earlier install are replaced, the user's own kept",
+              "python3 ~/.claude/hooks/groundwork_telemetry.py" not in ucmds and "mine.sh" in ucmds
+              and len([c for c in ucmds if c != "mine.sh"]) == 16, ucmds)
+        trial = tmp / "trial cfg"
+        tset = tmp / "trial.json"
+        tset.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "python3 ~/.claude/hooks/groundwork_telemetry.py"},
+            {"type": "command", "command": "mine.sh"}]}]},
+            "statusLine": {"type": "command", "command": "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"}}))
+        run_script(MERGE, args=[str(tset)], env={"CLAUDE_CONFIG_DIR": str(trial)})
+        tdata = load(tset)
+        tcmds = [h["command"] for ev in tdata["hooks"] for g in tdata["hooks"][ev] for h in g["hooks"]]
+        ours = [c for c in tcmds if c != "mine.sh"]
+        check("other config dir: sixteen entries, each naming it (quoted)",
+              len(ours) == 16 and all(c.startswith(f"python3 -I -S {shlex.quote(str(trial))}/hooks/") for c in ours),
+              tcmds)
+        check("other config dir: entries naming ~/.claude removed, the user's own hook kept",
+              not any("~/.claude" in c for c in tcmds) and tcmds.count("mine.sh") == 1, tcmds)
+        check("other config dir: statusLine moved to its own script",
+              tdata["statusLine"]["command"].startswith(f"python3 -I -S {shlex.quote(str(trial))}/"),
+              tdata["statusLine"])
+        run_script(UNMERGE, args=[str(tset)], env={"CLAUDE_CONFIG_DIR": str(trial)})
+        left = [h["command"] for ev in load(tset).get("hooks", {}).values() for g in ev for h in g["hooks"]]
+        check("other config dir: unmerge removes its entries, keeps the user's", left == ["mine.sh"], left)
         check("fresh: SessionStart entry has a timeout", data["hooks"]["SessionStart"][0]["hooks"][0].get("timeout") == 10, json.dumps(data["hooks"]["SessionStart"]))
         tel = [g for ev in ("PostToolUse", "PostToolUseFailure") for g in data["hooks"][ev] if "telemetry" in g["hooks"][0]["command"]]
         check("fresh: telemetry PostToolUse/PostToolUseFailure fire on every tool (empty matcher) with a short timeout",

@@ -286,7 +286,7 @@ def _jira_eod_prompt(rc: dict, dry_run: bool, offline_work: str) -> str:
         f"professionally, only if it's genuinely relevant:\n{offline_work}\n"
         if offline_work else ""
     )
-    return f"""You are running Groundwork's Jira end-of-day routine, a scheduled Routine (not an interactive session) — see rules/task-routing.md's Playbook/Routine distinction and engineering-workflow.md's evidence and completion rules, which still apply.
+    return f"""You are running Groundwork's Jira end-of-day routine, a scheduled Routine (not an interactive session) — rules/core-contract.md and rules/evidence-policy.md still apply: report only what tool output shows.
 
 Configured scope (do not go outside it, and do not ask the user to restate it — this was configured once during setup): Jira site {site}, identity {identity}, scope: {scope_desc}.
 
@@ -345,7 +345,7 @@ def _weekly_status_prompt(rc: dict) -> str:
     body = [
         "You are running Groundwork's weekly status routine, a scheduled Routine (not an interactive session).",
         f"Configured scope (set once during setup, not re-asked here): {'; '.join(parts)}. Do not pull in unrelated projects or repositories simply because they happen to be accessible.",
-        "Using engineering-workflow.md §3's own completion-facts model (code written, tests run, independent review, merged, deployed, live validated — plus completed/in-progress/blocked), summarize the in-scope repository's status from real evidence: git history, PR state, OpenSpec task progress, test results, review outcomes, deployment/runtime validation actually observed.",
+        "Using the completion facts of evidence-policy.md §6 (code written, tests run, independent review, merged, deployed, live validated — plus completed/in-progress/blocked), summarize the in-scope repository's status from real evidence: git history, PR state, OpenSpec task progress, test results, review outcomes, deployment/runtime validation actually observed.",
         "Cover: completed, in progress, blocked, decisions made, next actions. Do not invent status for anything you lack evidence for — state it as unknown rather than guessing. Merged is not deployed; deployed is not runtime-validated; keep those distinctions exact.",
     ]
     if jira_projects:

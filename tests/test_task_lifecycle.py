@@ -77,6 +77,11 @@ class Env:
         self.cfg.mkdir(parents=True)
         self.env = {**os.environ, **GIT_ENV, "CLAUDE_CONFIG_DIR": str(self.cfg)}
         self.env.pop("GROUNDWORK_TASK_GATE", None)
+        # these tests cover authorization and evidence, not the task contract (tests/test_core_layer_scenarios.py):
+        # in the hook process the contract gate is switched off, so its denial never pre-empts the check under test;
+        # the task CLI ignores that switch, so prompt() gives every new task a valid contract whose one check is the
+        # declared verification command
+        self.env["GROUNDWORK_CONTRACT"] = "off"
 
     def hook(self, payload: dict, extra_env: dict | None = None) -> dict | None:
         r = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
@@ -89,7 +94,21 @@ class Env:
                               timeout=120, env=self.env)
 
     def prompt(self, repo: Path, text: str):
-        return self.hook({"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": "s1", "prompt": text})
+        out = self.hook({"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": "s1", "prompt": text})
+        self._with_cfg(lambda: self._contracts(repo))
+        return out
+
+    def _contracts(self, repo: Path) -> None:
+        root = gt.repo_root(repo)
+        for t in gt.open_tasks(root) if root else []:
+            path = gt.contract_path(root, t["key"])
+            if path.is_file() and "<exact quote>" in path.read_text():
+                path.write_text(
+                    f"# Contract: {t['key']} fixture\nSource: owner prompt\nTarget: repository fixture\nRisk: high\n\n"
+                    "## Requirements\n- R1: \"do the work\" — owner prompt\n\n## Open questions\n- none\n\n"
+                    "## Prior work\n- fixture only — `git ls-files`\n\n## Verified inputs\n- none\n\n"
+                    "## Plan\n- S1 [R1]: change infra/ tests/ hooks/ src/ scripts/ README.md main.tf app.py — CHECK: "
+                    f"`{VERIFY}` — EXPECT: the tests pass\n\n## Approvals\n- none\n")
 
     def pre(self, repo: Path, tool: str, tool_input: dict, **extra):
         return self.hook({"hook_event_name": "PreToolUse", "cwd": str(repo), "session_id": "s1", "tool_name": tool,
@@ -641,9 +660,10 @@ def test_archive_completes_and_recovery() -> None:
         change = e.task(repo, "COR-124")["change"]
         plan = write_plan(repo, change, "cloudsql")
 
-        # ---- recovery: a new session sees the task, phase, progress, evidence and next action
-        snap = subprocess.run([sys.executable, str(SNAPSHOT)], input=json.dumps({"cwd": str(repo)}), capture_output=True,
-                              text=True, timeout=60, env=e.env)
+        # ---- recovery: the session bound to the task sees its phase, progress, evidence and next action (a session
+        # never bound to it sees only a count: tests/test_core_layer_scenarios.py)
+        snap = subprocess.run([sys.executable, str(SNAPSHOT)], input=json.dumps({"cwd": str(repo), "session_id": "s1"}),
+                              capture_output=True, text=True, timeout=60, env=e.env)
         text = json.loads(snap.stdout)["hookSpecificOutput"]["additionalContext"] if snap.stdout.strip() else ""
         check("session snapshot lists the open task with phase, progress, evidence and next action",
               "open tasks" in text and "COR-124 [implementing 0/2]" in text and "evidence: verify 0/1 passed" in text
@@ -694,6 +714,7 @@ def test_archive_completes_and_recovery() -> None:
         (plan4 / "design.md").write_text("## Verification\n\n- `psql -h db -c 'select 1'`\n")
         tick_all(plan4)
         ctx = context(e.ran(repo, "psql -h db -c 'select 1'"))
+        e.ran(repo, VERIFY)  # the contract's plan check (prompt() writes it); 2.8 completion needs it passing
         e.reviewed(repo, REVIEW_OK)
         out = e.cli(repo, "complete", "COR-127")
         check("review MUST FIX 1: a declared verification that is itself sensitive counts once authorized and run",
@@ -723,9 +744,15 @@ def test_tracking_and_boundaries() -> None:
         ctx = context(e.prompt(a, "COR-200: fix the typo in the README"))
         check("STANDARD task recorded with a one-line instruction", "recorded COR-200 (STANDARD)" in ctx, ctx)
         check("question: nothing recorded", e.prompt(a, "how does terraform state locking work?") is None)
-        check("keyless STANDARD request: not tracked", e.prompt(a, "fix the typo in the docs") is None and not e.ledgers("GW-*.json"))
+        check("keyless STANDARD request: no new task (it continues the session's open task)",
+              e.prompt(a, "fix the typo in the docs") is not None and not e.ledgers("GW-*.json"))
         out = e.cli(a, "complete", "COR-200")
-        check("STANDARD completes on request", out.returncode == 0 and e.task(a, "COR-200")["state"] == "complete", out.stdout + out.stderr)
+        check("STANDARD with a contract does not complete before its plan check ran", out.returncode == 1
+              and "plan step S1" in out.stderr, out.stdout + out.stderr)
+        e.ran(a, VERIFY)
+        out = e.cli(a, "complete", "COR-200")
+        check("STANDARD completes on request once its plan check passed",
+              out.returncode == 0 and e.task(a, "COR-200")["state"] == "complete", out.stdout + out.stderr)
 
         # ---- escalation
         e.prompt(a, "COR-201: rename the helper module")
@@ -734,10 +761,12 @@ def test_tracking_and_boundaries() -> None:
         check("an open STANDARD task asked to do MATERIAL work becomes MATERIAL with its own change",
               t["tier"] == "MATERIAL" and bool(t.get("change")) and "now tracks COR-201 as a MATERIAL task" in ctx, ctx[:300])
 
-        # ---- keyless MATERIAL with nothing open -> GW key
+        # ---- keyless work with nothing open: a Request unless it starts with `task:` (then a GW key)
         e.cli(a, "cancel", "COR-201")
         e.prompt(a, "Deploy a Redis cache to the production GCP project")
-        check("keyless MATERIAL work gets a GW key", len(e.ledgers("GW-1.json")) == 1)
+        check("keyless MATERIAL wording without `task:` is a Request: no GW key", not e.ledgers("GW-*.json"))
+        e.prompt(a, "task: Deploy a Redis cache to the production GCP project")
+        check("a `task:` prompt gets a GW key", len(e.ledgers("GW-1.json")) == 1)
         e.cli(a, "cancel", "GW-1")
 
         # ---- cancel and reopen
