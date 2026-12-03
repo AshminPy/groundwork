@@ -334,7 +334,7 @@ groundwork/
 │   ├── groundwork_session_snapshot.py injects a deterministic repo snapshot (+ investigation continuity, harness version, profile) at session start
 │   ├── groundwork_telemetry.py        Stop: one schema-2 JSONL record per tool-using task (observed vs declared); PostToolUse/PostToolUseFailure: one minimal per-tool-call record (tool, category, success) to a sibling file — both fail-open
 │   ├── groundwork_task_gate.py        task tracking: intake on each prompt, Claude Code's permission prompt before sensitive actions, evidence recording
-│   ├── groundwork_reply_check.py      UserPromptSubmit: reply-format reminder; Stop: asks once for a missing result, Evidence section or metadata line
+│   ├── groundwork_reply_check.py      UserPromptSubmit: reply-format reminder; Stop: asks once for missing evidence or an unresolved citation; format gaps are a non-blocking note
 │   ├── groundwork_brief.py            per-branch task brief and append-only decision log: reloaded at SessionStart, saved at PreCompact and Stop
 │   ├── groundwork_gateway_guard.py    PreToolUse(Bash): denies direct kubectl / helm / flux writes, points to the gateway (shipped, not yet registered)
 │   ├── groundwork_engine.py           workflow state engine and the `groundwork workflow` CLI; not a hook itself

@@ -183,9 +183,19 @@ def test_stop_hook() -> None:
         base = {"hook_event_name": "Stop", "transcript_path": str(transcript(tmp, ["Bash"])), "stop_hook_active": False}
         r = run({**base, "last_assistant_message": "Done."})
         out = json.loads(r.stdout) if r.stdout.strip() else {}
-        check("tool turn missing parts is asked once (block)", out.get("decision") == "block", r.stdout)
-        check("reason names the missing parts",
+        check("format-only gaps do not block", out.get("decision") is None, r.stdout)
+        check("format-only gaps are shown as a note naming them",
+              all(w in out.get("systemMessage", "") for w in ("Harness metadata ·", "`Evidence` section", "not blocking")), r.stdout)
+        r = run({**base, "last_assistant_message": "Done."}, {"GROUNDWORK_REPLY_CHECK": "strict"})
+        out = json.loads(r.stdout) if r.stdout.strip() else {}
+        check("strict mode blocks on format gaps", out.get("decision") == "block", r.stdout)
+        check("strict reason names the missing parts",
               all(w in out.get("reason", "") for w in ("Harness metadata ·", "`Evidence` section")), out.get("reason", ""))
+        edited = {**base, "transcript_path": str(transcript(tmp, ["Edit"], name="edit.jsonl"))}
+        r = run({**edited, "last_assistant_message": "Changed the file."})
+        out = json.loads(r.stdout) if r.stdout.strip() else {}
+        check("file change without evidence still blocks", out.get("decision") == "block" and "link or file:line" in out.get("reason", ""), r.stdout)
+        check("evidence block does not ask for format items", "Harness metadata ·" not in out.get("reason", ""), out.get("reason", ""))
         r = run({**base, "last_assistant_message": FULL})
         check("complete reply: no output", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
         r = run({**base, "stop_hook_active": True, "last_assistant_message": "Done."})
@@ -239,7 +249,7 @@ def test_stop_without_transcript() -> None:
         tool("s1", now)
         r = run(stop, env)
         out = json.loads(r.stdout) if r.stdout.strip() else {}
-        check("a tool call since the prompt, missing parts: asked once", out.get("decision") == "block", r.stdout)
+        check("a tool call since the prompt, format gaps: noted, not blocked", out.get("decision") is None and "not blocking" in out.get("systemMessage", ""), r.stdout)
         r = run({**stop, "last_assistant_message": FULL}, env)
         check("complete reply: no output", r.stdout.strip() == "", r.stdout)
         r = run({**stop, "stop_hook_active": True}, env)

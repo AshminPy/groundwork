@@ -27,9 +27,11 @@ groundwork doctor    # Groundwork's own install check
 In a git repo, ask for something that runs a command, for example "run `git status` and tell me the branch in one
 word".
 
-Pass: if the first reply lacks an `Evidence` section, the `Harness metadata · …` line, or (when files changed) a
-reference, Claude adds them in one follow-up. The app shows this as "Stop hook error"; that is Claude Code's label for any Stop-hook request. A plain
-question with no tools ("what is 2+2?") gets no follow-up. Off switch: `GROUNDWORK_REPLY_CHECK=off`.
+Pass: if files changed and the reply cites no reference in an `Evidence` section, or a cited repository path or line
+does not resolve, Claude fixes it in one follow-up. The app shows this as "Stop hook error"; that is Claude Code's label for any Stop-hook request.
+A missing result line, `Evidence` heading or `Harness metadata · …` line only shows a "format only, not blocking" note.
+A plain question with no tools ("what is 2+2?") gets nothing. Switches: `GROUNDWORK_REPLY_CHECK=strict` also blocks on
+the format items; `GROUNDWORK_REPLY_CHECK=off` disables the check.
 
 ## 2. Usage visibility (feature 2)
 

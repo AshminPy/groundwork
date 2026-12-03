@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Lighter sessions** (VERIFIED by tests). The reply check no longer spends a model turn on presentation: a missing
+  result line, `Evidence` heading after Bash, or metadata line is shown to the user as a non-blocking note. Evidence
+  gaps after a file change and unresolved citations still block once. `GROUNDWORK_REPLY_CHECK=strict` restores the
+  old behaviour. `rules/engineering-workflow.md` keeps every rule but states builder personas, capability resolution
+  and investigation continuity in short form (about 4.7 KB less loaded into every session); the full text moved to
+  [docs/WORKFLOW-DETAIL.md](docs/WORKFLOW-DETAIL.md).
+
 ## 2.7.0 — 2026-12-01
 
 Groundwork 2.7.0 lets Claude work through a task without stopping the owner for routine commands, while keeping a

@@ -25,8 +25,11 @@ final reply (`last_assistant_message`) must have:
     that name. Absolute, `~/` and URL paths, and paths whose top directory is not in the repository,
     are not checked, so citations of other checkouts or illustrative paths never block
     (openspec/changes/harden-autonomy-evidence-review, evidence-validation).
-If anything is missing it returns `decision: "block"` once, naming the missing parts; Claude
-then adds them. It never asks twice: when `stop_hook_active` is true (Claude is already
+Blocking is kept for evidence: a missing Evidence reference after a file change, and a citation that
+does not resolve, return `decision: "block"` once, naming the problem; Claude then fixes it. The
+other three checks (result first, an Evidence heading after Bash, the metadata line) are presentation:
+they are reported to the user as a `systemMessage` and never cost another model turn.
+GROUNDWORK_REPLY_CHECK=strict blocks on those too. It never asks twice: when `stop_hook_active` is true (Claude is already
 continuing because of a Stop hook) it does nothing, so it cannot loop
 (code.claude.com/docs/en/hooks, Stop input). Chat turns with no tool use are never touched.
 
@@ -53,6 +56,7 @@ except Exception:
 BOOKKEEPING = {"ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}
 BOOKKEEPING_PREFIXES = ("mcp__ccd_turn__",)
 FILE_CHANGING = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+COSMETIC = ("explanation", "technical_details", "metadata")  # presentation only: reported, not blocked
 
 HEADING = r"^[ \t]*(?:#{{1,6}}[ \t]*)?\**[ \t]*(?:{name})[ \t]*\**[ \t]*:?[ \t]*\**[ \t]*$"
 TECH_HEAD = re.compile(HEADING.format(name=r"Technical details"), re.MULTILINE | re.IGNORECASE)
@@ -72,7 +76,7 @@ REMINDER = (
     "`Evidence` heading with 1-4 bullets (command, file:line, URL) when tools ran; `Next:` only when needed; "
     "and one last line `Harness metadata · Groundwork <version> · <PLAYBOOK> · <execution> · evidence: <types> · validation: <state>`. "
     "About 10 lines unless the user asks for details. Any playbook format below collapses into this shape. "
-    "A Stop hook checks this and asks once if a part is missing."
+    "A Stop hook asks once when evidence is missing or a citation does not resolve."
 )
 MISSING_TEXT = {
     "explanation": "a plain-language result first (the reply opens with a section heading instead)",
@@ -262,7 +266,13 @@ def on_stop(data: dict) -> None:
         cited = citation_problems(text, str(data.get("cwd") or "")) if real_tools(tools) else []
     except Exception:
         cited = []  # the citation check must never break the format check
+    strict = os.environ.get("GROUNDWORK_REPLY_CHECK", "").lower() == "strict"
+    cosmetic = [] if strict else [m for m in missing if m in COSMETIC]
+    missing = [m for m in missing if m not in cosmetic]
     if not missing and not cited:
+        if cosmetic:
+            note = "; ".join(MISSING_TEXT[m] for m in cosmetic)
+            print(json.dumps({"systemMessage": f"Groundwork reply check (format only, not blocking): missing {note}."}))
         return
     reason = "Groundwork reply check: "
     if missing:
