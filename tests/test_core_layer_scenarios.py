@@ -628,9 +628,38 @@ def test_session_bound_context() -> None:
     finish()
 
 
+def test_done_claim_after_shell_only_change() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        env = Env(base)
+        repo = make_repo(base, "fixture")
+        env.gate("UserPromptSubmit", repo, prompt=f"{KEY}: add the proxy host config file")
+        env.contract(repo).write_text(contract_text())
+        cmd = "sed -i '' s/proxy/PROXY/ infra/main.tf"
+        env.shell(repo, cmd, lambda: (repo / "infra" / "main.tf").write_text("# PROXY host\n"), "c1")
+        tp = transcript(base / "t.jsonl", "go", [("Bash", {"command": cmd}, True, "")], repo)
+        for text in ("Fixed.", "Done."):
+            out = stop(env, repo, text, tp)
+            check(f"'{text}' after a shell-only code change with no check run is blocked",
+                  (out or {}).get("decision") == "block", out)
+        env.ran(repo, "git status --short")
+        tp2 = transcript(base / "t2.jsonl", "go", [("Bash", {"command": cmd}, True, ""),
+                                                   ("Bash", {"command": "git status --short"}, True, "")], repo)
+        out = stop(env, repo, "Fixed.", tp2)
+        check("'Fixed.' passes once the plan check passed on the current code", (out or {}).get("decision") is None,
+              out)
+        repo2 = make_repo(base, "clean")
+        env.gate("UserPromptSubmit", repo2, session="s2", prompt="COR-901: tidy the proxy notes")
+        tp3 = transcript(base / "t3.jsonl", "go", [("Bash", {"command": "ls"}, True, "")], repo2)
+        out = stop(env, repo2, "Fixed.", tp3, session="s2")
+        check("'Fixed.' with no code change by the Task is not a claim to prove", (out or {}).get("decision") is None,
+              out)
+    finish()
+
+
 if __name__ == "__main__":
     for fn in (test_contract_gate_and_retier, test_claims_and_citations, test_reviewer_read_only_and_docs_fingerprint,
-               test_session_bound_context, test_fix_round_gaps):
+               test_session_bound_context, test_fix_round_gaps, test_done_claim_after_shell_only_change):
         try:
             fn()
         except AssertionError:

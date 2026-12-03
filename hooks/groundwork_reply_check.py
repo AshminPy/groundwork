@@ -419,6 +419,16 @@ def code_verified(tests_only: bool) -> bool:
     return False
 
 
+def task_code_changed() -> bool:
+    """A session Task's repository holds code changes the Task made, by any tool (owner work in progress, pulls,
+    documentation and openspec/ excluded)."""
+    try:
+        import groundwork_tasks as gt
+        return any(gt.changed_files(root, task) for root, task in gt.session_tasks(SESSION["id"]))
+    except Exception:
+        return False  # the ledger cannot be read: the transcript evidence stands (fail-open, as code_verified)
+
+
 def _plan_check_commands() -> set[str]:
     """CHECK commands of the session's tasks' contracts (whitespace-normalised)."""
     try:
@@ -547,7 +557,7 @@ def claim_problems(text: str, events: list[dict], cwd: str) -> list[str]:
                        and (real_test(ev["input"]["command"]) or " ".join(ev["input"]["command"].split()) in checks)
                        for i, ev in enumerate(events)):
                 why = "no test or contract plan check succeeded after the last code change in this session"
-            elif last_edit >= 0 and not code_verified(tests_only=False):
+            elif (last_edit >= 0 or task_code_changed()) and not code_verified(tests_only=False):
                 why = "no passing test run or plan check was recorded on the current code (it changed after them)"
         elif kind == "verified":
             last_edit = max((i for i, ev in enumerate(events) if _code_edit(ev, cwd)), default=-1)
