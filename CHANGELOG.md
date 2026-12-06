@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Groundwork 2.6 reliability baseline (OpenSpec change `fix-2-6-hook-health`). The version number and release form are not decided yet.
+
+- Fix: hooks and the `groundwork` CLI crashed at import under Python 3.9, the `python3` the desktop app finds first on macOS. The task gate then exited 0, so it applied no gate. Every hook and script now loads under 3.9.
+- Setup, install and `groundwork update` find a Python 3.10+ automatically (`scripts/lib/python.sh`) and write its absolute path into every hook command and the CLI. Hook commands also name a non-default `CLAUDE_CONFIG_DIR`.
+- Mandatory controls fail closed: the PreToolUse push guard and task gate carry `onFailure: "block"` (Claude Code ≥ 2.1.295), and the Stop review gate has a shell fallback that blocks. In-hook paths that used to exit 0 now block (task-gate import failure; unreadable transcript, fingerprint or commit in the review checks).
+- The mandatory controls run through `hooks/groundwork_guard.py`: a control that prints output that is not a JSON object now blocks the tool call (PreToolUse push guard and task gate) or finishing (Stop review gate). `onFailure` does not cover that case.
+- An install into a config directory other than `~/.claude` changes nothing outside it: no shell rc, plugin, global npm or launchd change; scheduled job files stay in the profile; backups go to `<config dir>-backups`.
+- Advisory hooks (snapshot, brief, telemetry, reply check) report a failure with a non-blocking exit 1 instead of hiding it.
+- New hook health check (`hooks/groundwork_health.py`): runs every registered Groundwork hook as Claude Code does, warns at session start only when something is wrong, and adds a "Hook health" row to `groundwork doctor`.
+- Upgrade replaces Groundwork hook entries from earlier releases; uninstall removes them in every form.
+- Known limit: Claude Code honours at most 8 consecutive Stop blocks, and a Stop hook that times out makes no decision.
+
 ## 2.6.0 — 2026-11-19
 
 Groundwork 2.6.0 binds independent review to the exact code it covered, checks it again in CI, checks cited files

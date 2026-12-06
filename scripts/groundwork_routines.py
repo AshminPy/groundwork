@@ -41,6 +41,7 @@ retrieve with `latest <name>`. Telemetry stays metadata-only, exactly as before.
 Disable a specific routine with GROUNDWORK_ROUTINES_<NAME>=off. Disable the whole subsystem with
 GROUNDWORK_ROUTINES=off. Path override: GROUNDWORK_ROUTINES_TELEMETRY_PATH.
 """
+from __future__ import annotations
 import argparse
 import json
 import os

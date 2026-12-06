@@ -26,6 +26,7 @@ unmerge unchanged.
 
 Usage: python3 unmerge_settings.py [--agent-teams] [path to settings.json]
 """
+from __future__ import annotations
 import json
 import os
 import sys
@@ -49,6 +50,7 @@ from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
     TASK_GATE_CMD,
     TASK_GATE_EVENTS,
     drop_command,
+    groundwork_script,
     TELEMETRY_CMD,
     ownership_path,
     parse_args,
@@ -71,20 +73,20 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
     removed: list = []
 
     hooks = data.get("hooks", {})
-    remove_hook(hooks, "PreToolUse", PUSH_CMD, removed)
-    remove_hook(hooks, "Stop", REVIEW_CMD, removed)
-    remove_hook(hooks, "Stop", TELEMETRY_CMD, removed)
-    remove_hook(hooks, "PostToolUse", TELEMETRY_CMD, removed)
-    remove_hook(hooks, "PostToolUseFailure", TELEMETRY_CMD, removed)
-    remove_hook(hooks, "SessionStart", SNAPSHOT_CMD, removed)
-    for event, _matcher, _timeout, _message in TASK_GATE_EVENTS:
-        remove_hook(hooks, event, TASK_GATE_CMD, removed)
-    for event in RETIRED_TASK_GATE_EVENTS:
-        remove_hook(hooks, event, TASK_GATE_CMD, removed)
-    for event, _timeout, _message in REPLY_CHECK_EVENTS:
-        remove_hook(hooks, event, REPLY_CHECK_CMD, removed)
-    for event, _timeout, _message in BRIEF_EVENTS:
-        remove_hook(hooks, event, BRIEF_CMD, removed)
+    # Every entry that runs a Groundwork hook script, whatever interpreter, config prefix or event it was written
+    # with, so entries from earlier releases are removed too.
+    for event in list(hooks):
+        groups = hooks.get(event)
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            for h in list(group.get("hooks", [])):
+                if groundwork_script(h.get("command")):
+                    group["hooks"].remove(h)
+                    removed.append(f"hooks.{event}: {h.get('command')}")
+        hooks[event] = [g for g in groups if g.get("hooks")]
+        if not hooks[event]:
+            del hooks[event]
     if "hooks" in data and not data["hooks"]:
         del data["hooks"]
 

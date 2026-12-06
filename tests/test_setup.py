@@ -179,7 +179,7 @@ def test_setup() -> None:
         bk2 = b.backup_dirs()
         check("repeated setup: exits 0, second backup added, first backup intact", r2.returncode == 0 and len(bk2) == 2 and (bk2[0] / "claude" / "my-notes.md").read_text() == "mine\n", r2.stdout[-400:])
         hooks = [h["command"] for ev in b.settings()["hooks"].values() for g in ev for h in g["hooks"]]
-        check("repeated setup: idempotent settings (15 hook entries once, profile kept)", len(hooks) == 15 and b.settings()["env"]["GROUNDWORK_PROFILE"] == "personal" and json.loads((b.cfg / "groundwork" / "report.json").read_text())["schedule"] == "monthly")
+        check("repeated setup: idempotent settings (16 hook entries once, profile kept)", len(hooks) == 16 and b.settings()["env"]["GROUNDWORK_PROFILE"] == "personal" and json.loads((b.cfg / "groundwork" / "report.json").read_text())["schedule"] == "monthly")
 
         # ---- agent teams enabled; yearly + disabled schedules; other profile via prompt
         c = Box(tmp / "c")
@@ -364,7 +364,7 @@ def test_setup() -> None:
         k.run("--non-interactive", "--profile", "work")
         r = k.run("--uninstall")
         check("uninstall: delegates to uninstall.sh (exit 0)", r.returncode == 0, r.stdout[-400:] + r.stderr[-300:])
-        check("uninstall: Groundwork removed, telemetry and reports kept, user files kept", not (k.cfg / "groundwork" / "playbooks").exists() and not (k.cfg / "groundwork" / "bin").exists() and not (k.cfg / "rules" / "groundwork").exists() and (k.cfg / "groundwork" / "telemetry" / "events.jsonl").is_file() and (k.cfg / "groundwork" / "reports" / "dashboard.html").is_file() and (k.cfg / "my-notes.md").is_file())
+        check("uninstall: Groundwork removed, telemetry and reports kept, user files kept", not (k.cfg / "groundwork" / "playbooks").exists() and not (k.cfg / "groundwork" / "bin").exists() and not (k.cfg / "rules" / "groundwork").exists() and not (k.cfg / "hooks" / "groundwork_health.py").exists() and (k.cfg / "groundwork" / "telemetry" / "events.jsonl").is_file() and (k.cfg / "groundwork" / "reports" / "dashboard.html").is_file() and (k.cfg / "my-notes.md").is_file())
         check("uninstall: profile env and hooks unmerged, user env kept", "GROUNDWORK_PROFILE" not in k.settings().get("env", {}) and k.settings()["env"]["KEEP"] == "1" and not any("groundwork" in h["command"] for ev in k.settings().get("hooks", {}).values() for g in ev for h in g["hooks"]))
 
         # ---- paths with spaces
@@ -385,7 +385,8 @@ def test_verify_reports_ecc_version() -> None:
         return
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
-        a = Box(tmp / "a")
+        # Config dir = $HOME/.claude: the default profile, the only one that installs and verifies ECC.
+        a = Box(tmp / "a", name="home/.claude")
         r = a.run("--non-interactive", "--profile", "work")
         check("setup for ECC-version test exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
 
@@ -668,9 +669,83 @@ def test_profile_driven_wizard_fires_on_both_entry_points() -> None:
     finish()
 
 
+def test_isolated_profile_changes_nothing_outside() -> None:
+    """An install into a config dir other than $HOME/.claude leaves $HOME (shell rc files, ~/.claude, LaunchAgents,
+    backups), plugins, global npm packages and launchd alone, for setup.sh, install.sh and uninstall.sh."""
+    print("isolated profile: setup/install/uninstall change nothing outside the config dir")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        home = tmp / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / "settings.json").write_text('{"permissions": {"deny": ["Bash(rm -rf *)"]}}\n')
+        (home / ".bashrc").write_text("# my bashrc\nexport A=1\n")
+        (home / ".zshrc").write_text("# my zshrc\n\n# >>> groundwork CLI PATH (added by Groundwork's install.sh) >>>\n"
+                                     "[ -f \"$HOME/.claude/groundwork/env\" ] && . \"$HOME/.claude/groundwork/env\"\n"
+                                     "# <<< groundwork CLI PATH <<<\n")
+        (home / ".profile").write_text("# my profile\n")
+        cfg = tmp / "isolated-profile"
+        log = tmp / "calls.log"
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        stubs = {
+            "claude": 'case "$1" in --version) echo "2.1.316 (Claude Code)";; plugin) echo "claude $*" >> "%s"; echo "no plugins";; *) exit 0;; esac',
+            "openspec": 'echo "openspec $*" >> "%s"; case "$1" in --version) echo "1.13.2";; esac; exit 0',
+            "npm": 'echo "npm $*" >> "%s"; exit 0',
+            "launchctl": 'echo "launchctl $*" >> "%s"; exit 0',
+            # gh is stubbed so the real CLI does not create its own state files in the empty test HOME.
+            "gh": 'echo "gh $*" >> "%s"; exit 1',
+        }
+        for name, body in stubs.items():
+            (bin_dir / name).write_text("#!/usr/bin/env bash\n" + body % log + "\n")
+            os.chmod(bin_dir / name, 0o755)
+
+        def snapshot() -> dict:
+            return {str(f.relative_to(home)): f.read_bytes() for f in sorted(home.rglob("*")) if f.is_file()}
+
+        before = snapshot()
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("GROUNDWORK_NO_LAUNCHCTL", "GROUNDWORK_LAUNCH_AGENTS_DIR", "GROUNDWORK_BACKUP_DIR",
+                            "GROUNDWORK_INSTALLER", "GROUNDWORK_UNINSTALLER")}
+        env.update(PATH=f"{bin_dir}:{os.environ['PATH']}", HOME=str(home), CLAUDE_CONFIG_DIR=str(cfg),
+                   NODE_USE_SYSTEM_CA="0", GROUNDWORK_SETUP_SKIP_TESTS="1", GROUNDWORK_OS="darwin")
+        r = subprocess.run(["bash", str(SETUP), "--non-interactive", "--profile", "work", "--schedule", "weekly"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        check("isolated setup: exits 0", r.returncode == 0, r.stdout[-1200:] + r.stderr[-600:])
+        check("isolated setup: says what it leaves unchanged", "Isolated profile" in r.stdout, r.stdout[-1200:])
+        check("isolated setup: hooks installed in the config dir", (cfg / "hooks" / "groundwork_guard.py").is_file())
+        calls = log.read_text() if log.exists() else ""
+        changing = [c for c in calls.splitlines()
+                    if c.startswith(("npm", "launchctl", "openspec config", "claude plugin install",
+                                     "claude plugin marketplace"))]
+        check("isolated setup: no plugin install, npm, openspec config or launchctl call", changing == [], calls)
+        check("isolated setup: verification passes (ECC reported as skipped)",
+              "Overall             PASS" in r.stdout and "ECC                 SKIPPED" in r.stdout, r.stdout[-1500:])
+        check("isolated setup: $HOME unchanged (rc files, ~/.claude, no LaunchAgents, no ~/.claude-backups)",
+              snapshot() == before and not (home / "Library").exists() and not (home / ".claude-backups").exists(),
+              sorted(set(snapshot()) ^ set(before)))
+        check("isolated setup: weekly job written inside the config dir only",
+              len(list((cfg / "groundwork" / "launchagents").glob("*.plist"))) == 1)
+        check("isolated setup: backups kept beside the config dir",
+              any((tmp / "isolated-profile-backups").glob("groundwork-*")))
+        r = subprocess.run(["bash", str(cfg / "groundwork" / "bin" / "setup.sh"), "--doctor"], capture_output=True,
+                           text=True, env=env, timeout=120)
+        check("installed setup.sh --doctor runs (groundwork doctor / rollback use it)",
+              "Overall             PASS" in r.stdout and "No such file" not in r.stderr, r.stdout[-800:] + r.stderr[-400:])
+
+        r = subprocess.run(["bash", str(REPO_ROOT / "uninstall.sh")], capture_output=True, text=True, env=env,
+                           timeout=120)
+        check("isolated uninstall: exits 0", r.returncode == 0, r.stdout[-800:] + r.stderr[-400:])
+        calls = log.read_text() if log.exists() else ""
+        check("isolated uninstall: no launchctl call", "launchctl" not in calls, calls)
+        check("isolated uninstall: $HOME unchanged, including the default profile's rc block", snapshot() == before,
+              sorted(set(snapshot()) ^ set(before)))
+        check("isolated uninstall: its own job file removed",
+              not list((cfg / "groundwork" / "launchagents").glob("*.plist")))
+
+
 if __name__ == "__main__":
     for t in (test_setup, test_verify_reports_ecc_version, test_capabilities_and_routines, test_routine_configuration_wizard,
-              test_profile_driven_wizard_fires_on_both_entry_points):
+              test_profile_driven_wizard_fires_on_both_entry_points, test_isolated_profile_changes_nothing_outside):
         try:
             t()
         except AssertionError:

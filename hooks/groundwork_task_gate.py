@@ -12,12 +12,14 @@
   PostToolUseFailure   operations, and completion when the change is archived natively
 
 No approval codes, no scope gate: plans and implementation can be revised at any time. Fail-open: an unreadable
-input or a missing module never blocks work; an internal error while checking a command asks the user.
+input never blocks work; an internal error while checking a command asks the user, and a missing module or
+any other failure on PreToolUse fails the hook, which blocks the call.
 Kill switch: GROUNDWORK_TASK_GATE=off in settings.json env.
 
 Not a sandbox (docs/TASK-LIFECYCLE.md): programs such as Python are not inspected; shell commands and scripts run
 directly are.
 """
+from __future__ import annotations
 import fnmatch
 import json
 import os
@@ -27,26 +29,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    import groundwork_tasks as gt
-except Exception:  # partial install: fail open
-    sys.exit(0)
-try:
-    from require_material_review import is_review_call, parse_review_result  # reused, not copied
-except Exception:
-    pr_review_problem = None
-
-    def is_review_call(name, tool_input):
-        target = " ".join(str((tool_input or {}).get(f, "") or "") for f in ("subagent_type", "name"))
-        return name in ("Agent", "Task") and re.search(r"(?<![a-zA-Z])review", target, re.I) is not None
-
-    def parse_review_result(text):
-        return {}
-else:
-    try:
-        from require_material_review import pr_review_problem
-    except Exception:
-        pr_review_problem = None
+# A missing or broken sibling module is an exception here, so the hook fails: Claude Code blocks the PreToolUse call
+# (its entry has onFailure "block") and reports the failure on the other events.
+import groundwork_tasks as gt  # noqa: E402
+from require_material_review import is_review_call, parse_review_result, pr_review_problem  # noqa: E402
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "NotebookRead", "Grep"}
@@ -286,7 +272,7 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
     command-substitution bodies); the substitutions are what bash would run (see substitutions()).
     - quoted or escaped operator characters are literal (encoded, see _ENCODED); `\⏎` is a line continuation;
     - a `#` that starts a word begins a comment, removed up to (not including) the newline; elsewhere (`a#b`,
-      `a\ #b`, `${x#y}`, `$#`) it is literal;
+      `a\\ #b`, `${x#y}`, `$#`) it is literal;
     - `${…}`, `$((…))` and `((…))` are one word each; `<<<` is a here-string;
     - here-document bodies are taken out of the text (they are data for the command, returned separately so the
       caller can still check them; found by independent review).
@@ -1232,8 +1218,6 @@ def _pr_create(argv: list[str]) -> str | None:
 def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
     """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
     exactly the commit it publishes."""
-    if pr_review_problem is None or not transcript_path:
-        return
     dirs = [cwd]
     for s in segs:
         rev = _pr_create(s["argv"])
@@ -1544,8 +1528,11 @@ def main() -> None:
             on_post(data)
     except SystemExit:
         raise
-    except Exception:
-        sys.exit(0)
+    except Exception as exc:
+        if event == "PreToolUse":
+            raise  # the hook fails and its onFailure "block" stops the call
+        print(f"Groundwork task gate: {event} handling failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 

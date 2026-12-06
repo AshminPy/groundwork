@@ -25,6 +25,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+# shellcheck source=scripts/lib/profile.sh
+source "$HERE/scripts/lib/profile.sh"
+gw_profile_scope
 MERGE_ARGS=()
 for arg in "$@"; do
   case "$arg" in
@@ -36,6 +39,9 @@ done
 
 echo "== Groundwork installer =="
 echo "Target: $CLAUDE_DIR"
+if [ "$GW_ISOLATED" = 1 ]; then
+  echo "Isolated profile: ECC, the OpenSpec CLI, shell rc files and launchd are left unchanged."
+fi
 echo ""
 
 # ---- 0. Preconditions -------------------------------------------------------
@@ -49,11 +55,24 @@ if [ "$NODE_MAJOR" -lt "$NODE_MIN_MAJOR" ] || { [ "$NODE_MAJOR" -eq "$NODE_MIN_M
   exit 1
 fi
 command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found on PATH."; exit 1; }
-command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not found on PATH (Groundwork's own hooks are Python)."; exit 1; }
+# Hook commands and the CLI name a Python 3.10+ interpreter absolutely: Claude Code runs hooks with its own PATH,
+# where `python3` can be an older system Python (macOS: /usr/bin/python3 is 3.9). The rest of this script runs under
+# it too.
+# shellcheck source=scripts/lib/python.sh
+source "$HERE/scripts/lib/python.sh"
+if ! gw_use_python; then
+  echo "ERROR: no Python 3.10+ found (python3 on PATH: $(python3 --version 2>&1 || echo none)). Install one (macOS: brew install python@3.12) or run ./setup.sh, which offers to install it."
+  exit 1
+fi
+trap gw_python_cleanup EXIT
+echo "Hook interpreter: $GROUNDWORK_PYTHON ($("$GROUNDWORK_PYTHON" --version 2>&1))"
 
 CLAUDE_VERSION="$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
 if [ -n "$CLAUDE_VERSION" ]; then
   echo "Claude Code version: $CLAUDE_VERSION (Groundwork requires >= 2.1, matching ECC's own requirement)"
+  if [ "$(printf '%s\n' "$CLAUDE_VERSION" 2.1.295 | sort -V | head -1)" != 2.1.295 ]; then
+    echo "WARNING: Claude Code $CLAUDE_VERSION predates hook onFailure (2.1.295): a mandatory Groundwork control that cannot run will not block. Update Claude Code."
+  fi
 fi
 
 # ---- 1. ECC -------------------------------------------------------------
@@ -65,7 +84,9 @@ fi
 ECC_REF="${GROUNDWORK_ECC_REF:-v2.2.1}"
 echo ""
 echo "-- Installing ECC (github.com/affaan-m/ECC, pinned to $ECC_REF) --"
-if claude plugin list 2>/dev/null | grep -q "ecc@ecc"; then
+if [ "$GW_ISOLATED" = 1 ]; then
+  echo "Skipped: isolated profile (plugins are installed only into the default ~/.claude profile)."
+elif claude plugin list 2>/dev/null | grep -q "ecc@ecc"; then
   echo "ECC already installed — skipping (run 'claude plugin update ecc@ecc' to upgrade within the pinned ref)."
 else
   claude plugin marketplace add "affaan-m/ECC#$ECC_REF"
@@ -75,12 +96,14 @@ fi
 # ---- 2. OpenSpec ----------------------------------------------------------
 echo ""
 echo "-- Installing OpenSpec CLI (github.com/Fission-AI/OpenSpec) --"
-if command -v openspec >/dev/null 2>&1; then
+if [ "$GW_ISOLATED" = 1 ]; then
+  echo "Skipped: isolated profile (global npm packages and their settings are left unchanged)."
+elif command -v openspec >/dev/null 2>&1; then
   echo "OpenSpec already installed ($(openspec --version 2>/dev/null || echo 'version unknown')) — skipping."
 else
   npm install -g @fission-ai/openspec@latest
 fi
-openspec config set telemetry.enabled false >/dev/null 2>&1 || true
+if [ "$GW_ISOLATED" = 0 ]; then openspec config set telemetry.enabled false >/dev/null 2>&1 || true; fi
 
 # ---- 3. Groundwork's own rules and hooks -----------------------------------
 echo ""
@@ -99,7 +122,9 @@ chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/groundwork_task_gate.py \
          "$CLAUDE_DIR"/hooks/groundwork_tasks.py \
          "$CLAUDE_DIR"/hooks/groundwork_reply_check.py \
-         "$CLAUDE_DIR"/hooks/groundwork_brief.py
+         "$CLAUDE_DIR"/hooks/groundwork_brief.py \
+         "$CLAUDE_DIR"/hooks/groundwork_health.py \
+         "$CLAUDE_DIR"/hooks/groundwork_guard.py
 # Earlier builds installed owner commands /gw-approve and /gw-cancel; task tracking no longer uses them.
 rm -f "$CLAUDE_DIR/commands/gw-approve.md" "$CLAUDE_DIR/commands/gw-cancel.md"
 # Health dashboard generator (no server, no LLM): installed beside the playbooks; the configured
@@ -136,8 +161,12 @@ chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_integrations.py"
 # modes (--setup/--configure/--uninstall) depend on $HERE-relative files not copied here and are
 # never invoked from this location.
 cp "$HERE/setup.sh" "$CLAUDE_DIR/groundwork/bin/setup.sh"
+# The installed setup.sh sources scripts/lib/profile.sh relative to itself.
+mkdir -p "$CLAUDE_DIR/groundwork/bin/scripts/lib"
+cp "$HERE/scripts/lib/profile.sh" "$CLAUDE_DIR/groundwork/bin/scripts/lib/profile.sh"
 chmod +x "$CLAUDE_DIR/groundwork/bin/setup.sh"
-cp "$HERE/scripts/groundwork_cli.py" "$CLAUDE_DIR/groundwork/bin/groundwork"
+# The CLI runs under the same interpreter as the hooks, not whichever python3 a later PATH finds first.
+{ printf '#!%s\n' "$GROUNDWORK_PYTHON"; tail -n +2 "$HERE/scripts/groundwork_cli.py"; } > "$CLAUDE_DIR/groundwork/bin/groundwork"
 chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork"
 
 # Version/update lifecycle (Phase 3, openspec/changes/groundwork-update-lifecycle/) — `groundwork
@@ -167,7 +196,9 @@ ENVEOF
 GW_ENV_MARK_BEGIN="# >>> groundwork CLI PATH (added by Groundwork's install.sh) >>>"
 GW_ENV_MARK_END="# <<< groundwork CLI PATH <<<"
 PATH_RC_TOUCHED=()
-for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+GW_RC_FILES=("$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile")
+if [ "$GW_ISOLATED" = 1 ]; then GW_RC_FILES=(); fi  # isolated profile: shell rc files are never edited
+for rc in "${GW_RC_FILES[@]+"${GW_RC_FILES[@]}"}"; do
   if [ -f "$rc" ] && ! grep -qF "$GW_ENV_MARK_BEGIN" "$rc" 2>/dev/null; then
     { echo ""; echo "$GW_ENV_MARK_BEGIN"; echo "[ -f \"$CLAUDE_DIR/groundwork/env\" ] && . \"$CLAUDE_DIR/groundwork/env\""; echo "$GW_ENV_MARK_END"; } >> "$rc"
     PATH_RC_TOUCHED+=("$rc")

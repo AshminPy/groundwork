@@ -18,6 +18,7 @@ set) by install.sh, and made reachable via PATH by the env-script mechanism inst
 up (see merge_settings.py-style additive/idempotent pattern — scripts/groundwork_cli.py itself
 never touches PATH or shell rc files; that is install.sh's job).
 """
+from __future__ import annotations
 import argparse
 import os
 import subprocess

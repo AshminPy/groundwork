@@ -17,6 +17,7 @@ ask the user through Claude Code's own permission prompt (groundwork_task_gate.p
 
 Standard library only. Every git/openspec call has a timeout. CLI: python3 groundwork_tasks.py --help
 """
+from __future__ import annotations
 import argparse
 import contextlib
 import hashlib

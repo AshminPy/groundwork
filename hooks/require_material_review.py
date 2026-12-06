@@ -57,9 +57,11 @@ self-declaration, no findings database. Claude Code itself caps a Stop hook at 8
 consecutive blocks (docs/en/hooks §Stop), so a session can never be trapped; the
 transcript may also lag the in-memory turn, in which case the next Stop sees the call.
 
-Fail-open on any error (missing git, unreadable transcript, no repo): never block a
-session over a broken guard.
+Nothing to gate (no repository, no OpenSpec change, nothing uncommitted) never blocks. Once a complete change is
+found, the gate fails closed: an unreadable transcript or an uncomputable fingerprint blocks, and a crash of the
+hook itself is turned into a block by the shell fallback on its Stop entry (scripts/merge_settings.py).
 """
+from __future__ import annotations
 import json
 import os
 import re
@@ -67,28 +69,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# Imported separately (not one combined try/except): a stale or partially-installed
-# groundwork_shared.py that is missing just one of these two names must not also take down
-# the other — each degrades independently to its own safe fail-open default.
-try:
-    from groundwork_shared import dirty_change_names  # shared with groundwork_session_snapshot.py
-except Exception:
-    # Fail-open: an incomplete/partial install must never crash this hook — no dirty
-    # changes found means no review candidates, the same safe outcome as every other
-    # fail-open path below.
-    def dirty_change_names(cwd: str, base: str | None = None) -> set[str]:
-        return set()
-try:
-    from groundwork_shared import openspec_location  # in-repo openspec/, or the configured OpenSpec store
-except Exception:
-    def openspec_location(root: str) -> tuple[Path, str, str]:
-        return Path(root), "", ""
-try:
-    from groundwork_shared import TEST_CMD  # shared with groundwork_telemetry.py
-except Exception:
-    # A TEST_CMD that matches nothing just means "validation re-run" evidence is not
-    # detected (degraded, not broken) — never a crash.
-    TEST_CMD = re.compile(r"(?!x)x")
+# A missing or broken groundwork_shared.py fails this hook; the Stop entry's shell fallback then blocks finishing.
+from groundwork_shared import TEST_CMD, dirty_change_names, openspec_location  # noqa: E402
 
 # (?<![a-z]) so "preview"/"previewer" never count; "reviewer", "code-review", "orch-review" still do.
 REVIEW_PATTERN = re.compile(r"(?<![a-zA-Z])review", re.IGNORECASE)
@@ -222,8 +204,8 @@ def scan_transcript(transcript_path: str):
       edit_after / test_after — whether an Edit-family tool call / a TEST_CMD-shaped Bash call
         was observed after the most recent review that reported must_fix > 0 (diagnostic only,
         included in the block message; not itself part of the gating decision — see docstring).
-    Returns (None, False, False) when the transcript cannot be read — the caller fails open on
-    None, because the guard itself cannot run.
+    Returns (None, False, False) when the transcript cannot be read; the callers then block, because no review
+    can be confirmed.
     """
     if not transcript_path or not os.path.isfile(transcript_path):
         return None, False, False
@@ -344,15 +326,17 @@ def current_fingerprint(cwd: str) -> str | None:
 def pr_review_problem(transcript_path: str, root: str, rev: str = "HEAD") -> str | None:
     """Why a pull request for `rev` may not be opened yet, or None. Used by the task gate before `gh pr create`:
     the most recent reviewer subagent must report Must-fix: 0 on exactly the commit's content. Self-review and
-    inline Skill reviews do not count. Fails open (None) when the commit or the transcript cannot be read."""
+    inline Skill reviews do not count. Fails closed (a problem) when the commit or the transcript cannot be read."""
     try:
         from groundwork_tasks import commit_fingerprint
         fp = commit_fingerprint(root, rev)
         reviews, _edit, _test = scan_transcript(transcript_path)
-    except Exception:
-        return None
-    if not fp or reviews is None:
-        return None
+    except Exception as exc:
+        return f"Groundwork could not check the review ({type(exc).__name__}: {exc}). Run `groundwork doctor`."
+    if not fp:
+        return f"Groundwork could not compute the fingerprint of commit {rev}, so the review cannot be checked."
+    if reviews is None:
+        return "the session transcript could not be read, so no independent review can be confirmed."
     how = (f"Dispatch a reviewer subagent (an Agent call, e.g. subagent_type ecc:code-reviewer) on the PR diff, give it "
            f"the commit fingerprint {fp} (`groundwork task fingerprint --commit {rev}`), and ask it to end with a "
            f"REVIEW RESULT block: Verdict, Must-fix: N, Reviewed: {fp}. Put that block in the PR description. "
@@ -392,21 +376,23 @@ def main() -> None:
 
     try:
         candidates = find_complete_unreviewed_changes(cwd)
-    except Exception:
-        sys.exit(0)
+    except Exception as exc:
+        deny(f"require_material_review: the review gate could not check this repository's OpenSpec changes "
+             f"({type(exc).__name__}: {exc}), so finishing is blocked. Run `groundwork doctor`.")
+        return
 
     if not candidates:
         sys.exit(0)
 
+    names = ", ".join(candidates)
     try:
         reviews, edit_after, test_after = scan_transcript(transcript_path)
     except Exception:
-        sys.exit(0)
-
+        reviews = None
     if reviews is None:
-        sys.exit(0)  # transcript unreadable/unparseable — fail open, as always
-
-    names = ", ".join(candidates)
+        deny(f"require_material_review: OpenSpec change(s) [{names}] have every task checked off, but the session "
+             "transcript could not be read, so no independent review can be confirmed and finishing is blocked.")
+        return
     inline_only = bool(reviews) and not any(r["subagent"] for r in reviews)
     reviews = [r for r in reviews if r["subagent"]]
 
@@ -437,7 +423,10 @@ def main() -> None:
         reviewed = reviews[-1]["reviewed"]
         current = current_fingerprint(cwd)
         if current is None:
-            sys.exit(0)  # the working tree cannot be hashed: fail open rather than block on a broken guard
+            deny(f"require_material_review: OpenSpec change(s) [{names}] are complete, but the current code "
+                 "fingerprint could not be computed (`groundwork task fingerprint` failed), so the review cannot be "
+                 "tied to the current code and finishing is blocked.")
+            return
         if most_recent_must_fix is None or reviewed is None:
             deny(
                 f"require_material_review: OpenSpec change(s) [{names}] are complete, but the most recent reviewer "

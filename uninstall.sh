@@ -11,10 +11,10 @@
 #     this is Groundwork's config, not your data, unlike telemetry/reports/investigations)
 #   - ~/.claude/hooks/block_protected_push.py, require_material_review.py,
 #     groundwork_session_snapshot.py, groundwork_telemetry.py, groundwork_shared.py,
-#     groundwork_task_gate.py, groundwork_tasks.py, groundwork_reply_check.py, groundwork_brief.py, and the retired owner commands
+#     groundwork_task_gate.py, groundwork_tasks.py, groundwork_reply_check.py, groundwork_brief.py, groundwork_health.py, groundwork_guard.py, and the retired owner commands
 #     ~/.claude/commands/gw-approve.md and gw-cancel.md that earlier builds installed
 #     (the task ledger under ~/.claude/groundwork/tasks/ is kept — it is your data)
-#   - the hook entries (seven hook scripts; groundwork_telemetry.py registers three — Stop,
+#   - the hook entries (eight hook scripts; groundwork_telemetry.py registers three — Stop,
 #     PostToolUse, PostToolUseFailure — groundwork_task_gate.py four, groundwork_reply_check.py
 #     two, and groundwork_brief.py three), the deny rules,
 #     and the env defaults this repo's install.sh added to settings.json (via
@@ -30,6 +30,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+# shellcheck source=scripts/lib/profile.sh
+source "$HERE/scripts/lib/profile.sh"
+gw_profile_scope
 UNMERGE_ARGS=()
 for arg in "$@"; do
   case "$arg" in
@@ -82,6 +85,8 @@ rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/hooks/groundwork_tasks.py" \
       "$CLAUDE_DIR/hooks/groundwork_reply_check.py" \
       "$CLAUDE_DIR/hooks/groundwork_brief.py" \
+      "$CLAUDE_DIR/hooks/groundwork_health.py" \
+      "$CLAUDE_DIR/hooks/groundwork_guard.py" \
       "$CLAUDE_DIR/commands/gw-approve.md" \
       "$CLAUDE_DIR/commands/gw-cancel.md"
 rmdir "$CLAUDE_DIR/commands" 2>/dev/null || true
@@ -90,7 +95,9 @@ rmdir "$CLAUDE_DIR/commands" 2>/dev/null || true
 # happened to add independently would also be removed). Never touches any other line in the file.
 GW_ENV_MARK_BEGIN="# >>> groundwork CLI PATH (added by Groundwork's install.sh) >>>"
 GW_ENV_MARK_END="# <<< groundwork CLI PATH <<<"
-for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+GW_RC_FILES=("$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile")
+if [ "$GW_ISOLATED" = 1 ]; then GW_RC_FILES=(); fi  # isolated profile: shell rc files are never edited
+for rc in "${GW_RC_FILES[@]+"${GW_RC_FILES[@]}"}"; do
   if [ -f "$rc" ] && grep -qF "$GW_ENV_MARK_BEGIN" "$rc" 2>/dev/null; then
     tmp="$(mktemp)"
     # Single pass with a one-line lookback: drops exactly the blank separator line install.sh's

@@ -4,6 +4,24 @@ This is the actual evidence Groundwork's hooks and rules were built and fixed ag
 
 ---
 
+## GW-3.0 testing standards
+
+Owner-approved on 2026-12-06. They apply to every GW-3.0 milestone and are inputs to the M1 TDD and validation skill. M0 adds no hook or framework to enforce them.
+
+1. Map each test to a specific requirement and acceptance criterion.
+2. Define the expected behaviour before writing the test.
+3. Validate test assumptions, fixtures, paths and dependencies before trusting a result.
+4. Prove each negative test fails for the intended reason, not because the test is broken. For example, assert a precondition, or run the test against a build with the fix disabled.
+5. Classify every failure as an implementation defect, a test defect or an environment failure.
+6. Investigate a failure before rerunning anything.
+7. Run the targeted tests after each correction.
+8. Run the full applicable regression suite against the final implementation.
+9. Reuse evidence that is still valid. Repeat expensive runtime sessions only when the behaviour they cover changes.
+10. Record avoidable test mistakes and unnecessary reruns as quality and efficiency findings.
+11. Report a test matrix with these columns: requirement, scenario, expected result, actual result, status and evidence reference.
+
+---
+
 ## Groundwork 2.1.0 (2026-09-28) — context engineering, capability resolution, Routines, setup capability configurator, ECC pinning
 
 Scope: `rules/engineering-workflow.md` (§6a, new), `rules/task-routing.md` (§4, new; output-contract renumbered), `scripts/groundwork_config.py` (new), `scripts/groundwork_routines.py` (new), `setup.sh` (`--doctor`/`--configure`/`--routines`, `choose_capabilities`/`apply_capabilities`/`verify_capabilities`), `install.sh` (ECC pinning), `uninstall.sh` (config.json + Routines cleanup), `docs/CONTEXT-ENGINEERING.md` (new), `docs/INTEGRATIONS.md` (new), `docs/FUTURE-SCOPE.md` (extended), `docs/ROUTINES.md` (new). Tracked in `openspec/changes/groundwork-2.1-context-routines-ux/`.

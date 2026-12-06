@@ -19,13 +19,21 @@
 # setup.sh never installs anything itself: install.sh installs, uninstall.sh removes,
 # scripts/groundwork_report.py schedules. This file only backs up, asks, delegates and verifies.
 #
-# Environment: CLAUDE_CONFIG_DIR (default ~/.claude) · GROUNDWORK_BACKUP_DIR (default ~/.claude-backups)
+# Environment: CLAUDE_CONFIG_DIR (default ~/.claude) · GROUNDWORK_BACKUP_DIR (default ~/.claude-backups; <config dir>-backups
+#              for another config dir, which is isolated: no shell rc, plugin or launchd changes)
 #              GROUNDWORK_SETUP_SKIP_TESTS=1 skips the deterministic test run during setup.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-BACKUP_ROOT="${GROUNDWORK_BACKUP_DIR:-$HOME/.claude-backups}"
+# shellcheck source=scripts/lib/profile.sh
+source "$HERE/scripts/lib/profile.sh"
+gw_profile_scope
+if [ "$GW_ISOLATED" = 1 ]; then
+  BACKUP_ROOT="${GROUNDWORK_BACKUP_DIR:-$CLAUDE_DIR-backups}"
+else
+  BACKUP_ROOT="${GROUNDWORK_BACKUP_DIR:-$HOME/.claude-backups}"
+fi
 INSTALLER="${GROUNDWORK_INSTALLER:-$HERE/install.sh}"          # override exists for the test suite only
 UNINSTALLER="${GROUNDWORK_UNINSTALLER:-$HERE/uninstall.sh}"
 REPORT="$CLAUDE_DIR/groundwork/bin/groundwork_report.py"
@@ -114,7 +122,11 @@ node_ok() {
   [ "$major" -eq "$NODE_MIN_MAJOR" ] && [ "$minor" -ge "$NODE_MIN_MINOR" ] && return 0
   return 1
 }
-py_ok()   { command -v python3 >/dev/null 2>&1 && python3 -c "import sys; sys.exit(0 if sys.version_info >= ($PY_MIN_MAJOR, $PY_MIN_MINOR) else 1)" 2>/dev/null; }
+py_ok()   { gw_resolve_python >/dev/null 2>&1; }  # any Python 3.10+, not only the first python3 on PATH
+use_python() {  # setup and everything it runs use the resolved interpreter (scripts/lib/python.sh)
+  gw_use_python || die "no Python $PY_MIN_MAJOR.$PY_MIN_MINOR+ found"
+  trap gw_python_cleanup EXIT
+}
 
 find_missing() {
   MISSING=()
@@ -166,11 +178,14 @@ run_install() {  # run one install command; sudo is dropped when already root; a
 }
 
 check_prereqs() {
+  # shellcheck source=scripts/lib/python.sh
+  source "$HERE/scripts/lib/python.sh"
   detect_pm
   refresh_path
   find_missing
   if [ ${#MISSING[@]} -eq 0 ]; then
-    say "Prerequisites: git, node $(node --version 2>/dev/null), npm, python3 $(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])'), claude — OK"
+    use_python
+    say "Prerequisites: git, node $(node --version 2>/dev/null), npm, python3 $(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])') ($GROUNDWORK_PYTHON), claude — OK"
     return
   fi
   say "Missing prerequisites on this machine ($OS_KIND):"
@@ -231,8 +246,9 @@ check_prereqs() {
     die "open a new terminal (so PATH picks up the new tools) and run ./setup.sh again"
   fi
   INSTALLED_PREREQS="yes ($PKG)"
+  use_python
   say "Prerequisites installed. Note: open a new terminal later so your shell sees them too."
-  say "Prerequisites: git, node $(node --version 2>/dev/null), npm, python3 $(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])'), claude — OK"
+  say "Prerequisites: git, node $(node --version 2>/dev/null), npm, python3 $(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])') ($GROUNDWORK_PYTHON), claude — OK"
 }
 
 # ---------------------------------------------------------------- backup
@@ -642,7 +658,20 @@ verify_install() {
   hooks=0; for h in block_protected_push require_material_review groundwork_session_snapshot groundwork_telemetry groundwork_task_gate groundwork_tasks; do [ -f "$CLAUDE_DIR/hooks/$h.py" ] && hooks=$((hooks + 1)); done
   reg="$(hooks_registered)"
   if [ "$hooks" -eq 6 ] && [ "$reg" -ge 6 ]; then line "Hooks" PASS "6 hook files, $reg registered in settings.json"; else line "Hooks" FAIL "$hooks of 6 hook files, $reg registered"; fi
-  if command -v claude >/dev/null 2>&1; then
+  local health
+  if [ -f "$CLAUDE_DIR/hooks/groundwork_health.py" ]; then
+    if health="$(python3 "$CLAUDE_DIR/hooks/groundwork_health.py" --config-dir "$CLAUDE_DIR" 2>&1)"; then
+      line "Hook health" PASS "$health"
+    else
+      line "Hook health" FAIL "$(printf '%s' "$health" | head -1)"
+      printf '%s\n' "$health" | sed 's/^/                                      /'
+    fi
+  else
+    line "Hook health" FAIL "no $CLAUDE_DIR/hooks/groundwork_health.py"
+  fi
+  if [ "$GW_ISOLATED" = 1 ]; then
+    line "ECC" SKIPPED "isolated profile: plugins are installed only into the default ~/.claude profile"
+  elif command -v claude >/dev/null 2>&1; then
     local ecc_list ecc_v
     ecc_list="$(claude plugin list 2>/dev/null)" || true
     if printf '%s\n' "$ecc_list" | grep -q "ecc@ecc"; then

@@ -41,20 +41,54 @@ general settings-ownership framework: it exists for this one collision-prone key
 Usage: python3 merge_settings.py [--agent-teams] [path to settings.json]
        (default path: ~/.claude/settings.json)
 """
+from __future__ import annotations
 import json
 import os
+import re
+import shlex
 import stat
 import sys
 from pathlib import Path
 
-PUSH_CMD = "python3 ~/.claude/hooks/block_protected_push.py"
-REVIEW_CMD = "python3 ~/.claude/hooks/require_material_review.py"
-SNAPSHOT_CMD = "python3 ~/.claude/hooks/groundwork_session_snapshot.py"
-TELEMETRY_CMD = "python3 ~/.claude/hooks/groundwork_telemetry.py"
+MIN_PYTHON = (3, 10)
+
+
+def hook_python() -> str:
+    """The interpreter written into every hook command: $GROUNDWORK_PYTHON when set (install.sh sets it to the
+    `python3` it checked), else the interpreter running this script. Claude Code runs hook commands through `sh -c`
+    with its own PATH, where a bare `python3` can be an older system Python, so the command names it absolutely."""
+    return os.environ.get("GROUNDWORK_PYTHON") or sys.executable
+
+
+def config_prefix() -> str:
+    """How hook commands name the config directory: `~/.claude` for the default one, else the quoted absolute path
+    of $CLAUDE_CONFIG_DIR, so an install into another config directory runs its own hooks."""
+    cdir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not cdir or os.path.realpath(os.path.expanduser(cdir)) == os.path.realpath(os.path.expanduser("~/.claude")):
+        return "~/.claude"
+    return shlex.quote(os.path.abspath(os.path.expanduser(cdir)))
+
+
+PY = shlex.quote(hook_python())
+P = config_prefix()
+# The mandatory controls run through groundwork_guard.py, which blocks when a control prints output that is not a
+# JSON object (onFailure "block" does not cover malformed output with exit 0, and does not apply on Stop).
+GUARD = f"{PY} {P}/hooks/groundwork_guard.py"
+PUSH_CMD = f"{GUARD} {P}/hooks/block_protected_push.py"
+# The Stop review gate cannot use onFailure (Claude Code ignores it on Stop), so a hook that fails to run is turned
+# into a block decision by the shell.
+REVIEW_FALLBACK = (" || { rc=$?; printf '{\"decision\":\"block\",\"reason\":\"Groundwork review gate "
+                   "(require_material_review.py) failed to run (exit %s), so finishing is blocked. Run groundwork "
+                   "doctor and fix the hook, then finish.\"}\\n' \"$rc\"; }")
+REVIEW_CMD = f"{GUARD} --stop {P}/hooks/require_material_review.py{REVIEW_FALLBACK}"
+SNAPSHOT_CMD = f"{PY} {P}/hooks/groundwork_session_snapshot.py"
+HEALTH_CMD = f"{PY} {P}/hooks/groundwork_health.py --session-start"
+TELEMETRY_CMD = f"{PY} {P}/hooks/groundwork_telemetry.py"
 # Task tracking (openspec/changes/add-task-lifecycle-gate/): one script on four events. UserPromptSubmit records the
 # task; PreToolUse asks the owner before a sensitive action (matcher "" so a new tool cannot slip past); PostToolUse
 # and PostToolUseFailure record evidence. Older installs also registered UserPromptExpansion; merge removes it.
-TASK_GATE_CMD = "python3 ~/.claude/hooks/groundwork_task_gate.py"
+TASK_GATE_CMD = f"{PY} {P}/hooks/groundwork_task_gate.py"
+TASK_GATE_GUARDED_CMD = f"{GUARD} {P}/hooks/groundwork_task_gate.py"  # its PreToolUse entry
 TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("UserPromptSubmit", None, 30, "Groundwork task intake..."),
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
@@ -64,14 +98,14 @@ TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
 RETIRED_TASK_GATE_EVENTS = ("UserPromptExpansion",)
 # Reply format check (feature 6 of openspec/changes/core-evidence-continuity): a format reminder at prompt time and
 # a once-only check of the final reply at Stop.
-REPLY_CHECK_CMD = "python3 ~/.claude/hooks/groundwork_reply_check.py"
+REPLY_CHECK_CMD = f"{PY} {P}/hooks/groundwork_reply_check.py"
 REPLY_CHECK_EVENTS = (  # (event, timeout seconds, status message)
     ("UserPromptSubmit", 5, "Groundwork reply format reminder..."),
     ("Stop", 10, "Checking Groundwork reply format..."),
 )
 # Per-task brief (feature 3 of openspec/changes/core-evidence-continuity): reload at session start, snapshot before
 # compaction and after tool-using turns, and one request per session for Goal/Next step.
-BRIEF_CMD = "python3 ~/.claude/hooks/groundwork_brief.py"
+BRIEF_CMD = f"{PY} {P}/hooks/groundwork_brief.py"
 BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("SessionStart", 10, "Loading Groundwork task brief..."),
     ("PreCompact", 10, "Saving Groundwork task brief..."),
@@ -154,10 +188,13 @@ def write_owned(owned_path: Path, owned: dict) -> None:
         owned_path.unlink()
 
 
-def hook_entry(command: str, status_message: str, matcher: str | None = None, timeout: int | None = None) -> dict:
+def hook_entry(command: str, status_message: str, matcher: str | None = None, timeout: int | None = None,
+               on_failure: str | None = None) -> dict:
     entry = {"type": "command", "command": command, "statusMessage": status_message}
     if timeout is not None:
         entry["timeout"] = timeout
+    if on_failure is not None:
+        entry["onFailure"] = on_failure
     hooks_block = {"hooks": [entry]}
     if matcher is not None:
         hooks_block["matcher"] = matcher
@@ -196,6 +233,50 @@ def drop_command(hooks: dict, event: str, command: str) -> bool:
     return found
 
 
+GROUNDWORK_HOOK_SCRIPTS = ("block_protected_push.py", "require_material_review.py", "groundwork_session_snapshot.py",
+                           "groundwork_health.py", "groundwork_telemetry.py", "groundwork_task_gate.py",
+                           "groundwork_reply_check.py", "groundwork_brief.py")
+_GROUNDWORK_SCRIPT_RE = re.compile(r"/hooks/(" + "|".join(re.escape(n) for n in GROUNDWORK_HOOK_SCRIPTS)
+                                   + r")(?=[\s'\"]|$)")
+
+
+def groundwork_script(command) -> str | None:
+    """The Groundwork hook script a hook command runs, whatever interpreter or config prefix it was written with."""
+    m = _GROUNDWORK_SCRIPT_RE.search(command) if isinstance(command, str) else None
+    return m.group(1) if m else None
+
+
+def desired_hooks() -> list:
+    """Every Groundwork hook entry: (event, matcher, command, status message, timeout, onFailure). The PreToolUse
+    entries of the mandatory controls carry onFailure "block" and run through groundwork_guard.py: a control that
+    cannot start, crashes, times out or prints output that is not a JSON object blocks the tool call."""
+    out = [
+        ("PreToolUse", "Bash", PUSH_CMD, "Checking protected-branch push guard...", None, "block"),
+        ("Stop", None, REVIEW_CMD, "Checking material-change review gate...", None, None),
+        ("Stop", None, TELEMETRY_CMD, "Recording Groundwork task telemetry...", 10, None),
+        # Per-tool-call telemetry: matcher "" (every tool) and a short timeout, so it never adds noticeable latency.
+        ("PostToolUse", "", TELEMETRY_CMD, "Recording Groundwork tool-call telemetry...", 5, None),
+        ("PostToolUseFailure", "", TELEMETRY_CMD, "Recording Groundwork tool-call telemetry...", 5, None),
+        ("SessionStart", None, SNAPSHOT_CMD, "Building Groundwork project snapshot...", 10, None),
+        ("SessionStart", None, HEALTH_CMD, "Checking Groundwork hook health...", 30, None),
+    ]
+    for event, matcher, timeout, message in TASK_GATE_EVENTS:
+        if event == "PreToolUse":
+            out.append((event, matcher, TASK_GATE_GUARDED_CMD, message, timeout, "block"))
+        else:
+            out.append((event, matcher, TASK_GATE_CMD, message, timeout, None))
+    for event, timeout, message in REPLY_CHECK_EVENTS:
+        out.append((event, None, REPLY_CHECK_CMD, message, timeout, None))
+    for event, timeout, message in BRIEF_EVENTS:
+        out.append((event, None, BRIEF_CMD, message, timeout, None))
+    return out
+
+
+def has_entry(entries: list, command: str, on_failure: str | None) -> bool:
+    return any(h.get("command") == command and h.get("onFailure") == on_failure
+               for group in entries for h in group.get("hooks", []))
+
+
 PROFILE_OPT: dict = {"value": None}
 
 
@@ -229,56 +310,28 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> 
             changed.append(f"env.{PROFILE_ENV}={profile}")
 
     hooks = data.setdefault("hooks", {})
-
-    pre = hooks.setdefault("PreToolUse", [])
-    if not has_command(pre, PUSH_CMD):
-        pre.append(hook_entry(PUSH_CMD, "Checking protected-branch push guard...", matcher="Bash"))
-        changed.append("hooks.PreToolUse: block_protected_push.py")
-
-    stop = hooks.setdefault("Stop", [])
-    if not has_command(stop, REVIEW_CMD):
-        stop.append(hook_entry(REVIEW_CMD, "Checking material-change review gate..."))
-        changed.append("hooks.Stop: require_material_review.py")
-    if not has_command(stop, TELEMETRY_CMD):
-        stop.append(hook_entry(TELEMETRY_CMD, "Recording Groundwork task telemetry...", timeout=10))
-        changed.append("hooks.Stop: groundwork_telemetry.py")
-
-    # Per-tool-call telemetry (Usage Telemetry, added alongside the per-turn Stop record above):
-    # same script, same file, two more events — fires on every tool call, so matcher="" (every
-    # tool) and a short timeout, since this must never add noticeable latency to a tool call.
-    post = hooks.setdefault("PostToolUse", [])
-    if not has_command(post, TELEMETRY_CMD):
-        post.append(hook_entry(TELEMETRY_CMD, "Recording Groundwork tool-call telemetry...", matcher="", timeout=5))
-        changed.append("hooks.PostToolUse: groundwork_telemetry.py")
-    post_fail = hooks.setdefault("PostToolUseFailure", [])
-    if not has_command(post_fail, TELEMETRY_CMD):
-        post_fail.append(hook_entry(TELEMETRY_CMD, "Recording Groundwork tool-call telemetry...", matcher="", timeout=5))
-        changed.append("hooks.PostToolUseFailure: groundwork_telemetry.py")
-
-    start = hooks.setdefault("SessionStart", [])
-    if not has_command(start, SNAPSHOT_CMD):
-        start.append(hook_entry(SNAPSHOT_CMD, "Building Groundwork project snapshot...", timeout=10))
-        changed.append("hooks.SessionStart: groundwork_session_snapshot.py")
-
-    for event, matcher, timeout, message in TASK_GATE_EVENTS:
+    wanted = desired_hooks()
+    keep = {(event, cmd, of) for event, _m, cmd, _msg, _t, of in wanted}
+    # Groundwork entries that differ from the current ones (an earlier interpreter, config prefix, event or failure
+    # rule) are replaced, so an upgrade never leaves a hook that runs under bare `python3` or fails open.
+    for event in list(hooks):
+        groups = hooks.get(event)
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            for h in list(group.get("hooks", [])):
+                script = groundwork_script(h.get("command"))
+                if script and (event, h.get("command"), h.get("onFailure")) not in keep:
+                    group["hooks"].remove(h)
+                    changed.append(f"hooks.{event}: replaced earlier {script} entry")
+        hooks[event] = [g for g in groups if g.get("hooks")]
+        if not hooks[event]:
+            del hooks[event]
+    for event, matcher, cmd, message, timeout, on_failure in wanted:
         groups = hooks.setdefault(event, [])
-        if not has_command(groups, TASK_GATE_CMD):
-            groups.append(hook_entry(TASK_GATE_CMD, message, matcher=matcher, timeout=timeout))
-            changed.append(f"hooks.{event}: groundwork_task_gate.py")
-    for event, timeout, message in REPLY_CHECK_EVENTS:
-        groups = hooks.setdefault(event, [])
-        if not has_command(groups, REPLY_CHECK_CMD):
-            groups.append(hook_entry(REPLY_CHECK_CMD, message, timeout=timeout))
-            changed.append(f"hooks.{event}: groundwork_reply_check.py")
-    for event, timeout, message in BRIEF_EVENTS:
-        groups = hooks.setdefault(event, [])
-        if not has_command(groups, BRIEF_CMD):
-            groups.append(hook_entry(BRIEF_CMD, message, timeout=timeout))
-            changed.append(f"hooks.{event}: groundwork_brief.py")
-    for event in RETIRED_TASK_GATE_EVENTS:
-        if has_command(hooks.get(event, []), TASK_GATE_CMD):
-            drop_command(hooks, event, TASK_GATE_CMD)
-            changed.append(f"hooks.{event}: removed retired groundwork_task_gate.py entry")
+        if not has_entry(groups, cmd, on_failure):
+            groups.append(hook_entry(cmd, message, matcher=matcher, timeout=timeout, on_failure=on_failure))
+            changed.append(f"hooks.{event}: {groundwork_script(cmd)}")
 
     permissions = data.setdefault("permissions", {})
     deny = permissions.setdefault("deny", [])

@@ -33,6 +33,7 @@ continuing because of a Stop hook) it does nothing, so it cannot loop
 Fail-open like every Groundwork hook: bad input, an unreadable transcript or any error means
 no output and exit 0. GROUNDWORK_REPLY_CHECK=off disables both events. Stores nothing.
 """
+from __future__ import annotations
 import json
 import os
 import re
@@ -282,6 +283,9 @@ def main() -> None:
         sys.exit(0)
     try:
         data = json.load(sys.stdin)
+    except ValueError:
+        sys.exit(0)  # unreadable input: nothing to act on
+    try:
         if not isinstance(data, dict):
             sys.exit(0)
         event = str(data.get("hook_event_name") or "")
@@ -291,8 +295,10 @@ def main() -> None:
             on_stop(data)
     except SystemExit:
         raise
-    except Exception:
-        pass  # the reply check must never break a session
+    except Exception as exc:
+        # Advisory: never blocks, but a failure is reported (exit 1 shows a hook-failed notice) rather than hidden.
+        print(f"Groundwork reply check failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 

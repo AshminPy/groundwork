@@ -361,7 +361,7 @@ def test_events() -> None:
         blocked = tmp / "blocked"
         blocked.write_text("file, not a dir")
         r = run({"hook_event_name": "PreCompact", "cwd": str(repo), "session_id": "s10"}, blocked)
-        check("unwritable config dir: fail open", r.returncode == 0 and r.stdout.strip() == "", r.stderr)
+        check("unwritable config dir: fails open (exit 1, non-blocking) and reports it", r.returncode == 1 and r.stdout.strip() == "" and "brief failed" in r.stderr, r.stderr)
     finish()
 
 

@@ -589,6 +589,9 @@ def main() -> None:
         sys.exit(0)
     try:
         data = json.load(sys.stdin)
+    except ValueError:
+        sys.exit(0)  # unreadable input: nothing to act on
+    try:
         if not isinstance(data, dict):
             sys.exit(0)
         event = str(data.get("hook_event_name") or "")
@@ -604,8 +607,10 @@ def main() -> None:
         _append_record(default_path(), record)
     except SystemExit:
         raise
-    except Exception:
-        pass  # telemetry must never affect the task
+    except Exception as exc:
+        # Advisory: never blocks, but a failure is reported (exit 1 shows a hook-failed notice) rather than hidden.
+        print(f"Groundwork telemetry failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 

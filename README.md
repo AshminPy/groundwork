@@ -95,7 +95,7 @@ Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Quick start
 
-Requirements: Claude Code ≥ 2.1, Node ≥ 20.19.0, npm, Python 3.10+, git. OpenSpec's own CLI requirement sets the Node floor, verified against its `engines.node` field. ECC itself only needs Node ≥18.
+Requirements: Claude Code ≥ 2.1 (≥ 2.1.295 so a mandatory hook that cannot run blocks instead of passing), Node ≥ 20.19.0, npm, Python 3.10+, git. Setup finds a Python 3.10+ on its own, even when the first `python3` on PATH is older (macOS `/usr/bin/python3` is 3.9), and writes its absolute path into every hook command and the `groundwork` CLI. OpenSpec's own CLI requirement sets the Node floor, verified against its `engines.node` field. ECC itself only needs Node ≥18.
 
 ```bash
 git clone https://github.com/AshminPy/groundwork.git
