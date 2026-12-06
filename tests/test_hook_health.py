@@ -291,6 +291,18 @@ def test_fail_closed_at_runtime():
                            capture_output=True, text=True)
         check("doctor names a non-Python pin (exit 1, no traceback)",
               r.returncode == 1 and "is not Python" in r.stdout and "Traceback" not in r.stderr, r.stdout + r.stderr[-300:])
+        # a non-Python pin that prints its arguments must not leave text in front of the Stop fallback's decision
+        pin.write_text("/bin/echo\n")
+        r = run_cmd(review, {"hook_event_name": "Stop", "cwd": str(work), "transcript_path": ""}, work)
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            out = {}
+        check("Stop review gate with an echo pin: stdout is exactly one block decision",
+              r.returncode == 0 and out.get("decision") == "block", r.stdout + r.stderr)
+        r = run_cmd(push, pre_in, work)
+        check("push guard with an echo pin exits 2 with nothing on stdout",
+              r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout, r.stderr[-200:]))
         pin.write_text(sys.executable + "\n")
         r = run_cmd(push, pre_in, work)
         check("push guard with the Python pin and a harmless command: exit 0, no output (the token check passes)",

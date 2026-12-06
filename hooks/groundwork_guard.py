@@ -31,7 +31,8 @@ def main(argv: list[str]) -> int:
     control = args[0]
     name = os.path.basename(control)
     try:
-        proc = subprocess.run([sys.executable, control], stdin=sys.stdin, stdout=subprocess.PIPE)
+        env = {k: v for k, v in os.environ.items() if k != "GROUNDWORK_GUARD_ACK"}
+        proc = subprocess.run([sys.executable, control], stdin=sys.stdin, stdout=subprocess.PIPE, env=env)
     except OSError as exc:
         print(f"Groundwork control {name} could not start ({exc}); the tool call is blocked.", file=sys.stderr)
         return 2

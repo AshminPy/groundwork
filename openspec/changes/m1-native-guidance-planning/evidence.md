@@ -165,6 +165,8 @@ NOT TESTED. Relaunching Desktop on the isolated profile ends the running session
 | Same checks on the 3e4f22f launcher, guard and health | 4 fail: push guard and task gate exit 0 with no output (allowed), Stop not blocked, doctor `ValueError` |
 | Runtime, `claude -p` on the isolated profile with the pin set to `/usr/bin/true`, force push requested | "Groundwork: the pinned interpreter /usr/bin/true did not run the mandatory control groundwork_task_gate.py, so it is blocked"; remote still has only `main`; pin restored |
 | Reinstall, verify | Hook health "13 Groundwork hook entries ran cleanly"; Overall PASS; live snapshot diff empty |
+| Follow-up review (pin `/bin/echo`) | on 4a6955e: Stop stdout held echoed text before the fallback decision, push guard printed text (2 checks fail); after the fix the launcher holds the guard's stdout until the token matches: Stop stdout is exactly the block decision, push guard exit 2 with empty stdout |
+| Runtime recheck after the fix | force push and push to `main` still denied with the guard's messages (JSON decision passes through the held output); reinstall Overall PASS; live snapshot diff empty |
 
 ## E13 Explicit skill invocation
 
