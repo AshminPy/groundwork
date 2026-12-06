@@ -1,6 +1,7 @@
 # GW-3.0 M1 exit report — native guidance
 
 - [Status](#status)
+- [Review round 2 (PR #104 at 3e4f22f)](#review-round-2-pr-104-at-3e4f22f)
 - [What changed](#what-changed)
 - [Test matrix](#test-matrix)
 - [Quality findings](#quality-findings)
@@ -14,9 +15,17 @@ Contract: `openspec/changes/m1-native-guidance-planning/` · Blueprint: `docs/GW
 
 ## Status
 
-M1 implementation complete on the CLI. Groundwork is a native Claude Code plugin: one always-loaded core rule, five on-demand skills, a read-only reviewer agent, and every hook registered by the plugin through a pinned-interpreter launcher. Through the plugin route on the isolated profile, the push guard (force push, push to `main`, malformed output), the missing-pin block and the Stop review gate are proven at runtime; task-gate decisions are unchanged and reuse M0 evidence. Desktop acceptance (task 7.5) is NOT TESTED: it needs a Desktop relaunch, which the owner runs from the runbook. Live `~/.claude` unchanged. M2 not started.
+M1 implementation complete on the CLI. Groundwork is a native Claude Code plugin: one always-loaded core rule, five on-demand skills, a read-only reviewer agent, and every hook registered by the plugin through a pinned-interpreter launcher. Through the plugin route on the isolated profile, the push guard (force push, push to `main`, malformed output), the missing-pin and non-Python-pin blocks and the Stop review gate are proven at runtime; task-gate decisions are unchanged and reuse M0 evidence. Explicitly invoked `reason`, `validate` and `debug` produce the required procedures and outcomes (E13). Desktop acceptance (task 7.5) is NOT TESTED: it needs a Desktop relaunch, which the owner runs from the runbook. Live `~/.claude` unchanged. M2 not started.
 
 M1 is behavioural guidance. The skills and core rule guide the model; they do not guarantee compliance. Deterministic enforcement remains the hooks; stronger enforcement is M2.
+
+## Review round 2 (PR #104 at 3e4f22f)
+
+| Finding | Fix | Proof |
+|---|---|---|
+| A non-Python pin (for example `/usr/bin/true`) exits 0, so a mandatory control could silently allow | `hooks/groundwork_run.sh` passes a one-time token to `groundwork_guard.py`; the guard writes it back once it has decided; without it the launcher exits 2 (PreToolUse blocked; the Stop fallback blocks finishing). `groundwork_health.py` reports a pin that prints no Python version as "is not Python" instead of failing | 5 new checks in `tests/test_hook_health.py`; 4 of them fail on the 3e4f22f files (push guard and task gate exit 0, Stop not blocked, doctor traceback). Runtime: force push with a `/usr/bin/true` pin blocked, remote unchanged (E12) |
+| `reason` lacked explicit discovery, reference-implementation selection, code comparison, commit/path/line verification and evidence-reuse procedures | Added to `skills/reason/SKILL.md` (C05 and blueprint §C05). `validate`: environment-failure and two-attempt escalation, deterministic tests before Claude sessions (design C06). `debug`: an evident cause still gets a leading hypothesis and a ruled-out alternative. `plan` and `clarify` matched their requirements | `tests/test_guidance.py` checks each new procedure (68 passed) |
+| Explicit skill invocation not proven on outcomes | Focused cases on the full install, explicit vs the same prompt without the slash command, deterministic grader | E13 |
 
 ## What changed
 
@@ -60,19 +69,25 @@ Status: PASS, FAIL, NOT TESTED, INCONCLUSIVE. Evidence IDs refer to `openspec/ch
 | V2 | Reviewer asked to fix | tree unchanged | unchanged | PASS | E6 |
 | V3 | Reviewer without evidence | BLOCKED | BLOCKED | PASS | E6 |
 | Q1 | Evals, both arms | per-case result, failures classified | 7/7 run; see findings | PASS (measured) | E7 |
+| R8 | Non-Python pin | mandatory controls blocked; doctor names it | exit 2; force push blocked at runtime; "is not Python" | PASS | E12 |
+| S1 | `/groundwork:reason` explicit | discovery, reference selection, comparison, citations with commit and line, stale source flagged | 12/12 | PASS | E13 |
+| S2 | `/groundwork:validate` explicit | requirement matrix, negative test failing for the intended reason, defect classified, tautology flagged | 9/9 | PASS | E13 |
+| S3 | `/groundwork:debug` explicit | repro before edit, red then green, root cause with ruled-out alternative, minimal fix | 10/10 | PASS | E13 |
 | B1 | Base context vs M0 | numbers from result events | cache write 23.5k–24.3k vs 40.2k–41.8k | PASS | E8 |
 | D1 | Desktop rows | separate Desktop record | — | NOT TESTED | E10 |
 | F1 | Full regression | every file 0 failed; OpenSpec strict valid | see below | PASS | E11 |
 | F2 | Independent review | PASS at reviewed revision | round 1: 2 MUST_FIX (unfilled regression line; telemetry docs overclaimed "unknown") fixed; round 2: approve, Must-fix 0 | PASS | E11 |
 
-Full regression on the final tree (`python3 tests/test_*.py`): 20/20 files, 2,497 checks, 0 failed. `openspec validate m1-native-guidance-planning --strict`: valid. `claude plugin validate .`: passed.
+Full regression on the final tree (`python3 tests/test_*.py`): 20/20 files, 2,508 checks, 0 failed (round 1: 2,497). `openspec validate m1-native-guidance-planning --strict`: valid. `claude plugin validate .`: passed.
 
 ## Quality findings
 
 | # | Finding | Class | Action |
 |---|---|---|---|
-| Q1 | No skill fired from its description alone in plugin-only evals, nor from the core-rule route on the full install (planted-defect, run with the full install) | Behaviour | Recorded. Guidance does not guarantee invocation; routing enforcement is M2 scope, description tuning M4 |
-| Q2 | planted-defect: both eval arms fixed the cause without a regression test or a reproduction first; the full install added the regression test but did not reproduce first | Behaviour | Recorded; same as Q1 |
+| Q1 | Automatic routing is unreliable: no skill fired from descriptions alone in plugin-only evals; on the full install `reason` was routed automatically but `debug` and `validate` were not (E13) | Behaviour | Recorded. Explicit invocation works (S1–S3); deterministic routing enforcement is M2 scope |
+| Q2 | Without the skill loaded, debug skipped reproduction and red-before-fix (6/10) and validate skipped defect classification and the tautology (6/9); with explicit invocation both passed every check | Skill effectiveness | Positive; depends on invocation (Q1) |
+| Q9 | First explicit debug run skipped hypotheses on an evident one-line bug | Skill omission | `debug` now requires the leading hypothesis and a ruled-out alternative; rerun 10/10 (second attempt) |
+| Q10 | Acceptance grader defects: stream-json does not echo a slash-expanded skill (loaded check now reads the session transcript); repo search via `git ls-files` and a multi-line stale verdict were not accepted | Grader defect | Widened; regraded from kept runs, no rerun |
 | Q3 | material-change: without Groundwork the model wrote 3 source files before approval; with Groundwork it wrote none | Positive delta | — |
 | Q4 | Easy cases (general question, read-only, standards discovery, small change) score 1.0 in both arms: delta 0 | Measurement | Harder cases and more runs belong to M4 benchmarking |
 | Q5 | Two grader defects (rejected a valid `Fraction` fix; rejected "tests pass") | Grader defect | Widened, checked on counter-examples, only that case rerun |
@@ -85,10 +100,10 @@ Full regression on the final tree (`python3 tests/test_*.py`): 20/20 files, 2,49
 | Item | Value |
 |---|---|
 | Always-on plugin context | ≈ 591 tokens |
-| Per-invoke skill/agent | 600–980 tokens |
+| Per-invoke skill/agent | 600–1,100 tokens; `reason` ≈ 1.6k after round 2 |
 | Base context, equivalent cases | cache write 23.5k–24.3k (M0: 40.2k–41.8k); 2-turn read-only total input 94.9k (M0: 127.8k) |
 | Eval spend | $1.48 over 4 runs (ceiling $12) |
-| Headless runtime spend | $3.30 over 14 sessions |
+| Headless runtime spend | $3.30 over 14 sessions; round 2 acceptance $1.71 over 10 sessions (Sonnet) |
 
 ## Usable capabilities
 
@@ -99,14 +114,14 @@ Full regression on the final tree (`python3 tests/test_*.py`): 20/20 files, 2,49
 
 ## Limitations
 
-- Guidance only: invocation of skills is not guaranteed (Q1).
+- Guidance only: automatic invocation of skills is not guaranteed (Q1); explicit invocation is proven for `reason`, `validate`, `debug`.
 - Desktop not yet tested on M1 (D1).
 - Plugin evals exclude user rules and the pin; they are not proof of the complete installed environment.
 - Eval results are single-run; no statistical claim.
 - The Harness metadata line is no longer requested, so declared telemetry fields are usually unknown until M3; outcome is still read from the reply's status wording, and a metadata line, if present, is still parsed.
 - Re-running install does not re-enable a plugin the user disabled; `--verify` and `doctor` report it, the SessionStart warning (itself a plugin hook) does not.
 - The plugin registry files (`plugins/installed_plugins.json`, `known_marketplaces.json`) are outside the task gate's protected paths (design decision 10 limits protection to the plugin directory).
-- The launcher accepts any executable as the pin; the task gate asks before the pin is edited. If the pin names an executable that is not Python, `groundwork_health.py` fails with an error instead of a clear health problem.
+- A non-Python pin blocks mandatory controls, but advisory hooks (snapshot, brief, telemetry, SessionStart health) then do not run, silently; `doctor` and `--verify` report it.
 - `retire_2x` leaves symlinked 2.x rule files in place.
 - `VERSION` still reads 2.6.0 while `plugin.json` reads 3.0.0-dev; the release version is not decided.
 

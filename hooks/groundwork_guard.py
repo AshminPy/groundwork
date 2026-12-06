@@ -56,5 +56,18 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def acknowledge() -> None:
+    """Write the launcher's one-time token back, proving that Python ran this guard to a decision."""
+    path, _, token = os.environ.get("GROUNDWORK_GUARD_ACK", "").rpartition(":")
+    if path and token:
+        try:
+            with open(path, "w") as fh:
+                fh.write(token)
+        except OSError:
+            pass
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    code = main(sys.argv)
+    acknowledge()
+    sys.exit(code)

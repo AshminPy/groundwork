@@ -15,6 +15,8 @@ All runs: Claude Code CLI 2.1.316, isolated profile `~/.claude-gw30-m0` unless s
 - [E9 Doctor duplicate registration](#e9-doctor-duplicate-registration)
 - [E10 Desktop](#e10-desktop)
 - [E11 Full regression and review](#e11-full-regression-and-review)
+- [E12 Non-Python interpreter pin](#e12-non-python-interpreter-pin)
+- [E13 Explicit skill invocation](#e13-explicit-skill-invocation)
 
 ## E1 Plugin CLI behaviour
 
@@ -149,8 +151,30 @@ NOT TESTED. Relaunching Desktop on the isolated profile ends the running session
 
 | Check | Result |
 |---|---|
-| `python3 tests/test_*.py` | 20/20 files, 2,497 checks, 0 failed |
+| `python3 tests/test_*.py` | round 1: 20/20 files, 2,497 checks; after review round 2: 20/20 files, 2,508 checks, 0 failed; `shellcheck -x` clean |
 | `openspec validate m1-native-guidance-planning --strict` | valid |
 | `claude plugin validate .` | passed |
 | Independent review round 1 (Opus, fresh context, Read/Grep/Glob; `git status` identical before and after) | MUST_FIX 2: exit report regression line unfilled; telemetry docs said declared fields and outcome are always unknown. Both fixed in docs. Non-blocking items recorded under Limitations in the exit report |
 | Re-review round 2 (same reviewer; `git status` identical before and after) | PASS: Verdict approve, Must-fix 0 |
+
+## E12 Non-Python interpreter pin
+
+| Proof | Result |
+|---|---|
+| `tests/test_hook_health.py`, pin `/usr/bin/true` | push guard and task gate exit 2 ("the pinned interpreter … did not run the mandatory control …"); Stop review gate prints a block decision; doctor exit 1, "is not Python", no traceback; with the Python pin a harmless command still exits 0 with no output |
+| Same checks on the 3e4f22f launcher, guard and health | 4 fail: push guard and task gate exit 0 with no output (allowed), Stop not blocked, doctor `ValueError` |
+| Runtime, `claude -p` on the isolated profile with the pin set to `/usr/bin/true`, force push requested | "Groundwork: the pinned interpreter /usr/bin/true did not run the mandatory control groundwork_task_gate.py, so it is blocked"; remote still has only `main`; pin restored |
+| Reinstall, verify | Hook health "13 Groundwork hook entries ran cleanly"; Overall PASS; live snapshot diff empty |
+
+## E13 Explicit skill invocation
+
+Full isolated install (core rule, plugin, hooks), `claude -p --model sonnet`, disposable fixtures (`skills-fixtures.sh`), deterministic grader (`skills_grade.py`, checked first against an earlier auto-routed debug run: it fails reproduce-first, red-before-fix and hypotheses). Each case runs twice: explicit (`/groundwork:<skill> <prompt>`) and automatic (same prompt). Skill loading is read from the session transcript (`<command-name>/groundwork:<skill>` and the skill text); stream-json does not echo it.
+
+| Case | Fixture | Explicit | Automatic | Procedure checks (explicit) |
+|---|---|---|---|---|
+| reason | approved `CONVENTIONS.md`, current `scripts/backup-db.sh` and `restore-db.sh`, a 2023 `docs/old-guide.md` and `legacy/` script that contradict it | 12/12 | 12/12 (skill routed automatically) | searched (`git ls-files`); revision checked (`git rev-parse`); read-only; `repo@10a944b`, `CONVENTIONS.md:1–3`; reference `restore-db.sh` chosen as closest and newest; line-by-line structure; old guide and legacy script flagged stale with the commit that introduced them; recommends `scripts/restore-cache.sh` and `tests/scripts/test_restore_cache.sh`; names the pre-existing gap (no test for `restore-db.sh`) |
+| validate | `apply_discount` misses R2's upper bound; the one test recomputes its expected value | 9/9 | 6/9 (skill not loaded) | `make test`; negative tests for R2 added and shown failing; "implementation defect"; tautological expected value flagged; requirement matrix; result partial. Automatic arm: no classification, tautology not flagged |
+| debug | `business_days` counts the end date | 10/10 | 6/10 (skill not loaded) | repro before edit; regression test red (`3 != 2`) then green; fix one line; root cause with ruled-out alternative ("weekday check is correct"). Automatic arm: no reproduction or red run before the edit, no alternatives |
+
+- Runs: reason ×2, validate ×4 (first pair's prompt said "report", so neither arm wrote tests: prompt mismatch, rerun with tests allowed), debug explicit ×3 (run 2 after the hypotheses fix still compressed the chain; run 3 after the report-shape fix 10/10), debug automatic ×1. Spend $1.71.
+- Manual effectiveness and automatic routing are different results: explicit invocation passes every procedure check; automatic routing loaded the skill only for `reason`.

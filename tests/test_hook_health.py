@@ -268,6 +268,34 @@ def test_fail_closed_at_runtime():
                   r.returncode not in (0, 2) and "Groundwork" in r.stderr, (r.returncode, r.stderr[-200:]))
         pin.write_text(sys.executable + "\n")
 
+        # a pinned executable that is not Python exits 0 without running anything; the launcher must not take that
+        # as an allow for a mandatory control
+        fake = shutil.which("true") or "/usr/bin/true"
+        pin.write_text(fake + "\n")
+        r = run_cmd(push, {**pre_in, "tool_input": {"command": "git push --force origin HEAD:main"}}, work)
+        check("push guard with a non-Python pin (true) exits 2 and names the cause (was exit 0, the push allowed)",
+              r.returncode == 2 and "did not run the mandatory control block_protected_push.py" in r.stderr,
+              (r.returncode, r.stderr[-300:]))
+        gate_cmd = entries(s, "PreToolUse", "groundwork_task_gate.py")[0]["command"]
+        r = run_cmd(gate_cmd, pre_in, work)
+        check("task gate with a non-Python pin exits 2", r.returncode == 2 and "groundwork_task_gate.py" in r.stderr,
+              (r.returncode, r.stderr[-300:]))
+        r = run_cmd(review, {"hook_event_name": "Stop", "cwd": str(work), "transcript_path": ""}, work)
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            out = {}
+        check("Stop review gate with a non-Python pin prints a block decision",
+              r.returncode == 0 and out.get("decision") == "block" and "exit 2" in out.get("reason", ""), r.stdout + r.stderr)
+        r = subprocess.run([sys.executable, str(cfg / "hooks" / "groundwork_health.py"), "--config-dir", str(cfg)],
+                           capture_output=True, text=True)
+        check("doctor names a non-Python pin (exit 1, no traceback)",
+              r.returncode == 1 and "is not Python" in r.stdout and "Traceback" not in r.stderr, r.stdout + r.stderr[-300:])
+        pin.write_text(sys.executable + "\n")
+        r = run_cmd(push, pre_in, work)
+        check("push guard with the Python pin and a harmless command: exit 0, no output (the token check passes)",
+              r.returncode == 0 and r.stdout.strip() == "", (r.returncode, r.stdout, r.stderr[-300:]))
+
         # a broken sibling module makes the task gate fail (Claude Code then blocks, onFailure "block")
         (cfg / "hooks" / "groundwork_tasks.py").write_text("raise ImportError('simulated broken install')\n")
         gate = entries(s, "PreToolUse", "groundwork_task_gate.py")[0]["command"]

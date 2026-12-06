@@ -7,7 +7,7 @@ GW-3.0 M1 native guidance (OpenSpec change `m1-native-guidance-planning`). Repor
 - Groundwork is a Claude Code plugin (`.claude-plugin/`). Five skills load on demand: `/groundwork:clarify`, `plan`, `reason`, `validate`, `debug`. A read-only `groundwork:reviewer` agent ends with the REVIEW RESULT block that the Stop review gate reads.
 - One always-loaded rule, `rules/core.md`, replaces the five 2.x rule files. The ten playbooks are retired. The installer moves earlier copies to `<config dir>/backups/groundwork-2x-<timestamp>/`.
 - Hooks are registered by the plugin (`hooks/hooks.json`), not `settings.json`. Each command runs through `hooks/groundwork_run.sh` with the interpreter pinned in `<config dir>/groundwork/PYTHON`. Upgrade removes the earlier settings entries, and `doctor` reports a hook registered twice.
-- The task gate also protects the installed plugin, launcher and pin.
+- The task gate also protects the installed plugin, launcher and pin. A pinned executable that is not Python blocks the mandatory controls (the launcher requires a token from the guard), and `doctor` names it.
 - Retired: the reply-format check hook, `scripts/check_routing.py`, and the playbook, routing and evidence-format tests. The Harness metadata line is no longer requested.
 - ECC is no longer installed or required. `--verify` shows it as ADVISORY only when it is enabled.
 - Guidance is not enforcement: skills and the core rule guide behaviour, and the hooks remain the deterministic controls.

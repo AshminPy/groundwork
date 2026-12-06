@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -149,6 +150,9 @@ def interpreter_problem(command: str, cache: dict, config_dir: Path | None = Non
     version = cache[py]
     if version is None:
         return f"the interpreter `{py}` does not run"
+    if not re.fullmatch(r"\d+\.\d+", version):
+        return (f"the interpreter `{py}` is not Python (it did not report a Python version), so mandatory controls "
+                "are blocked and advisory hooks do not run; re-run setup.sh to pin Python 3.10+")
     if tuple(int(x) for x in version.split(".")) < MIN_PYTHON:
         return f"the interpreter `{py}` is Python {version}; Groundwork needs {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer"
     return None

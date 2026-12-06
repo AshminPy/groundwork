@@ -16,13 +16,13 @@ Before any hypothesis, get one command that reproduces the reported symptom and 
 Confirm the loop shows the reported failure, not a nearby one. Cut inputs, config and steps one at a time until every remaining element is needed for the failure.
 
 ## 3. Hypothesise
-Write three to five ranked hypotheses, each with its prediction: "if X is the cause, changing Y makes the bug disappear". Discard any without a prediction. Show the ranking; the owner may know which ones are already ruled out.
+Write three to five ranked hypotheses, each with its prediction: "if X is the cause, changing Y makes the bug disappear". Discard any without a prediction. Show the ranking; the owner may know which ones are already ruled out. When the code read while reproducing already points at the cause, still state it as the leading hypothesis with its prediction, name the alternatives and the evidence that rules each out, and let the failing test confirm it.
 
 ## 4. Probe
 Each probe tests one prediction and changes one variable. Prefer a debugger or REPL, then targeted logs at the boundaries that separate hypotheses. Tag temporary logs with a unique prefix such as `[DEBUG-a4f2]`. For performance, measure a baseline first, then bisect. Record rejected hypotheses with the reason.
 
 ## 5. Root cause, fix and regression test
-Name the root cause with its evidence chain: symptom → evidence → causal link → alternatives ruled out. Without that chain it is a likely root cause with the gap named. Then:
+Name the root cause with its evidence chain: symptom → evidence → causal link → alternatives ruled out. Without that chain it is a likely root cause with the gap named. Report all four parts even for a one-line fix; "alternatives ruled out" names at least one other plausible cause and the evidence against it. Then:
 1. Turn the minimised repro into a failing test at a seam that exercises the real pattern. If no correct seam exists, record that as a finding.
 2. Watch it fail; apply the minimal fix; watch it pass.
 3. Re-run the original loop on the unminimised scenario.
