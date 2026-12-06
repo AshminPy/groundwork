@@ -2,15 +2,15 @@
 # Groundwork installer.
 #
 # Installs, in order:
-#   1. ECC (github.com/affaan-m/ECC) as a Claude Code plugin — the official,
-#      single supported install path (do NOT also run ECC's own manual installer;
-#      see ECC's README "Pick one path only").
-#   2. OpenSpec CLI (github.com/Fission-AI/OpenSpec) globally via npm.
-#   3. Groundwork's own rules, hooks and task playbooks into ~/.claude/, and merges the required
-#      settings.json entries (never overwrites your existing settings — see
-#      scripts/merge_settings.py for exactly what it touches). A pre-Groundwork
-#      copy of the rules under ~/.claude/rules/harness/ is moved to a backup so
-#      nothing is loaded twice (scripts/migrate_legacy_rules.py).
+#   1. OpenSpec CLI (github.com/Fission-AI/OpenSpec) globally via npm.
+#   2. Groundwork's core rule file and hook scripts into ~/.claude/, the interpreter pin
+#      (~/.claude/groundwork/PYTHON), and the Groundwork plugin (skills, reviewer agent and the hook
+#      registration) staged into ~/.claude/groundwork/plugin/ and installed from there as a local
+#      marketplace. Merges the required settings.json entries (never overwrites your existing
+#      settings — see scripts/merge_settings.py for exactly what it touches). Earlier rule files and
+#      playbooks are moved to a backup so nothing is loaded twice (scripts/migrate_legacy_rules.py).
+#
+# ECC is not installed or required. An existing ECC install is reported by setup.sh --doctor as advisory.
 #
 # Options:
 #   --agent-teams   also set CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 in settings.json
@@ -40,14 +40,14 @@ done
 echo "== Groundwork installer =="
 echo "Target: $CLAUDE_DIR"
 if [ "$GW_ISOLATED" = 1 ]; then
-  echo "Isolated profile: ECC, the OpenSpec CLI, shell rc files and launchd are left unchanged."
+  echo "Isolated profile: the OpenSpec CLI, shell rc files and launchd are left unchanged."
 fi
 echo ""
 
 # ---- 0. Preconditions -------------------------------------------------------
 command -v claude >/dev/null 2>&1 || { echo "ERROR: 'claude' (Claude Code) not found on PATH. Install it first: https://claude.com/claude-code"; exit 1; }
-NODE_MIN_MAJOR=20; NODE_MIN_MINOR=19   # OpenSpec's actual engines.node requirement (>=20.19.0); ECC itself only needs >=18
-command -v node >/dev/null 2>&1 || { echo "ERROR: Node.js not found on PATH. Groundwork needs Node >=$NODE_MIN_MAJOR.$NODE_MIN_MINOR.0 (the OpenSpec CLI requires it; ECC's own floor is lower, >=18)."; exit 1; }
+NODE_MIN_MAJOR=20; NODE_MIN_MINOR=19   # OpenSpec's actual engines.node requirement (>=20.19.0)
+command -v node >/dev/null 2>&1 || { echo "ERROR: Node.js not found on PATH. Groundwork needs Node >=$NODE_MIN_MAJOR.$NODE_MIN_MINOR.0 (the OpenSpec CLI requires it)."; exit 1; }
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
 NODE_MINOR="$(node -p 'process.versions.node.split(".")[1]' 2>/dev/null || echo 0)"
 if [ "$NODE_MAJOR" -lt "$NODE_MIN_MAJOR" ] || { [ "$NODE_MAJOR" -eq "$NODE_MIN_MAJOR" ] && [ "$NODE_MINOR" -lt "$NODE_MIN_MINOR" ]; }; then
@@ -69,31 +69,13 @@ echo "Hook interpreter: $GROUNDWORK_PYTHON ($("$GROUNDWORK_PYTHON" --version 2>&
 
 CLAUDE_VERSION="$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
 if [ -n "$CLAUDE_VERSION" ]; then
-  echo "Claude Code version: $CLAUDE_VERSION (Groundwork requires >= 2.1, matching ECC's own requirement)"
+  echo "Claude Code version: $CLAUDE_VERSION (Groundwork requires >= 2.1)"
   if [ "$(printf '%s\n' "$CLAUDE_VERSION" 2.1.295 | sort -V | head -1)" != 2.1.295 ]; then
     echo "WARNING: Claude Code $CLAUDE_VERSION predates hook onFailure (2.1.295): a mandatory Groundwork control that cannot run will not block. Update Claude Code."
   fi
 fi
 
-# ---- 1. ECC -------------------------------------------------------------
-# Pinned to a real, tested release tag (Groundwork 2.1) rather than floating `main` — `claude plugin
-# marketplace add owner/repo#ref` pins the clone to that ref (confirmed current on Claude Code's
-# plugin-marketplace path, 2026-09-28). Bump ECC_REF only after re-testing clean install/upgrade/
-# rollback/uninstall against the new tag; set GROUNDWORK_ECC_REF to override for a specific machine
-# (e.g. to track `main` again: GROUNDWORK_ECC_REF=main ./install.sh).
-ECC_REF="${GROUNDWORK_ECC_REF:-v2.2.1}"
-echo ""
-echo "-- Installing ECC (github.com/affaan-m/ECC, pinned to $ECC_REF) --"
-if [ "$GW_ISOLATED" = 1 ]; then
-  echo "Skipped: isolated profile (plugins are installed only into the default ~/.claude profile)."
-elif claude plugin list 2>/dev/null | grep -q "ecc@ecc"; then
-  echo "ECC already installed — skipping (run 'claude plugin update ecc@ecc' to upgrade within the pinned ref)."
-else
-  claude plugin marketplace add "affaan-m/ECC#$ECC_REF"
-  claude plugin install ecc@ecc --scope user --config hook_profile=standard
-fi
-
-# ---- 2. OpenSpec ----------------------------------------------------------
+# ---- 1. OpenSpec ----------------------------------------------------------
 echo ""
 echo "-- Installing OpenSpec CLI (github.com/Fission-AI/OpenSpec) --"
 if [ "$GW_ISOLATED" = 1 ]; then
@@ -105,29 +87,36 @@ else
 fi
 if [ "$GW_ISOLATED" = 0 ]; then openspec config set telemetry.enabled false >/dev/null 2>&1 || true; fi
 
-# ---- 3. Groundwork's own rules and hooks -----------------------------------
+# ---- 2. Groundwork's core rule, hooks and plugin -----------------------------
 echo ""
-echo "-- Installing Groundwork rules and hooks --"
+echo "-- Installing Groundwork core rule, hooks and plugin --"
 python3 "$HERE/scripts/migrate_legacy_rules.py" "$CLAUDE_DIR"
-mkdir -p "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/groundwork/playbooks"
-cp "$HERE"/rules/*.md "$CLAUDE_DIR/rules/groundwork/"
+mkdir -p "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/groundwork"
+# One auto-loaded rule file; the task procedures are plugin skills loaded on demand.
+cp "$HERE/rules/core.md" "$CLAUDE_DIR/rules/groundwork/core.md"
 cp "$HERE"/hooks/*.py "$CLAUDE_DIR/hooks/"
-# Task playbooks are read on demand by rules/task-routing.md; they live outside rules/ so
-# Claude Code never auto-loads them (see docs/ARCHITECTURE.md "Task routing").
-cp "$HERE"/playbooks/*.md "$CLAUDE_DIR/groundwork/playbooks/"
 chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/require_material_review.py \
          "$CLAUDE_DIR"/hooks/groundwork_session_snapshot.py \
          "$CLAUDE_DIR"/hooks/groundwork_telemetry.py \
          "$CLAUDE_DIR"/hooks/groundwork_task_gate.py \
          "$CLAUDE_DIR"/hooks/groundwork_tasks.py \
-         "$CLAUDE_DIR"/hooks/groundwork_reply_check.py \
          "$CLAUDE_DIR"/hooks/groundwork_brief.py \
          "$CLAUDE_DIR"/hooks/groundwork_health.py \
          "$CLAUDE_DIR"/hooks/groundwork_guard.py
+# Interpreter pin: hooks/groundwork_run.sh in the plugin starts every hook script with this interpreter.
+printf '%s\n' "$GROUNDWORK_PYTHON" > "$CLAUDE_DIR/groundwork/PYTHON"
+# The plugin is staged into the config directory and installed from there: Claude Code runs a local marketplace's
+# hooks in place, so the installed controls never point at this checkout. Re-running restages it and keeps one
+# marketplace and one plugin registration.
+python3 "$HERE/scripts/stage_plugin.py" "$CLAUDE_DIR/groundwork/plugin"
+claude plugin marketplace add "$CLAUDE_DIR/groundwork/plugin"
+claude plugin install groundwork@groundwork --scope user
 # Earlier builds installed owner commands /gw-approve and /gw-cancel; task tracking no longer uses them.
 rm -f "$CLAUDE_DIR/commands/gw-approve.md" "$CLAUDE_DIR/commands/gw-cancel.md"
-# Health dashboard generator (no server, no LLM): installed beside the playbooks; the configured
+# The reply-format check is retired; an earlier install's copy is removed so nothing can run it.
+rm -f "$CLAUDE_DIR/hooks/groundwork_reply_check.py" "$CLAUDE_DIR"/hooks/__pycache__/groundwork_reply_check.*.pyc
+# Health dashboard generator (no server, no LLM): installed under groundwork/bin; the configured
 # launchd schedule (default weekly) is applied idempotently — one job, replaced on every install.
 mkdir -p "$CLAUDE_DIR/groundwork/bin" "$CLAUDE_DIR/groundwork/reports"
 cp "$HERE/scripts/groundwork_report.py" "$CLAUDE_DIR/groundwork/bin/groundwork_report.py"
@@ -243,7 +232,7 @@ fi
 echo ""
 echo "Next steps:"
 echo "  1. In any project you want spec-driven MATERIAL work in, run: openspec init --tools claude"
-echo "  2. Read README.md and docs/ARCHITECTURE.md for how the harness behaves."
+echo "  2. Read README.md and docs/ARCHITECTURE.md for how the harness behaves. Skills: /groundwork:clarify, /groundwork:plan, /groundwork:reason, /groundwork:validate, /groundwork:debug."
 echo "  3. Optional sanity check: python3 $HERE/tests/test_hooks.py"
 if [ ${#MERGE_ARGS[@]} -eq 0 ]; then
   echo "  4. Agent Teams stay off. To opt in later: ./install.sh --agent-teams (interactive sessions only)."

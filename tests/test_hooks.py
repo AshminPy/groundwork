@@ -1572,26 +1572,49 @@ def test_settings_merge() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
 
-        # fresh file
+        # fresh file: settings carry no hooks; the plugin's hooks/hooks.json registers them
         fresh = tmp / "fresh.json"
         r = run_script(MERGE, args=[str(fresh)])
         data = load(fresh)
+        check("fresh: merge writes no hooks into settings.json (the Groundwork plugin registers them)",
+              "hooks" not in data, json.dumps(data.get("hooks")))
+        r_plugin = run_script(MERGE, args=["--print-plugin-hooks"])
+        plugin = json.loads(r_plugin.stdout)["hooks"]
         events = ("PreToolUse", "Stop", "SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "PreCompact")
-        cmds = [h["command"] for ev in events for g in data["hooks"][ev] for h in g["hooks"]]
-        check("fresh: sixteen hook entries registered (eight hook scripts; telemetry three times, task gate four times, reply check twice, brief three times)",
-              len(cmds) == 16 and sum(1 for c in cmds if "groundwork_health.py --session-start" in c) == 1 and sum(1 for c in cmds if "telemetry" in c) == 3 and sum(1 for c in cmds if "task_gate" in c) == 4
-              and sum(1 for c in cmds if "reply_check" in c) == 2 and sum(1 for c in cmds if "groundwork_brief" in c) == 3
-              and any("snapshot" in c for c in cmds) and "UserPromptExpansion" not in data["hooks"], r.stdout)
-        check("fresh: SessionStart entry has a timeout", data["hooks"]["SessionStart"][0]["hooks"][0].get("timeout") == 10, json.dumps(data["hooks"]["SessionStart"]))
-        tel = [g for ev in ("PostToolUse", "PostToolUseFailure") for g in data["hooks"][ev] if "telemetry" in g["hooks"][0]["command"]]
-        check("fresh: telemetry PostToolUse/PostToolUseFailure fire on every tool (empty matcher) with a short timeout",
+        cmds = [h["command"] for ev in events for g in plugin.get(ev, []) for h in g["hooks"]]
+        check("plugin: fourteen hook entries (telemetry three times, task gate four times, brief three times, no reply check)",
+              len(cmds) == 14 and sum(1 for c in cmds if 'groundwork_health.py" --session-start' in c) == 1 and sum(1 for c in cmds if "telemetry" in c) == 3 and sum(1 for c in cmds if "task_gate" in c) == 4
+              and not any("reply_check" in c for c in cmds) and sum(1 for c in cmds if "groundwork_brief" in c) == 3
+              and any("snapshot" in c for c in cmds) and "UserPromptExpansion" not in plugin, r_plugin.stdout)
+        check("plugin: every command starts through the pinned-interpreter launcher",
+              all(c.startswith('"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh" ') for c in cmds), "\n".join(cmds))
+        check("plugin: committed hooks/hooks.json equals the generated document",
+              json.loads((SCRIPTS.parent / "hooks" / "hooks.json").read_text()) == json.loads(r_plugin.stdout))
+        check("plugin: SessionStart entry has a timeout", plugin["SessionStart"][0]["hooks"][0].get("timeout") == 10, json.dumps(plugin["SessionStart"]))
+        tel = [g for ev in ("PostToolUse", "PostToolUseFailure") for g in plugin[ev] if "telemetry" in g["hooks"][0]["command"]]
+        check("plugin: telemetry PostToolUse/PostToolUseFailure fire on every tool (empty matcher) with a short timeout",
               len(tel) == 2 and all(g.get("matcher") == "" and g["hooks"][0].get("timeout") == 5 for g in tel),
-              json.dumps({ev: data["hooks"][ev] for ev in ("PostToolUse", "PostToolUseFailure")}))
-        gate = {ev: g for ev in events for g in data["hooks"][ev] if "task_gate" in g["hooks"][0]["command"]}
-        check("fresh: task hook on PreToolUse/PostToolUse for every tool, PostToolUseFailure for Bash, and prompt intake",
+              json.dumps({ev: plugin[ev] for ev in ("PostToolUse", "PostToolUseFailure")}))
+        gate = {ev: g for ev in events for g in plugin.get(ev, []) if "task_gate" in g["hooks"][0]["command"]}
+        check("plugin: task hook on PreToolUse/PostToolUse for every tool, PostToolUseFailure for Bash, and prompt intake",
               gate.get("PreToolUse", {}).get("matcher") == "" and gate.get("PostToolUse", {}).get("matcher") == ""
               and gate.get("PostToolUseFailure", {}).get("matcher") == "Bash"
               and "matcher" not in gate.get("UserPromptSubmit", {"matcher": 1}), json.dumps(gate))
+        mandatory = [h for g in plugin["PreToolUse"] for h in g["hooks"] if "groundwork_guard.py" in h["command"]]
+        check("plugin: the mandatory PreToolUse controls keep onFailure block",
+              mandatory and all(h.get("onFailure") == "block" for h in mandatory), json.dumps(plugin["PreToolUse"]))
+
+        # upgrade: every settings hook entry an earlier install wrote is removed, the user's own kept
+        m0 = tmp / "m0.json"
+        m0.write_text(json.dumps({"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/groundwork_guard.py --stop python3 ~/.claude/hooks/require_material_review.py"}]},
+                     {"hooks": [{"type": "command", "command": "echo user-stop"}]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/groundwork_guard.py python3 ~/.claude/hooks/block_protected_push.py"}]}]}}))
+        r = run_script(MERGE, args=[str(m0)])
+        hooks_after = load(m0).get("hooks", {})
+        check("upgrade: earlier Groundwork settings hooks removed, the user's own Stop hook kept",
+              [h["command"] for ev in hooks_after for g in hooks_after[ev] for h in g["hooks"]] == ["echo user-stop"]
+              and "Groundwork plugin registers it" in r.stdout, json.dumps(hooks_after) + r.stdout)
 
         # 2026-10-12 security scan, F13 (M1 release blocker): merge and unmerge never widen settings.json's mode
         private = tmp / "private.json"
@@ -1611,7 +1634,7 @@ def test_settings_merge() -> None:
         os.chmod(tmp / "shared.json.groundwork.tmp", 0o666)
         run_script(MERGE, args=[str(shared)])
         check("F13: the user's own mode is kept exactly (0640 stays 0640), even over a stale world-writable temp file",
-              shared.stat().st_mode & 0o777 == 0o640 and "hooks" in load(shared), oct(shared.stat().st_mode & 0o777))
+              shared.stat().st_mode & 0o777 == 0o640 and "statusLine" in load(shared), oct(shared.stat().st_mode & 0o777))
 
         # an older install's owner-command entry is removed on merge (and on unmerge), other entries kept
         old_install = tmp / "old_install.json"
@@ -1742,7 +1765,8 @@ def test_settings_merge() -> None:
         check("user: existing deny kept, Groundwork rules appended once", "Read(**/*.pem)" in data["permissions"]["deny"] and data["permissions"]["deny"].count("Bash(sudo *)") == 1)
         check("user: env override preserved", data["env"]["NODE_USE_SYSTEM_CA"] == "1" and data["env"]["MY_VAR"] == "x")
         check("user: hook_profile override preserved", data["pluginConfigs"]["ecc@ecc"]["options"]["hook_profile"] == "strict")
-        check("user: own Stop hook kept alongside ours", any(h["command"] == "echo user-stop" for g in data["hooks"]["Stop"] for h in g["hooks"]))
+        check("user: own Stop hook kept, no Groundwork hook added", [h["command"] for g in data["hooks"]["Stop"] for h in g["hooks"]] == ["echo user-stop"]
+              and set(data["hooks"]) == {"Stop"}, json.dumps(data["hooks"]))
 
         # unmerge round trip
         run_script(UNMERGE, args=[str(user)])

@@ -1,0 +1,13 @@
+{
+  "name": "groundwork",
+  "version": "3.0.0-dev",
+  "description": "Evidence-driven engineering guidance and controls for Claude Code: routing, requirements clarification, planning with OpenSpec, reasoning, validation, debugging and a read-only reviewer, with fail-closed safety hooks.",
+  "author": {
+    "name": "Ashmin",
+    "url": "https://github.com/AshminPy"
+  },
+  "homepage": "https://github.com/AshminPy/groundwork",
+  "repository": "https://github.com/AshminPy/groundwork",
+  "license": "MIT",
+  "keywords": ["engineering", "evidence", "openspec", "validation", "review", "safety"]
+}

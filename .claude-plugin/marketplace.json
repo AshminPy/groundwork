@@ -1,0 +1,19 @@
+{
+  "name": "groundwork",
+  "owner": {
+    "name": "Ashmin",
+    "url": "https://github.com/AshminPy"
+  },
+  "metadata": {
+    "description": "Local marketplace for the Groundwork plugin, registered by the Groundwork installer from its staged copy."
+  },
+  "plugins": [
+    {
+      "name": "groundwork",
+      "source": "./",
+      "description": "Evidence-driven engineering guidance and controls for Claude Code.",
+      "version": "3.0.0-dev",
+      "license": "MIT"
+    }
+  ]
+}

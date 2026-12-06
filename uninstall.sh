@@ -2,7 +2,9 @@
 # Groundwork uninstaller.
 #
 # Removes only what Groundwork added:
-#   - ~/.claude/rules/groundwork/ (the rule files), ~/.claude/groundwork/playbooks/ and VERSION
+#   - the Groundwork plugin and its local marketplace (claude plugin uninstall / marketplace remove), the staged
+#     plugin ~/.claude/groundwork/plugin/ and the interpreter pin ~/.claude/groundwork/PYTHON
+#   - ~/.claude/rules/groundwork/ (the core rule file), ~/.claude/groundwork/playbooks/ (earlier builds) and VERSION
 #     (telemetry records under ~/.claude/groundwork/telemetry/ — including Routines' own run
 #      history, routines.jsonl — dashboards under reports/, and investigation-continuity notes
 #      under investigations/, and task briefs under briefs/ are all kept — they are your data; the launchd report job
@@ -14,16 +16,14 @@
 #     groundwork_task_gate.py, groundwork_tasks.py, groundwork_reply_check.py, groundwork_brief.py, groundwork_health.py, groundwork_guard.py, and the retired owner commands
 #     ~/.claude/commands/gw-approve.md and gw-cancel.md that earlier builds installed
 #     (the task ledger under ~/.claude/groundwork/tasks/ is kept — it is your data)
-#   - the hook entries (eight hook scripts; groundwork_telemetry.py registers three — Stop,
-#     PostToolUse, PostToolUseFailure — groundwork_task_gate.py four, groundwork_reply_check.py
-#     two, and groundwork_brief.py three), the deny rules,
+#   - any Groundwork hook entries an earlier install wrote into settings.json, the deny rules,
 #     and the env defaults this repo's install.sh added to settings.json (via
 #     scripts/unmerge_settings.py)
 #   - with --agent-teams: also env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS when it is "1"
 #   - the groundwork CLI (bin/groundwork, bin/setup.sh, groundwork/env) and the marked
 #     PATH-registration block install.sh appended to ~/.bashrc / ~/.zshrc / ~/.profile
 #
-# Does NOT uninstall ECC or OpenSpec (they're independent, official projects —
+# Does NOT uninstall OpenSpec or an ECC install of your own (they're independent, official projects —
 # use their own uninstall paths if you want them gone too, see README.md), and
 # does NOT restore a legacy rules/harness copy (see ~/.claude/backups/).
 set -euo pipefail
@@ -72,8 +72,22 @@ doc_drift"
     fi
   done <<< "$routine_names"
 fi
-rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/bin"
+# The plugin first: its hooks stop running before the scripts they start are removed. Each step is skipped when
+# that registration is already gone, so a partial or repeated uninstall completes.
+if command -v claude >/dev/null 2>&1; then
+  if claude plugin list --json 2>/dev/null | grep -q '"groundwork@groundwork"'; then
+    claude plugin uninstall groundwork@groundwork --scope user
+  fi
+  if claude plugin marketplace list --json 2>/dev/null | grep -q '"name": *"groundwork"'; then
+    claude plugin marketplace remove groundwork
+  fi
+else
+  echo "'claude' not on PATH: the plugin registration in $CLAUDE_DIR/settings.json is removed below; run 'claude plugin marketplace remove groundwork' later to clear its cache."
+fi
+rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/bin" \
+       "$CLAUDE_DIR/groundwork/plugin"
 rm -f "$CLAUDE_DIR/groundwork/config.json" \
+      "$CLAUDE_DIR/groundwork/PYTHON" \
       "$CLAUDE_DIR/groundwork/VERSION" \
       "$CLAUDE_DIR/groundwork/env" \
       "$CLAUDE_DIR/hooks/block_protected_push.py" \
@@ -143,4 +157,4 @@ else
   rmdir "$CLAUDE_DIR/groundwork" 2>/dev/null || true
 fi
 python3 "$HERE/scripts/unmerge_settings.py" "${UNMERGE_ARGS[@]+"${UNMERGE_ARGS[@]}"}" "$CLAUDE_DIR/settings.json"
-echo "Done. ECC and OpenSpec were left untouched — see README.md if you want to remove those too."
+echo "Done. OpenSpec (and ECC, if you installed it yourself) were left untouched — see README.md if you want to remove those too."

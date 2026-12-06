@@ -1161,6 +1161,12 @@ def config_paths() -> set[str]:
     return {os.path.realpath(str(cdir / n)) for n in ("settings.json", "settings.local.json")}
 
 
+def plugin_paths() -> list[Path]:
+    """The installed Groundwork plugin: its staged copy, its interpreter pin and Claude Code's cache copy of it."""
+    cdir = gt.claude_dir()
+    return [cdir / "groundwork" / "plugin", cdir / "groundwork" / "PYTHON", cdir / "plugins" / "cache" / "groundwork"]
+
+
 def check_file(tool: str, path: str, cwd: str) -> None:
     """File tools: the ledger is written only by Groundwork; Groundwork's hooks and settings, project settings and
     credential files need the user's authorization."""
@@ -1171,6 +1177,7 @@ def check_file(tool: str, path: str, cwd: str) -> None:
     if tool in FILE_TOOLS and under(path, gt.tasks_root()):
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
+                               or any(under(path, b) for b in plugin_paths())
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
         ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).")
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
@@ -1310,9 +1317,11 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     strings are checked the same way (independent review)."""
     cdir = str(gt.claude_dir())
     markers = PROTECTED_TEXT + (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
-                                "~/.claude/hooks", ".claude/settings")
+                                "~/.claude/hooks", ".claude/settings", cdir + "/plugins/cache/groundwork",
+                                "~/.claude/plugins/cache/groundwork")
     config_name = os.path.basename(cdir.rstrip("/")) or ".claude"
-    protected = [os.path.join(cdir, "hooks"), os.path.join(cdir, "groundwork"), str(gt.tasks_root())]
+    protected = [os.path.join(cdir, "hooks"), os.path.join(cdir, "groundwork"), str(gt.tasks_root())] + \
+        [str(b) for b in plugin_paths()]
 
     def matches(name: str, part: str) -> bool:
         # bash's `*` and `?` never match a leading dot (independent review: `cd packages/*` is not `.claude`)
@@ -1328,7 +1337,9 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         parts = [p for p in word.split("/") if p]
         return any(matches(config_name, p) and any(matches(n, q) for n in ("hooks", "groundwork", "settings.json",
                                                                             "settings.local.json"))
-                   for p, q in zip(parts, parts[1:]))
+                   for p, q in zip(parts, parts[1:])) or \
+            any(matches(config_name, a) and matches("plugins", b) and matches("cache", c) and matches("groundwork", d)
+                for a, b, c, d in zip(parts, parts[1:], parts[2:], parts[3:]))
 
     def resolves_protected(word: str, where: list[str]) -> bool:
         # the word, the path after `=` in `of=PATH` / `--target-directory=PATH`, or a value glued to a short option

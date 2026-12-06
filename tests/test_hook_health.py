@@ -70,24 +70,40 @@ def merge_env(cfg: Path, py: str) -> dict:
     return dict(os.environ, CLAUDE_CONFIG_DIR=str(cfg), GROUNDWORK_PYTHON=py, HOME=os.environ.get("HOME", ""))
 
 
+ROOTS = {}  # command string prefix -> plugin root, so run_cmd sets CLAUDE_PLUGIN_ROOT as Claude Code does
+
+
 def install_hooks(cfg: Path, py: str) -> dict:
-    """Copy the hooks into a config dir and merge settings the way install.sh does; return settings."""
+    """Install the way install.sh does: hook scripts into <cfg>/hooks, the plugin staged into
+    <cfg>/groundwork/plugin with the interpreter pin, settings merged and the plugin enabled. Returns the plugin's
+    hooks.json document, which has the same {"hooks": {event: [groups]}} shape the old settings entries had."""
     (cfg / "hooks").mkdir(parents=True)
     for f in HOOKS.glob("*.py"):
         shutil.copy(f, cfg / "hooks" / f.name)
+    root = cfg / "groundwork" / "plugin"
+    r = subprocess.run([sys.executable, str(SCRIPTS / "stage_plugin.py"), str(root)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    (cfg / "groundwork" / "PYTHON").write_text(py + "\n")
     r = subprocess.run([sys.executable, str(SCRIPTS / "merge_settings.py"), str(cfg / "settings.json")],
                        capture_output=True, text=True, env=merge_env(cfg, py))
     assert r.returncode == 0, r.stderr
-    return json.loads((cfg / "settings.json").read_text())
+    settings = json.loads((cfg / "settings.json").read_text())
+    settings["enabledPlugins"] = {"groundwork@groundwork": True}
+    (cfg / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    ROOTS["current"] = str(root)
+    return json.loads((root / "hooks" / "hooks.json").read_text())
 
 
 def entries(settings, event, needle):
-    return [h for g in settings["hooks"].get(event, []) for h in g["hooks"] if needle in h["command"]]
+    return [h for g in settings.get("hooks", {}).get(event, []) for h in g["hooks"] if needle in h["command"]]
 
 
 def run_cmd(command, payload, cwd, env=None):
+    env = dict(env or os.environ)
+    if "CLAUDE_PLUGIN_ROOT" in command and "current" in ROOTS:
+        env.setdefault("CLAUDE_PLUGIN_ROOT", ROOTS["current"])
     return subprocess.run(["sh", "-c", command], input=json.dumps(payload), capture_output=True, text=True,
-                          cwd=cwd, env=env or dict(os.environ))
+                          cwd=cwd, env=env)
 
 
 def test_python39_compat():
@@ -109,38 +125,51 @@ def test_python39_compat():
                 check(f"{d.name}/{f.name} imports under Python 3.9", r.returncode == 0, r.stderr[-300:])
 
 
-def test_merge_pins_and_fails_closed():
-    print("merge_settings: pinned interpreter, config prefix, fail-closed entries, upgrade, unmerge")
+def test_plugin_hooks_and_merge():
+    print("plugin hooks.json: launcher, fail-closed entries; merge_settings registers no hook; upgrade, unmerge")
+    gen = subprocess.run([sys.executable, str(SCRIPTS / "merge_settings.py"), "--print-plugin-hooks"],
+                         capture_output=True, text=True)
+    committed = json.loads((HOOKS / "hooks.json").read_text())
+    check("committed hooks/hooks.json equals `merge_settings.py --print-plugin-hooks`",
+          gen.returncode == 0 and json.loads(gen.stdout) == committed, gen.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         cfg = Path(tmp) / "cfg dir"
         py = sys.executable
         s = install_hooks(cfg, py)
         cmds = [h["command"] for ev in s["hooks"].values() for g in ev for h in g["hooks"]]
-        quoted_cfg = "'" + str(cfg) + "'"
-        check("every hook command starts with the pinned interpreter", all(c.startswith(py + " ") for c in cmds), cmds[:2])
-        check("every hook command names this config dir, not ~/.claude",
-              all(f"{quoted_cfg}/hooks/" in c for c in cmds) and not any("~/.claude" in c for c in cmds), cmds[:2])
+        run = '"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh" '
+        check("every plugin hook command starts with the pinned-interpreter launcher",
+              len(cmds) == 14 and all(c.startswith(run) for c in cmds), cmds[:2])
+        check("every hook script is reached in <config dir>/hooks through the plugin root",
+              all('"${CLAUDE_PLUGIN_ROOT}/../../hooks/' in c for c in cmds) and not any("~/.claude" in c for c in cmds),
+              cmds[:2])
+        check("the reply-format check is not registered", not any("groundwork_reply_check.py" in c for c in cmds))
         push = entries(s, "PreToolUse", "block_protected_push.py")
         gate = entries(s, "PreToolUse", "groundwork_task_gate.py")
         review = entries(s, "Stop", "require_material_review.py")
+        guard = '"${CLAUDE_PLUGIN_ROOT}/../../hooks/groundwork_guard.py"'
         check("PreToolUse push guard fails closed (onFailure block)", len(push) == 1 and push[0].get("onFailure") == "block")
         check("PreToolUse task gate fails closed (onFailure block)", len(gate) == 1 and gate[0].get("onFailure") == "block")
         check("PreToolUse push guard and task gate run through groundwork_guard.py",
-              len(push) == 1 and len(gate) == 1
-              and all(f"/hooks/groundwork_guard.py {quoted_cfg}/hooks/" in h["command"] for h in push + gate),
+              len(push) == 1 and len(gate) == 1 and all(f"{run}{guard} " in h["command"] for h in push + gate),
               [h["command"] for h in push + gate])
         other_gate = [h["command"] for ev in ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
                       for h in entries(s, ev, "groundwork_task_gate.py")]
         check("task gate's other events do not use the guard",
               len(other_gate) == 3 and not any("groundwork_guard.py" in c for c in other_gate), other_gate)
         check("Stop review gate runs through groundwork_guard.py --stop",
-              len(review) == 1 and f"/hooks/groundwork_guard.py --stop {quoted_cfg}/hooks/require_material_review.py"
-              in review[0]["command"], review)
+              len(review) == 1 and f"{guard} --stop " in review[0]["command"], review)
         check("Stop review gate has the block fallback", len(review) == 1 and '"decision":"block"' in review[0]["command"])
         check("advisory entries carry no onFailure",
               all("onFailure" not in h for ev, groups in s["hooks"].items() for g in groups for h in g["hooks"]
                   if not (ev == "PreToolUse" and ("push" in h["command"] or "task_gate" in h["command"]))))
-        check("health check registered on SessionStart", len(entries(s, "SessionStart", "groundwork_health.py --session-start")) == 1)
+        check("health check registered on SessionStart", len(entries(s, "SessionStart", "groundwork_health.py\" --session-start")) == 1)
+        settings = json.loads((cfg / "settings.json").read_text())
+        check("merge writes no hook entry into settings.json", "hooks" not in settings, settings.get("hooks"))
+        check("merge no longer sets an ECC plugin option", "ecc@ecc" not in settings.get("pluginConfigs", {}))
+        check("statusLine names the pinned interpreter and this config dir (M0 L7)",
+              settings.get("statusLine", {}).get("command") == f"{py} '{cfg}'/groundwork/bin/groundwork_statusline.py",
+              settings.get("statusLine"))
 
         # idempotent
         before = (cfg / "settings.json").read_text()
@@ -148,36 +177,67 @@ def test_merge_pins_and_fails_closed():
                        capture_output=True, text=True, env=merge_env(cfg, py))
         check("second merge changes nothing", (cfg / "settings.json").read_text() == before)
 
-        # upgrade from a 2.6.0 install: bare python3, ~/.claude, no onFailure; unrelated user hook kept
+        # upgrade from a 2.6.0 install and from an M0 install: every Groundwork entry removed, user hook kept
+        m0_push = f"{py} {cfg}/hooks/groundwork_guard.py {cfg}/hooks/block_protected_push.py"
         legacy = Path(tmp) / "legacy.json"
-        legacy.write_text(json.dumps({"hooks": {
+        legacy.write_text(json.dumps({"statusLine": {"type": "command", "command": "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"},
+                                      "hooks": {
             "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/block_protected_push.py"}]},
+                           {"matcher": "Bash", "hooks": [{"type": "command", "command": m0_push, "onFailure": "block"}]},
                            {"matcher": "", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/groundwork_task_gate.py"}]},
                            {"matcher": "Bash", "hooks": [{"type": "command", "command": "my-own-guard.sh"}]}],
-            "Stop": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/require_material_review.py"}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/require_material_review.py"}]},
+                     {"hooks": [{"type": "command", "command": f"{py} {cfg}/hooks/groundwork_reply_check.py"}]}],
             "UserPromptExpansion": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/groundwork_task_gate.py"}]}]}}))
-        subprocess.run([sys.executable, str(SCRIPTS / "merge_settings.py"), str(legacy)], capture_output=True,
-                       text=True, env=merge_env(cfg, py))
+        r = subprocess.run([sys.executable, str(SCRIPTS / "merge_settings.py"), str(legacy)], capture_output=True,
+                           text=True, env=merge_env(cfg, py))
         u = json.loads(legacy.read_text())
-        ucmds = [h["command"] for ev in u["hooks"].values() for g in ev for h in g["hooks"]]
-        check("upgrade: no bare-python3 Groundwork entry left", not any(c.startswith("python3 ") for c in ucmds), ucmds)
-        check("upgrade: retired UserPromptExpansion entry removed", "UserPromptExpansion" not in u["hooks"])
-        check("upgrade: unrelated user hook kept", "my-own-guard.sh" in ucmds)
-        check("upgrade: mandatory entries fail closed",
-              entries(u, "PreToolUse", "block_protected_push.py")[0].get("onFailure") == "block"
-              and len(entries(u, "PreToolUse", "groundwork_task_gate.py")) == 1)
-        check("upgrade: unguarded mandatory entries replaced by guarded ones, no duplicates",
-              [("groundwork_guard.py" in h["command"]) for h in entries(u, "PreToolUse", "block_protected_push.py")
-               + entries(u, "PreToolUse", "groundwork_task_gate.py")] == [True, True])
+        ucmds = [h["command"] for ev in u.get("hooks", {}).values() for g in ev for h in g["hooks"]]
+        check("upgrade: only the user's hook remains (2.6.0 and M0 entries removed)", ucmds == ["my-own-guard.sh"], ucmds)
+        check("upgrade: the change list names each removed entry", r.stdout.count("the Groundwork plugin registers it") == 6, r.stdout)
+        check("upgrade: the earlier shared statusLine is replaced by this profile's",
+              u.get("statusLine", {}).get("command", "").endswith(f"'{cfg}'/groundwork/bin/groundwork_statusline.py"), u.get("statusLine"))
 
-        # unmerge removes current and legacy forms, keeps the user's hook
-        u["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/groundwork_brief.py"}]})
+        # unmerge removes Groundwork forms, keeps the user's hook
+        u["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/groundwork_brief.py"}]}]
         legacy.write_text(json.dumps(u))
         subprocess.run([sys.executable, str(SCRIPTS / "unmerge_settings.py"), str(legacy)], capture_output=True,
                        text=True, env=merge_env(cfg, py))
-        left = json.loads(legacy.read_text()).get("hooks", {})
-        lcmds = [h["command"] for ev in left.values() for g in ev for h in g["hooks"]]
+        left = json.loads(legacy.read_text())
+        lcmds = [h["command"] for ev in left.get("hooks", {}).values() for g in ev for h in g["hooks"]]
         check("unmerge: only the user's hook remains", lcmds == ["my-own-guard.sh"], lcmds)
+        check("unmerge: Groundwork statusLine removed", "statusLine" not in left, left.get("statusLine"))
+
+
+def test_launcher():
+    print("hooks/groundwork_run.sh: starts the pinned interpreter, refuses a bad pin")
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "cfg"
+        install_hooks(cfg, sys.executable)
+        launcher = cfg / "groundwork" / "plugin" / "hooks" / "groundwork_run.sh"
+        pin = cfg / "groundwork" / "PYTHON"
+        probe = Path(tmp) / "probe.py"
+        probe.write_text("import sys; print(sys.executable, *sys.argv[1:])\n")
+
+        def run():
+            return subprocess.run([str(launcher), str(probe), "a b"], capture_output=True, text=True)
+
+        r = run()
+        check("staged launcher is executable and runs the script with the pinned interpreter and its arguments",
+              r.returncode == 0 and r.stdout.strip() == f"{sys.executable} a b", (r.returncode, r.stdout, r.stderr))
+        for label, body, needle in (("missing", None, "is missing"), ("empty", "", "is empty"),
+                                    ("relative", "python3\n", "not an absolute path"),
+                                    ("not executable", "/nonexistent/python3\n", "is not executable")):
+            if body is None:
+                pin.unlink()
+            else:
+                pin.write_text(body)
+            r = run()
+            check(f"pin {label}: exit 1 with the reason, script not run",
+                  r.returncode == 1 and needle in r.stderr and r.stdout == "", (r.returncode, r.stdout, r.stderr))
+        pin.write_text(sys.executable + "\n")
+        r = subprocess.run([str(launcher)], capture_output=True, text=True)
+        check("no script named: exit 1", r.returncode == 1, r)
 
 
 def test_fail_closed_at_runtime():
@@ -187,15 +247,26 @@ def test_fail_closed_at_runtime():
         s = install_hooks(cfg, sys.executable)
         work = Path(tmp) / "work"
         work.mkdir()
-        broken = "/nonexistent/python3"
-        review = entries(s, "Stop", "require_material_review.py")[0]["command"].replace(sys.executable, broken, 1)
-        r = run_cmd(review, {"hook_event_name": "Stop", "cwd": str(work), "transcript_path": ""}, work)
-        try:
-            out = json.loads(r.stdout)
-        except ValueError:
-            out = {}
-        check("Stop review gate with a missing interpreter prints a block decision (exit 0, stdout not blank)",
-              r.returncode == 0 and out.get("decision") == "block" and "exit 127" in out.get("reason", ""), r.stdout + r.stderr)
+        pin = cfg / "groundwork" / "PYTHON"
+        review = entries(s, "Stop", "require_material_review.py")[0]["command"]
+        push = entries(s, "PreToolUse", "block_protected_push.py")[0]["command"]
+        pre_in = {"hook_event_name": "PreToolUse", "cwd": str(work), "tool_name": "Bash", "tool_input": {"command": "ls"}}
+        for label, body in (("a missing interpreter", "/nonexistent/python3\n"), ("a missing pin", None)):
+            if body is None:
+                pin.unlink()
+            else:
+                pin.write_text(body)
+            r = run_cmd(review, {"hook_event_name": "Stop", "cwd": str(work), "transcript_path": ""}, work)
+            try:
+                out = json.loads(r.stdout)
+            except ValueError:
+                out = {}
+            check(f"Stop review gate with {label} prints a block decision (exit 0, stdout not blank)",
+                  r.returncode == 0 and out.get("decision") == "block" and "exit 1" in out.get("reason", ""), r.stdout + r.stderr)
+            r = run_cmd(push, pre_in, work)
+            check(f"push guard with {label} exits non-zero, not 0 (onFailure \"block\" then blocks the call)",
+                  r.returncode not in (0, 2) and "Groundwork" in r.stderr, (r.returncode, r.stderr[-200:]))
+        pin.write_text(sys.executable + "\n")
 
         # a broken sibling module makes the task gate fail (Claude Code then blocks, onFailure "block")
         (cfg / "hooks" / "groundwork_tasks.py").write_text("raise ImportError('simulated broken install')\n")
@@ -250,59 +321,62 @@ def test_health_check():
         cfg = Path(tmp) / "cfg"
         install_hooks(cfg, sys.executable)
         health = str(cfg / "hooks" / "groundwork_health.py")
-        r = subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True)
+        hooks_json = cfg / "groundwork" / "plugin" / "hooks" / "hooks.json"
+        settings_path = cfg / "settings.json"
+
+        def doctor(env=None):
+            return subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True,
+                                  env=env)
+
+        r = doctor()
         check("healthy install: exit 0 and every entry ran", r.returncode == 0 and "ran cleanly" in r.stdout, r.stdout + r.stderr)
         r = subprocess.run([sys.executable, health, "--session-start"], capture_output=True, text=True, input="{}",
                            env=dict(os.environ, CLAUDE_CONFIG_DIR=str(cfg)))
         check("healthy install: SessionStart prints nothing", r.returncode == 0 and r.stdout.strip() == "", r.stdout)
         real = {k: Path(tmp) / f"real-{k.lower()}.jsonl" for k in
                 ("GROUNDWORK_TELEMETRY_PATH", "GROUNDWORK_TOOL_TELEMETRY_PATH", "GROUNDWORK_USAGE_PATH")}
-        r = subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True,
-                           env=dict(os.environ, **{k: str(v) for k, v in real.items()}))
+        r = doctor(dict(os.environ, **{k: str(v) for k, v in real.items()}))
         check("probes write nothing to telemetry path overrides from the environment",
               r.returncode == 0 and not any(v.exists() for v in real.values()), [str(v) for v in real.values() if v.exists()])
         push_py = cfg / "hooks" / "block_protected_push.py"
         saved = push_py.read_text()
         for label, body in (("not JSON", "print('hello')\n"), ("invalid JSON", "print('{not json')\n")):
             push_py.write_text(body)
-            r = subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True)
+            r = doctor()
             check(f"reports a PreToolUse control that prints {label} (the guard blocks it)",
                   r.returncode == 1 and "block_protected_push.py" in r.stdout and "not a JSON object" in r.stdout,
                   r.stdout)
         push_py.write_text(saved)
-        s0 = json.loads((cfg / "settings.json").read_text())
-        unguarded = json.loads(json.dumps(s0))
+
+        h0 = json.loads(hooks_json.read_text())
+        guard = '"${CLAUDE_PLUGIN_ROOT}/../../hooks/groundwork_guard.py" '
+        unguarded = json.loads(json.dumps(h0))
         for g in unguarded["hooks"]["PreToolUse"]:
             for h in g["hooks"]:
-                h["command"] = h["command"].replace(f"{cfg}/hooks/groundwork_guard.py ", "")
-        (cfg / "settings.json").write_text(json.dumps(unguarded))
-        r = subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True)
+                h["command"] = h["command"].replace(guard, "")
+        hooks_json.write_text(json.dumps(unguarded))
+        r = doctor()
         check("reports a mandatory PreToolUse control not run through the guard",
               r.returncode == 1 and r.stdout.count("not run through groundwork_guard.py") == 2, r.stdout)
         for g in unguarded["hooks"]["Stop"]:
             for h in g["hooks"]:
-                h["command"] = h["command"].replace(f"{cfg}/hooks/groundwork_guard.py --stop ", "")
-        (cfg / "settings.json").write_text(json.dumps(unguarded))
-        r = subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True)
+                h["command"] = h["command"].replace(guard + "--stop ", "")
+        hooks_json.write_text(json.dumps(unguarded))
+        r = doctor()
         check("reports the Stop review gate not run through the guard",
               r.returncode == 1 and "Stop require_material_review.py: malformed output is not blocked" in r.stdout,
               r.stdout)
-        (cfg / "settings.json").write_text(json.dumps(s0))
 
-        s = json.loads((cfg / "settings.json").read_text())
-        for g in s["hooks"]["PreToolUse"]:
-            for h in g["hooks"]:
-                h.pop("onFailure", None)
-        for ev in s["hooks"].values():
-            for g in ev:
-                for h in g["hooks"]:
-                    if "groundwork_brief.py" in h["command"]:
-                        h["command"] = h["command"].replace(sys.executable, "/nonexistent/python3", 1)
-        (cfg / "settings.json").write_text(json.dumps(s))
-        r = subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True)
+        h = json.loads(json.dumps(h0))
+        for g in h["hooks"]["PreToolUse"]:
+            for e in g["hooks"]:
+                e.pop("onFailure", None)
+        hooks_json.write_text(json.dumps(h))
+        (cfg / "groundwork" / "PYTHON").write_text("/nonexistent/python3\n")
+        r = doctor()
         check("broken install: exit 1", r.returncode == 1, r.stdout)
         check("reports a mandatory control that does not fail closed", "does not fail closed" in r.stdout, r.stdout)
-        check("reports a hook whose interpreter does not run", "groundwork_brief.py" in r.stdout and "does not run" in r.stdout, r.stdout)
+        check("reports a pinned interpreter that does not run", "/nonexistent/python3" in r.stdout and "does not run" in r.stdout, r.stdout)
         r = subprocess.run([sys.executable, health, "--session-start"], capture_output=True, text=True, input="{}",
                            env=dict(os.environ, CLAUDE_CONFIG_DIR=str(cfg)))
         try:
@@ -313,15 +387,36 @@ def test_health_check():
               r.returncode == 0 and "problem" in out.get("systemMessage", "")
               and "additionalContext" in out.get("hookSpecificOutput", {}), r.stdout)
 
-        s["hooks"]["Stop"] = [g for g in s["hooks"]["Stop"] if "require_material_review" not in g["hooks"][0]["command"]]
-        for ev in s["hooks"].values():
-            for g in ev:
-                for h in g["hooks"]:
-                    h["command"] = h["command"].replace(sys.executable, "python3", 1)
-        (cfg / "settings.json").write_text(json.dumps(s))
-        r = subprocess.run([sys.executable, health, "--config-dir", str(cfg)], capture_output=True, text=True)
+        h["hooks"]["Stop"] = [g for g in h["hooks"]["Stop"] if "require_material_review" not in g["hooks"][0]["command"]]
+        hooks_json.write_text(json.dumps(h))
+        (cfg / "groundwork" / "PYTHON").write_text("python3\n")
+        r = doctor()
         check("reports an unregistered mandatory control", "require_material_review.py is not registered" in r.stdout, r.stdout)
         check("reports an unpinned interpreter", "not an absolute path" in r.stdout, r.stdout)
+        hooks_json.write_text(json.dumps(h0))
+        (cfg / "groundwork" / "PYTHON").write_text(sys.executable + "\n")
+        check("restored install is healthy again (precondition for the cases below)", doctor().returncode == 0)
+
+        s0 = json.loads(settings_path.read_text())
+        s = dict(s0, enabledPlugins={"groundwork@groundwork": False})
+        settings_path.write_text(json.dumps(s))
+        r = doctor()
+        check("reports the plugin installed but disabled (its hooks do not run)",
+              r.returncode == 1 and "is not enabled" in r.stdout and "is not registered" in r.stdout, r.stdout)
+        dup = json.loads(json.dumps(s0))
+        dup["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "onFailure": "block",
+            "command": f"{sys.executable} {cfg}/hooks/groundwork_guard.py {cfg}/hooks/block_protected_push.py"}]}]}
+        settings_path.write_text(json.dumps(dup))
+        r = doctor()
+        check("reports a Groundwork hook registered in both the plugin and settings.json",
+              r.returncode == 1 and "PreToolUse block_protected_push.py: registered twice" in r.stdout, r.stdout)
+        settings_path.write_text(json.dumps(s0))
+        plugin = cfg / "groundwork" / "plugin"
+        plugin.rename(cfg / "groundwork" / "plugin.moved")
+        r = doctor()
+        check("reports the plugin not staged", r.returncode == 1 and "is not staged" in r.stdout, r.stdout)
+        (cfg / "groundwork" / "plugin.moved").rename(plugin)
+        check("restored again: healthy", doctor().returncode == 0)
 
 
 def test_guard_blocks_malformed_output():
@@ -456,7 +551,8 @@ def main():
     test_python39_compat()
     test_python_resolver()
     test_uninstall_covers_installed_hooks()
-    test_merge_pins_and_fails_closed()
+    test_plugin_hooks_and_merge()
+    test_launcher()
     test_guard_blocks_malformed_output()
     test_fail_closed_at_runtime()
     test_health_check()

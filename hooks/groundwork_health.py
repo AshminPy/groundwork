@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Groundwork hook health: run every Groundwork hook command registered in settings.json the way Claude Code runs
-it (`sh -c <command>`, JSON on stdin), with a harmless input, and report the ones that do not work.
+"""Groundwork hook health: run every Groundwork hook command the Groundwork plugin registers (and any left in
+settings.json) the way Claude Code runs it (`sh -c <command>`, JSON on stdin), with a harmless input, and report the
+ones that do not work.
 
 A hook that cannot start, crashes or prints invalid JSON is otherwise easy to miss: Claude Code shows a short
 "hook failed" notice and carries on. This check makes the state explicit:
+  - the Groundwork plugin is staged at <config dir>/groundwork/plugin/ and enabled, and no Groundwork hook is also
+    registered in settings.json (a plugin copy and a settings copy of a handler both run);
   - every registered Groundwork hook command runs and exits 0 with empty or valid JSON output;
+  - plugin hook commands start through groundwork_run.sh, whose pin <config dir>/groundwork/PYTHON names an absolute
+    Python 3.10 or newer;
   - its interpreter is an absolute path to Python 3.10 or newer (a bare `python3` resolves through the session's
     PATH, which in the desktop app can be an older system Python);
   - the mandatory controls are registered and fail closed: the PreToolUse entries of block_protected_push.py and
@@ -41,6 +46,8 @@ MANDATORY = {("PreToolUse", "block_protected_push.py"): "onFailure",
              ("PreToolUse", "groundwork_task_gate.py"): "onFailure",
              ("Stop", "require_material_review.py"): "fallback"}
 PROBE_TIMEOUT = 10
+PLUGIN_ID = "groundwork@groundwork"
+LAUNCHER = "groundwork_run.sh"
 
 
 def script_of(command) -> str | None:
@@ -55,6 +62,23 @@ def script_of(command) -> str | None:
         if name in SCRIPTS and os.path.basename(os.path.dirname(w)) == "hooks":
             return name
     return None
+
+
+def plugin_root(config_dir: Path) -> Path:
+    return config_dir / "groundwork" / "plugin"
+
+
+def plugin_registered(config_dir: Path) -> list[dict] | None:
+    """Entries from the staged plugin's hooks/hooks.json, or None when the plugin is not staged."""
+    path = plugin_root(config_dir) / "hooks" / "hooks.json"
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return [{"event": "-", "script": "hooks.json", "command": "", "onFailure": None, "timeout": None,
+                 "source": "plugin", "unreadable": True}]
+    return [dict(e, source="plugin") for e in registered(doc)]
 
 
 def registered(settings: dict) -> list[dict]:
@@ -89,11 +113,29 @@ def payload(event: str, cwd: str) -> dict:
     return data
 
 
-def interpreter_problem(command: str, cache: dict) -> str | None:
+def pinned_python(config_dir: Path) -> tuple[str | None, str | None]:
+    """(interpreter, problem) from <config dir>/groundwork/PYTHON."""
+    pin = config_dir / "groundwork" / "PYTHON"
+    try:
+        py = pin.read_text().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None, f"the interpreter pin {pin} is missing or empty; re-run setup.sh"
+    if not os.path.isabs(py):
+        return None, f"the interpreter pin {pin} holds `{py}`, not an absolute path; re-run setup.sh"
+    return py, None
+
+
+def interpreter_problem(command: str, cache: dict, config_dir: Path | None = None) -> str | None:
     try:
         py = shlex.split(command)[0]
     except (ValueError, IndexError):
         return "the command cannot be parsed"
+    if os.path.basename(py) == LAUNCHER:
+        if config_dir is None:
+            return "the launcher's interpreter pin cannot be located"
+        py, problem = pinned_python(config_dir)
+        if problem:
+            return problem
     if not os.path.isabs(os.path.expanduser(py)):
         return (f"the interpreter `{py}` is not an absolute path, so it depends on the session's PATH (the desktop "
                 "app may find an older system Python); re-run setup.sh to pin it")
@@ -144,7 +186,27 @@ def check(config_dir: Path) -> dict:
         settings = json.loads(settings_path.read_text())
     except (OSError, ValueError) as exc:
         return {"ok": False, "ran": 0, "problems": [f"{settings_path} cannot be read ({type(exc).__name__})"]}
-    entries = registered(settings)
+    in_settings = [dict(e, source="settings") for e in registered(settings)]
+    from_plugin = plugin_registered(config_dir)
+    enabled = isinstance(settings.get("enabledPlugins"), dict) and settings["enabledPlugins"].get(PLUGIN_ID) is True
+    entries = list(in_settings)
+    if from_plugin is None:
+        problems.append(f"the Groundwork plugin is not staged at {plugin_root(config_dir)}; re-run setup.sh")
+    elif any(e.get("unreadable") for e in from_plugin):
+        problems.append(f"{plugin_root(config_dir)}/hooks/hooks.json cannot be read; re-run setup.sh")
+    elif not enabled:
+        problems.append(f"the Groundwork plugin ({PLUGIN_ID}) is not enabled, so its hooks do not run; "
+                        "re-run setup.sh or `claude plugin enable groundwork@groundwork`")
+    else:
+        entries += from_plugin
+        plugin_keys = {(e["event"], e["script"]) for e in from_plugin}
+        for e in in_settings:
+            if (e["event"], e["script"]) in plugin_keys:
+                problems.append(f"{e['event']} {e['script']}: registered twice (plugin and settings.json), so it "
+                                "runs twice; re-run setup.sh to remove the settings.json entry")
+    if in_settings and from_plugin is not None and not any("registered twice" in p for p in problems):
+        problems.append(f"{len(in_settings)} Groundwork hook entries remain in settings.json from an earlier "
+                        "install; re-run setup.sh to remove them")
     present = {(e["event"], e["script"]) for e in entries}
     for key, how in MANDATORY.items():
         if key not in present:
@@ -160,7 +222,7 @@ def check(config_dir: Path) -> dict:
             problems.append(f"{e['event']} {e['script']}: does not fail closed (no block fallback on Stop)")
     cache: dict = {}
     for cmd in sorted({e["command"] for e in entries}):
-        p = interpreter_problem(cmd, cache)
+        p = interpreter_problem(cmd, cache, config_dir)
         if p:
             names = sorted({e["script"] for e in entries if e["command"] == cmd})
             problems.append(f"{', '.join(names)}: {p}")
@@ -173,6 +235,7 @@ def check(config_dir: Path) -> dict:
         # File-path overrides are dropped so probe records land in the throwaway config dir.
         env = {k: v for k, v in os.environ.items() if not (k.startswith("GROUNDWORK_") and k.endswith("_PATH"))}
         env["CLAUDE_CONFIG_DIR"] = cfg
+        env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root(config_dir))
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda e: probe(e, cwd, env), targets))
     for e, p in zip(targets, results):

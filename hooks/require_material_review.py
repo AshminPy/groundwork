@@ -337,7 +337,7 @@ def pr_review_problem(transcript_path: str, root: str, rev: str = "HEAD") -> str
         return f"Groundwork could not compute the fingerprint of commit {rev}, so the review cannot be checked."
     if reviews is None:
         return "the session transcript could not be read, so no independent review can be confirmed."
-    how = (f"Dispatch a reviewer subagent (an Agent call, e.g. subagent_type ecc:code-reviewer) on the PR diff, give it "
+    how = (f"Dispatch a reviewer subagent (an Agent call, e.g. subagent_type groundwork:reviewer) on the PR diff, give it "
            f"the commit fingerprint {fp} (`groundwork task fingerprint --commit {rev}`), and ask it to end with a "
            f"REVIEW RESULT block: Verdict, Must-fix: N, Reviewed: {fp}. Put that block in the PR description. "
            "A draft PR (`gh pr create --draft`) can be opened before the review.")
@@ -400,7 +400,7 @@ def main() -> None:
         deny(
             f"require_material_review: OpenSpec change(s) [{names}] have every task checked off, but the only "
             "review this session ran inline as a Skill, inside this same conversation, so it is not independent. "
-            "Dispatch a reviewer subagent (an Agent call, e.g. subagent_type ecc:code-reviewer) on the diff. Give it "
+            "Dispatch a reviewer subagent (an Agent call, e.g. subagent_type groundwork:reviewer) on the diff. Give it "
             "the output of `groundwork task fingerprint`, and ask it to end with a REVIEW RESULT block "
             "(Verdict, Must-fix: N, Reviewed: <fingerprint>)."
         )
@@ -410,8 +410,8 @@ def main() -> None:
         deny(
             f"require_material_review: OpenSpec change(s) [{names}] have every task checked off, "
             "but no independent fresh-context review was dispatched this session (looked for an "
-            "Agent/Task call whose subagent_type or name contains \"review\" — e.g. ecc:code-reviewer, "
-            "ecc:security-reviewer, ecc:python-reviewer, or a reviewer teammate). Dispatch an appropriate "
+            "Agent/Task call whose subagent_type or name contains \"review\" — e.g. groundwork:reviewer "
+            "or a reviewer teammate). Dispatch an appropriate "
             "reviewer subagent on the diff with the output of `groundwork task fingerprint`, and ask it to end "
             "with a REVIEW RESULT block (Verdict, Must-fix: N, Reviewed: <fingerprint>). Fix any MUST FIX "
             "findings, then finish."

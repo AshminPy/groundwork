@@ -12,6 +12,10 @@ removes rules/harness/ only if that leaves it empty, and prints a notice when
 ~/.claude/CLAUDE.md still points at the old path (the installer must not edit a
 user-authored file). Silent no-op when the legacy files are absent.
 
+Groundwork 3.0 replaces the 2.x rule files under rules/groundwork/ with one core file and the task playbooks
+under groundwork/playbooks/ with plugin skills. The same move-to-backup applies to them
+(backups/groundwork-2x-<timestamp>/); the 3.0 core file is left in place.
+
 Usage: python3 migrate_legacy_rules.py [CLAUDE_DIR]   (default ~/.claude)
 """
 import os
@@ -21,6 +25,8 @@ import time
 from pathlib import Path
 
 LEGACY_FILES = ("engineering-workflow.md", "evidence-policy.md")
+RETIRED_RULES = ("architecture-quality.md", "engineering-workflow.md", "evidence-policy.md", "output-contract.md",
+                 "task-routing.md")
 
 
 def migrate(claude_dir: Path) -> list[str]:
@@ -44,8 +50,32 @@ def migrate(claude_dir: Path) -> list[str]:
     return moved
 
 
+def retire_2x(claude_dir: Path) -> list[str]:
+    """Move the 2.x rule files and the playbooks directory into one backup directory; symlinks are left in place."""
+    rules = claude_dir / "rules" / "groundwork"
+    playbooks = claude_dir / "groundwork" / "playbooks"
+    present = [rules / n for n in RETIRED_RULES if (rules / n).is_file() and not (rules / n).is_symlink()]
+    if playbooks.is_dir() and not playbooks.is_symlink():
+        present.append(playbooks)
+    if not present:
+        return []
+    backup = claude_dir / "backups" / f"groundwork-2x-{time.strftime('%Y%m%d-%H%M%S')}"
+    backup.mkdir(parents=True, exist_ok=True)
+    moved = []
+    for src in present:
+        dest = backup / ("playbooks" if src == playbooks else src.name)
+        shutil.move(str(src), str(dest))
+        moved.append(str(dest))
+    return moved
+
+
 def main() -> None:
     claude_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.path.expanduser("~/.claude"))
+    retired = retire_2x(claude_dir)
+    if retired:
+        print("Groundwork 2.x rule files and playbooks moved (not deleted) to:")
+        for path in retired:
+            print(f"  {path}")
     moved = migrate(claude_dir)
     if not moved:
         return

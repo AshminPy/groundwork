@@ -11,7 +11,7 @@
 #   ./setup.sh --verify             read-only check of the current installation (changes nothing)
 #   ./setup.sh --rollback [DIR]     restore the latest backup made by setup.sh (or the given backup DIR)
 #   ./setup.sh --uninstall          delegates to uninstall.sh (telemetry and reports are kept)
-#   ./setup.sh --doctor             read-only: Groundwork/ECC/OpenSpec plus configured capabilities and Routines
+#   ./setup.sh --doctor             read-only: Groundwork/OpenSpec plus configured capabilities and Routines
 #   ./setup.sh --configure          re-run the optional capability/Routines selection only (no backup/reinstall)
 #   ./setup.sh --routines           list configured Routines and their last-run status
 #   ./setup.sh --routines NAME      print the most recent stored result for one routine
@@ -20,7 +20,8 @@
 # scripts/groundwork_report.py schedules. This file only backs up, asks, delegates and verifies.
 #
 # Environment: CLAUDE_CONFIG_DIR (default ~/.claude) · GROUNDWORK_BACKUP_DIR (default ~/.claude-backups; <config dir>-backups
-#              for another config dir, which is isolated: no shell rc, plugin or launchd changes)
+#              for another config dir, which is isolated: no shell rc or launchd changes; the Groundwork plugin
+#              is installed into that config dir only)
 #              GROUNDWORK_SETUP_SKIP_TESTS=1 skips the deterministic test run during setup.
 set -euo pipefail
 
@@ -88,10 +89,9 @@ done
 OS_KIND="${GROUNDWORK_OS:-$(uname -s | tr '[:upper:]' '[:lower:]')}"   # darwin | linux (override is for tests)
 PKG=""
 MISSING=()
-NODE_MIN_MAJOR=20; NODE_MIN_MINOR=19   # matches OpenSpec's actual engines.node (>=20.19.0), not ECC's lower floor
+NODE_MIN_MAJOR=20; NODE_MIN_MINOR=19   # matches OpenSpec's actual engines.node (>=20.19.0)
 PY_MIN_MAJOR=3; PY_MIN_MINOR=10
 LAST_VERIFIED_OPENSPEC="1.13.2"   # OpenSpec is npm-pinned by version; a mismatch here means real upstream drift
-ECC_REF="${GROUNDWORK_ECC_REF:-v2.2.1}"   # Groundwork 2.1: install.sh pins ECC to this ref (see install.sh); kept in sync with it, not independently drifting
 
 detect_pm() {
   case "$OS_KIND" in
@@ -620,21 +620,34 @@ validate_choices() {
 # ---------------------------------------------------------------- verification (read-only)
 count_files() { if [ -d "$1" ]; then find "$1" -maxdepth 1 -name "$2" 2>/dev/null | wc -l | tr -d ' '; else echo 0; fi; }
 
-hooks_registered() {  # prints the number of Groundwork hook commands registered in settings.json
-  python3 - "$CLAUDE_DIR/settings.json" <<'PY' 2>/dev/null || echo 0
+hooks_registered() {  # prints the number of Groundwork hook commands the staged plugin's hooks.json registers
+  python3 - "$CLAUDE_DIR/groundwork/plugin/hooks/hooks.json" <<'PY' 2>/dev/null || echo 0
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
 except Exception:
     print(0); sys.exit()
-n = 0
-for ev in ("PreToolUse", "Stop", "SessionStart", "UserPromptSubmit"):
-    for g in d.get("hooks", {}).get(ev, []):
-        for h in g.get("hooks", []):
-            if "groundwork" in h.get("command", "") or "block_protected_push" in h.get("command", "") or "require_material_review" in h.get("command", ""):
-                n += 1
-print(n)
+print(sum(1 for groups in d.get("hooks", {}).values() for g in groups for h in g.get("hooks", [])
+          if "groundwork_run.sh" in h.get("command", "")))
 PY
+}
+
+ecc_advisory() {  # prints "<hook count>" when ECC is enabled in this profile; prints nothing otherwise
+  claude plugin list --json 2>/dev/null | python3 -c '
+import json, os, sys
+try:
+    plugins = json.load(sys.stdin)
+except Exception:
+    sys.exit()
+for p in plugins:
+    if p.get("id") == "ecc@ecc" and p.get("enabled"):
+        root = p.get("readFromFolder") or p.get("installPath") or ""
+        try:
+            d = json.load(open(os.path.join(root, "hooks", "hooks.json")))
+            print(sum(len(g.get("hooks", [])) for groups in d.get("hooks", {}).values() for g in groups))
+        except Exception:
+            print("unknown")
+' 2>/dev/null || true
 }
 
 settings_env() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("env",{}).get(sys.argv[2],""))' "$CLAUDE_DIR/settings.json" "$1" 2>/dev/null || true; }
@@ -648,16 +661,20 @@ line() {  # line LABEL STATE detail
 
 verify_install() {
   VERIFY_FAILS=0
-  local v rules pbs hooks reg tel sched
+  local v hooks reg tel sched
   v="$(cat "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || true)"
   if [ -n "$v" ]; then line "Groundwork version" PASS "$v"; else line "Groundwork version" "NOT CONFIGURED" "no $CLAUDE_DIR/groundwork/VERSION"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
-  rules="$(count_files "$CLAUDE_DIR/rules/groundwork" '*.md')"
-  if [ "$rules" -ge 5 ]; then line "Rules" PASS "$rules rule files"; else line "Rules" FAIL "$rules of 5 rule files under rules/groundwork"; fi
-  pbs="$(count_files "$CLAUDE_DIR/groundwork/playbooks" '*.md')"
-  if [ "$pbs" -ge 10 ]; then line "Playbooks" PASS "$pbs playbooks"; else line "Playbooks" FAIL "$pbs of 10 playbooks"; fi
+  if [ -f "$CLAUDE_DIR/rules/groundwork/core.md" ]; then line "Core rule" PASS "rules/groundwork/core.md"; else line "Core rule" FAIL "no $CLAUDE_DIR/rules/groundwork/core.md"; fi
+  local skills
+  skills="$(find "$CLAUDE_DIR/groundwork/plugin/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$skills" -ge 5 ] && [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ]; then
+    line "Plugin" PASS "$skills skills and the reviewer agent staged in groundwork/plugin"
+  else
+    line "Plugin" FAIL "$skills of 5 skills$([ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] || echo ', no reviewer agent') under $CLAUDE_DIR/groundwork/plugin"
+  fi
   hooks=0; for h in block_protected_push require_material_review groundwork_session_snapshot groundwork_telemetry groundwork_task_gate groundwork_tasks; do [ -f "$CLAUDE_DIR/hooks/$h.py" ] && hooks=$((hooks + 1)); done
   reg="$(hooks_registered)"
-  if [ "$hooks" -eq 6 ] && [ "$reg" -ge 6 ]; then line "Hooks" PASS "6 hook files, $reg registered in settings.json"; else line "Hooks" FAIL "$hooks of 6 hook files, $reg registered"; fi
+  if [ "$hooks" -eq 6 ] && [ "$reg" -ge 6 ]; then line "Hooks" PASS "6 hook files, $reg registered by the Groundwork plugin"; else line "Hooks" FAIL "$hooks of 6 hook files, $reg registered by the plugin"; fi
   local health
   if [ -f "$CLAUDE_DIR/hooks/groundwork_health.py" ]; then
     if health="$(python3 "$CLAUDE_DIR/hooks/groundwork_health.py" --config-dir "$CLAUDE_DIR" 2>&1)"; then
@@ -669,29 +686,14 @@ verify_install() {
   else
     line "Hook health" FAIL "no $CLAUDE_DIR/hooks/groundwork_health.py"
   fi
-  if [ "$GW_ISOLATED" = 1 ]; then
-    line "ECC" SKIPPED "isolated profile: plugins are installed only into the default ~/.claude profile"
-  elif command -v claude >/dev/null 2>&1; then
-    local ecc_list ecc_v
-    ecc_list="$(claude plugin list 2>/dev/null)" || true
-    if printf '%s\n' "$ecc_list" | grep -q "ecc@ecc"; then
-      # `|| true` on the *statement*: under pipefail, a `grep 'Version:'` with no match (e.g. an
-      # older/differently-formatted `claude plugin list`) fails the whole pipeline and would
-      # otherwise silently abort --verify under set -e (same class of bug as the OpenSpec row above).
-      ecc_v="$(printf '%s\n' "$ecc_list" | grep -A1 'ecc@ecc' | grep 'Version:' | head -1 | awk '{print $2}')" || true
-      if [ -z "$ecc_v" ]; then
-        line "ECC" PASS "plugin ecc@ecc installed (version not parsed from 'claude plugin list' output — run 'claude plugin details ecc@ecc' to see it)"
-      elif [ "v$ecc_v" != "$ECC_REF" ] && [ "$ecc_v" != "$ECC_REF" ]; then
-        # Groundwork 2.1 pins ECC to $ECC_REF (install.sh) rather than floating main — a mismatch
-        # here usually means `claude plugin update ecc@ecc` was run manually outside that pin, or
-        # GROUNDWORK_ECC_REF was overridden at install time; still PASS (not a broken install),
-        # but surfaced distinctly from the expected, pinned-match case below.
-        line "ECC" PASS "plugin ecc@ecc $ecc_v (pinned to $ECC_REF — this differs, likely from a manual 'claude plugin update' outside the pin)"
-      else
-        line "ECC" PASS "plugin ecc@ecc $ecc_v (pinned to $ECC_REF)"
-      fi
-    else line "ECC" "NOT CONFIGURED" "plugin ecc@ecc not listed by 'claude plugin list'"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
-  else line "ECC" FAIL "'claude' not on PATH"; fi
+  # ECC is not a Groundwork dependency. When it is enabled its hooks run beside Groundwork's: reported, never failed.
+  if command -v claude >/dev/null 2>&1; then
+    local ecc_hooks
+    ecc_hooks="$(ecc_advisory)"
+    if [ -n "$ecc_hooks" ]; then
+      printf '  %-19s %-15s %s\n' "ECC" "ADVISORY" "ecc@ecc is enabled with $ecc_hooks hook entries that run beside Groundwork's; Groundwork does not use it"
+    fi
+  fi
   line "Node" $(node_ok && echo PASS || echo FAIL) "$(command -v node >/dev/null 2>&1 && node --version || echo 'not found'), need >= $NODE_MIN_MAJOR.$NODE_MIN_MINOR.0 (OpenSpec's own requirement)"
   if command -v openspec >/dev/null 2>&1; then
     local os_v
@@ -736,7 +738,7 @@ verify_capabilities() {  # Groundwork 2.1: capability/Routines rows, additive to
     return
   fi
   local cfg="$CLAUDE_DIR/groundwork/config.json"
-  # Declared separately from the assignment (matches verify_install()'s own ecc_v pattern above):
+  # Declared separately from the assignment (the same pattern verify_install() uses):
   # `local x=$(cmd)` always returns `local`'s own exit status, masking a real command failure —
   # the exact class of bug independent-review finding M1 already fixed once in this file. A
   # malformed hand-edit of config.json (it's explicitly documented as hand-editable) must degrade

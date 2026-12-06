@@ -96,7 +96,34 @@ def test_permission_boundaries() -> None:
             got = tier(repo, env, tool, {"file_path": path, "old_string": "a", "new_string": "b"})
             check(f"HUMAN APPROVAL: {tool} {Path(path).name}", got == "ask", got)
 
-        autonomous = ["ls -la", "git status", "git diff", "python3 -m pytest -q", "git add -A", "git commit -m x",
+        # the installed Groundwork plugin: staged copy, launcher, interpreter pin and Claude Code's cache copy
+        cfg = tmp / "cfg"
+        plugin_files = [cfg / "groundwork" / "plugin" / "hooks" / "hooks.json",
+                        cfg / "groundwork" / "plugin" / "hooks" / "groundwork_run.sh",
+                        cfg / "groundwork" / "plugin" / ".claude-plugin" / "plugin.json",
+                        cfg / "groundwork" / "PYTHON",
+                        cfg / "plugins" / "cache" / "groundwork" / "groundwork" / "3.0.0-dev" / "hooks" / "hooks.json"]
+        for path in plugin_files:
+            for tool in ("Edit", "Write"):
+                got = tier(repo, env, tool, {"file_path": str(path), "old_string": "a", "new_string": "b", "content": "x"})
+                check(f"HUMAN APPROVAL: {tool} installed plugin file {path.relative_to(cfg)}", got == "ask", got)
+        for cmd in (f"echo /usr/bin/true > {cfg}/groundwork/PYTHON",
+                    f"sed -i '' s/block/allow/ {cfg}/groundwork/plugin/hooks/hooks.json",
+                    f"rm -rf {cfg}/plugins/cache/groundwork",
+                    "rm -rf ~/.claude/plugins/cache/groundwork",
+                    "cd /elsewhere && rm -rf .claude/plugins/cache/groundwork"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"HUMAN APPROVAL: {cmd}", got in ("ask", "deny"), got)
+        for tool, path in (("Edit", cfg / "plugins" / "cache" / "other" / "other" / "1.0.0" / "hooks" / "hooks.json"),
+                           ("Write", repo / "hooks" / "hooks.json"),
+                           ("Write", repo / "groundwork" / "PYTHON")):
+            got = tier(repo, env, tool, {"file_path": str(path), "content": "x"})
+            check(f"AUTONOMOUS: {tool} {path.relative_to(tmp)} (not the installed Groundwork plugin)", got == "allow", got)
+        for cmd in (f"rm -rf {cfg}/plugins/cache/other", "rm -rf hooks/old", f"cat {cfg}/groundwork/plugin/hooks/hooks.json"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"AUTONOMOUS: {cmd}", got == "allow", got)
+
+        autonomous = ["ls -la","git status", "git diff", "python3 -m pytest -q", "git add -A", "git commit -m x",
                       "git checkout -b feature/y", "git push origin feature/x", "gh pr create --draft -t t -b b",
                       "gh pr list", "rm -rf build", f"rm -rf {tmp}/scratch"]
         for cmd in autonomous:

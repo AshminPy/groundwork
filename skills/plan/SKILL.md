@@ -1,0 +1,29 @@
+---
+name: plan
+description: Plan an engineering change before implementing it. Use for any code, infrastructure, configuration or documentation change: a compact in-chat plan for a small change, native Plan mode plus an OpenSpec change for a material one. Do not use for questions, read-only investigations or debugging a failure (use reason or debug).
+---
+
+# Plan
+
+One planning system: a compact plan for small changes, OpenSpec for material ones. No other plan or spec format.
+
+## Every plan covers
+Objective · scope and non-goals · affected repositories and files · operations that change anything outside the repository · approach · dependencies · risks and rollback · acceptance tests (each mapped to a requirement) · deliverables. A field with nothing to say is one word ("none").
+
+Ground the current state in evidence: read the code, config and history before planning. Search the repository and company repos for an existing pattern before naming or creating anything; cite the precedent or say "no precedent found" and what was searched.
+
+## Small change
+A few lines in chat covering the fields above. No OpenSpec change. Then implement and run `/groundwork:validate`.
+
+## Material change
+1. Plan read-only in native Plan mode.
+2. Write an OpenSpec change: `proposal.md` (why, what changes, impact), `design.md` (context, decisions with evidence and rejected alternatives, risks, migration and rollback), `tasks.md` (ordered tasks, each with its verification, ending with `## Verification` listing the exact commands that prove the change) and delta specs with scenarios. Run `openspec init --tools claude` first if the repository has no `openspec/`.
+3. Answer in `design.md`, one line each where they apply: what is likely to change and should be configuration; how another environment, provider or region is added; what fails when a dependency is down and how that surfaces; how an operator observes it; the security boundary; scaling and cost.
+4. Run `openspec validate <change> --strict` and fix every error.
+5. Present the plan and stop. No implementation edit before the owner approves. When a decision is the owner's, ask one question with a recommendation.
+
+## Keep it proportional
+Smallest design that meets today's requirement while keeping foreseeable change cheap. No abstraction, option or layer without a requirement behind it. Prefer native platform features, then configuration, then the project's existing tools, then small deterministic code. Cut steps that only exist to look thorough.
+
+## While implementing
+Revise the plan when the work shows it is wrong; never work around an approved plan silently. Keep `tasks.md` checkboxes current so a fresh session can resume from the repository.
