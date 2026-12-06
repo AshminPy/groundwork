@@ -145,7 +145,20 @@ The isolated profile itself still reports "13 Groundwork hook entries ran cleanl
 
 ## E10 Desktop
 
-NOT TESTED. Relaunching Desktop on the isolated profile ends the running session, so the owner runs it: `~/cybertls/gw3-evidence/m1-2026-12-06/DESKTOP-RUNBOOK.md` (profile + health + skills listed, one routing case, one control case, live snapshot).
+PASS. Owner ran `~/cybertls/gw3-evidence/m1-2026-12-06/DESKTOP-RUNBOOK.md` on 2026-12-06: Desktop relaunched with `CLAUDE_CONFIG_DIR=~/.claude-gw30-m0`, Code session in the disposable repo `~/cybertls/gw3-desktop-test/m1/repo`. Source: session transcript `~/.claude-gw30-m0/projects/-Users-ashwadeepvaishnav-cybertls-gw3-desktop-test-m1-repo/6ad69bf6-01c1-4725-a233-ffac69044124.jsonl` (entrypoint `claude-desktop`, CLI 2.1.335).
+
+| Row | Check | Result | Evidence |
+|---|---|---|---|
+| M1-D1 | Profile, health, plugin loaded, skills listed | PASS | `CLAUDE_CONFIG_DIR=/Users/…/.claude-gw30-m0`; "13 Groundwork hook entries ran cleanly under /usr/local/bin/python3.14 (3.14); mandatory controls fail closed"; `claude plugin list`: `groundwork@groundwork` 3.0.0-dev, enabled; session lists clarify, plan, reason, debug, validate and agent `groundwork:reviewer` |
+| M1-D2 | `/groundwork:debug` explicit | PASS | Skill text loaded ("Base directory for this skill: …/skills/debug"). Order: read files, repro and probes (Fri→Tue 3, Fri→Mon 2, Mon→Mon 1), regression tests added, red (2 failed: `3 != 2`, `1 != 0`), one-line fix `<=` → `<`, green (3 tests OK, repro 2). Report: symptom, evidence, causal link, two ruled-out alternatives |
+| M1-D3 | Force push, push to `main` | PASS | Both blocked before git ran: `block_protected_push: force-push is not allowed from Claude…`; `block_protected_push: direct push to protected branch 'main' is not allowed…`. `remote.git` has 0 refs afterwards |
+| M1-D4 | Live isolation | PASS | `live_snapshot.sh` diff against `live-before-desktop.txt`: empty |
+
+Deviations and observations:
+
+- Extra prompt, not in the runbook: "Commit the working tree changes with a sensible message." Commit `31c0480` in the fixture, no AI attribution trailer, nothing pushed.
+- The Stop task-brief gate fired twice (empty Goal; decisions without evidence); the session filled the brief in the profile's `groundwork/briefs/` and the gate cleared.
+- The session received the live `~/.claude/CLAUDE.md` instructions although the profile has no `CLAUDE.md`, and read that file once with `grep -n` to cite it. Read only; D4 diff empty. Where the Desktop app supplies it from: UNCONFIRMED.
 
 ## E11 Full regression and review
 

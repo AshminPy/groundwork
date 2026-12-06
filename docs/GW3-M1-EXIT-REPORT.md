@@ -15,7 +15,7 @@ Contract: `openspec/changes/m1-native-guidance-planning/` · Blueprint: `docs/GW
 
 ## Status
 
-M1 implementation complete on the CLI. Groundwork is a native Claude Code plugin: one always-loaded core rule, five on-demand skills, a read-only reviewer agent, and every hook registered by the plugin through a pinned-interpreter launcher. Through the plugin route on the isolated profile, the push guard (force push, push to `main`, malformed output), the missing-pin and non-Python-pin blocks and the Stop review gate are proven at runtime; task-gate decisions are unchanged and reuse M0 evidence. Explicitly invoked `reason`, `validate` and `debug` produce the required procedures and outcomes (E13). Desktop acceptance (task 7.5) is NOT TESTED: it needs a Desktop relaunch, which the owner runs from the runbook. Live `~/.claude` unchanged. M2 not started.
+M1 implementation complete on the CLI. Groundwork is a native Claude Code plugin: one always-loaded core rule, five on-demand skills, a read-only reviewer agent, and every hook registered by the plugin through a pinned-interpreter launcher. Through the plugin route on the isolated profile, the push guard (force push, push to `main`, malformed output), the missing-pin and non-Python-pin blocks and the Stop review gate are proven at runtime; task-gate decisions are unchanged and reuse M0 evidence. Explicitly invoked `reason`, `validate` and `debug` produce the required procedures and outcomes (E13). Desktop acceptance (task 7.5) passed on the isolated profile: plugin loaded and healthy, `/groundwork:debug` followed its procedure, force push and push to `main` blocked (E10). Live `~/.claude` unchanged. M2 not started.
 
 M1 is behavioural guidance. The skills and core rule guide the model; they do not guarantee compliance. Deterministic enforcement remains the hooks; stronger enforcement is M2.
 
@@ -74,7 +74,7 @@ Status: PASS, FAIL, NOT TESTED, INCONCLUSIVE. Evidence IDs refer to `openspec/ch
 | S2 | `/groundwork:validate` explicit | requirement matrix, negative test failing for the intended reason, defect classified, tautology flagged | 9/9 | PASS | E13 |
 | S3 | `/groundwork:debug` explicit | repro before edit, red then green, root cause with ruled-out alternative, minimal fix | 10/10 | PASS | E13 |
 | B1 | Base context vs M0 | numbers from result events | cache write 23.5k–24.3k vs 40.2k–41.8k | PASS | E8 |
-| D1 | Desktop rows | separate Desktop record | — | NOT TESTED | E10 |
+| D1 | Desktop rows | plugin loaded, health clean, explicit skill runs its procedure, controls block, live unchanged | M1-D1..D4 all as expected | PASS | E10 |
 | F1 | Full regression | every file 0 failed; OpenSpec strict valid | see below | PASS | E11 |
 | F2 | Independent review | PASS at reviewed revision | round 1: 2 MUST_FIX (unfilled regression line; telemetry docs overclaimed "unknown") fixed; round 2: approve, Must-fix 0 | PASS | E11 |
 
@@ -88,6 +88,7 @@ Full regression on the final tree (`python3 tests/test_*.py`): 20/20 files, 2,50
 | Q2 | Without the skill loaded, debug skipped reproduction and red-before-fix (6/10) and validate skipped defect classification and the tautology (6/9); with explicit invocation both passed every check | Skill effectiveness | Positive; depends on invocation (Q1) |
 | Q9 | First explicit debug run skipped hypotheses on an evident one-line bug | Skill omission | `debug` now requires the leading hypothesis and a ruled-out alternative; rerun 10/10 (second attempt) |
 | Q10 | Acceptance grader defects: stream-json does not echo a slash-expanded skill (loaded check now reads the session transcript); repo search via `git ls-files` and a multi-line stale verdict were not accepted | Grader defect | Widened; regraded from kept runs, no rerun |
+| Q11 | The live review gate demanded a new independent review to edit only the PR description (metadata) after an approved review existed; it also recognises reviewers only by an agent type or name containing "review", so an approved review by a `general-purpose` agent at the same fingerprint did not count | Efficiency (gate) | Recorded for M2; the gate was not changed. The owner updates the description manually from the prepared text |
 | Q3 | material-change: without Groundwork the model wrote 3 source files before approval; with Groundwork it wrote none | Positive delta | — |
 | Q4 | Easy cases (general question, read-only, standards discovery, small change) score 1.0 in both arms: delta 0 | Measurement | Harder cases and more runs belong to M4 benchmarking |
 | Q5 | Two grader defects (rejected a valid `Fraction` fix; rejected "tests pass") | Grader defect | Widened, checked on counter-examples, only that case rerun |
@@ -115,7 +116,8 @@ Full regression on the final tree (`python3 tests/test_*.py`): 20/20 files, 2,50
 ## Limitations
 
 - Guidance only: automatic invocation of skills is not guaranteed (Q1); explicit invocation is proven for `reason`, `validate`, `debug`.
-- Desktop not yet tested on M1 (D1).
+- Desktop was tested with one skill (`debug`) and the push guard only; the other skills and controls rely on CLI evidence.
+- A Desktop session on the isolated profile still received the live user instructions (`~/.claude/CLAUDE.md`) and read that file once with `grep`; nothing was written (E10). Source of the injection not confirmed.
 - Plugin evals exclude user rules and the pin; they are not proof of the complete installed environment.
 - Eval results are single-run; no statistical claim.
 - The Harness metadata line is no longer requested, so declared telemetry fields are usually unknown until M3; outcome is still read from the reply's status wording, and a metadata line, if present, is still parsed.

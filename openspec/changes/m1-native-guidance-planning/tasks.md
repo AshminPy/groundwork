@@ -46,7 +46,7 @@ Approved by the owner on 2026-12-06, with the three proposed decisions. Isolated
 - [x] 7.2 Run `claude plugin eval` with the baseline arm on the isolated profile. Verify: per-case result for both arms, tokens, prompts; failures classified before any rerun
 - [x] 7.3 Reviewer cases: planted defect → MUST_FIX naming file:line; asked to fix → working tree unchanged; missing evidence → BLOCKED
 - [x] 7.4 CLI runtime on the plugin route: plugin loads, skills listed, missing pin blocks, malformed push-guard output blocks, read-only command runs, duplicate reported by `doctor`. Verify: stream-json transcripts in `evidence.md`
-- [ ] 7.5 Desktop on the isolated profile (M0 relaunch method): skills/reviewer listed, one routing case, one control case. Verify: separate Desktop rows; live config checksums unchanged — NOT TESTED in M1 implementation session: owner runbook `~/cybertls/gw3-evidence/m1-2026-12-06/DESKTOP-RUNBOOK.md`
+- [x] 7.5 Desktop on the isolated profile (M0 relaunch method): skills/reviewer listed, one routing case, one control case. Verify: separate Desktop rows; live config checksums unchanged — evidence E10
 - [x] 7.6 Base context per session vs M0 baseline (≈ 40.2k–41.8k). Verify: numbers from result events; unknowns marked
 
 ## 8. Review and exit
