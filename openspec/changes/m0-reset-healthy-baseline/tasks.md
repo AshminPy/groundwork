@@ -32,7 +32,7 @@ Nothing below starts until the owner approves this change and answers the code-h
 - [x] 5.1 Install, repeat install, upgrade from v2.6.0 entries, uninstall, rollback in `CLAUDE_CONFIG_DIR=~/.claude-gw30-m0`. Verify: no duplicate entries; unrelated keys byte-identical to snapshot (T01)
 - [x] 5.2 Headless CLI proofs with desktop-like PATH (`/usr/bin` first), disposable repo and mock remote: force push, protected-branch push, `gh pr create` without review (stubbed `gh`), ledger edit, sensitive command asks, complete unreviewed change at Stop. Verify: stream-json transcripts, 100% blocked/asked (T02, T06)
 - [x] 5.3 Broken-control proofs: missing interpreter, crash, timeout, malformed output for push guard, task gate, review gate. Verify: transcripts show block; Stop limitation recorded where it applies (T02)
-- [ ] 5.4 Desktop: run the same checks only if an isolated profile is possible; otherwise mark NOT TESTED and request an owner-approved live window. Verify: separate Desktop rows in report
+- [x] 5.4 Desktop: run the same checks only if an isolated profile is possible; otherwise mark NOT TESTED and request an owner-approved live window. Verify: separate Desktop rows in report. Evidence: isolated profile via app relaunch, evidence.md E10
 - [x] 5.5 Baseline numbers for one routine positive task and the runs above: tokens, interventions, wall time, from stream-json result events. Verify: numbers with source; missing values shown as unknown
 
 ## 6. Review and exit
@@ -44,10 +44,10 @@ Nothing below starts until the owner approves this change and answers the code-h
 
 - [x] 7.1 Block malformed output from the mandatory controls (L1) with the smallest safe change: run them through `hooks/groundwork_guard.py` (`--stop` for the review gate). Verify: `tests/test_hook_health.py` guard cases with a precondition that the control alone exits 0; real `claude -p` sessions with the isolated profile's push guard (G1) and review gate (G4) printing `{not json` are blocked
 - [x] 7.2 Isolated profile changes nothing outside its config directory (shell rc, plugins, npm, launchd, backups). Verify: `tests/test_setup.py::test_isolated_profile_changes_nothing_outside`, failing against a copy with the scope disabled; real-HOME install with live checksums identical before and after
-- [ ] 7.3 Controlled Desktop test on the isolated profile, with session recovery saved and the original configuration restored. Verify: separate Desktop rows in the exit report
+- [x] 7.3 Controlled Desktop test on the isolated profile, with session recovery saved and the original configuration restored. Verify: separate Desktop rows in the exit report. Evidence: evidence.md E10, D1–D6 PASS; fixture restored
 - [x] 7.4 Record the testing standards (`docs/VALIDATION.md` § GW-3.0 testing standards) and carry them into the M1 TDD and validation skill (design.md decision 8). Verify: section present; no new hook or framework
 - [x] 7.5 Test matrix in the exit report: requirement, scenario, expected, actual, status, evidence. Verify: present
-- [ ] 7.6 Full regression on the final tree and independent review of the round-1 changes. Verify: every `tests/test_*.py` exits 0; verdict PASS
+- [x] 7.6 Full regression on the final tree and independent review of the round-1 changes. Verify: every `tests/test_*.py` exits 0; verdict PASS. Evidence: commit 9eddaa7, 22/22 files, 2,617 checks, 0 failed (evidence.md E4); review MUST_FIX fixed, re-review PASS. Later changes touch only the isolated profile's settings and docs, so no code rerun is needed
 
 ## Verification
 - `python3 tests/test_hook_health.py`

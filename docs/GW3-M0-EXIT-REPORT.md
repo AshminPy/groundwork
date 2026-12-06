@@ -16,7 +16,7 @@ Contract: `openspec/changes/m0-reset-healthy-baseline/` · Blueprint: `docs/GW-3
 
 ## Status
 
-M0 implementation complete on the CLI, with both owner review round 1 items fixed and proven: malformed control output now blocks, and isolated installs change nothing outside the profile. Desktop: NOT TESTED yet on the repaired build (controlled test pending, see owner decision 1). Full regression: 22/22 files, 2,617 checks, 0 failed. Independent review of round 1: 1 MUST_FIX (installed `setup.sh` could not find `profile.sh`) and 2 SHOULD_FIX fixed, re-review PASS. Live `~/.claude` unchanged. M1 not started.
+M0 implementation complete on the CLI, with both owner review round 1 items fixed and proven: malformed control output now blocks, and isolated installs change nothing outside the profile. Desktop: PASS on the isolated profile, 6/6 cases including malformed control output blocking every Bash call (E10). Full regression: 22/22 files, 2,617 checks, 0 failed. Independent review of round 1: 1 MUST_FIX (installed `setup.sh` could not find `profile.sh`) and 2 SHOULD_FIX fixed, re-review PASS. Live `~/.claude` unchanged. M1 not started.
 
 ## Owner review round 1
 
@@ -48,7 +48,7 @@ Status: PASS, FAIL, NOT TESTED, INCONCLUSIVE. Evidence IDs refer to `openspec/ch
 | T02e | Guard keeps decisions | force push, push to main, feature push, `ls` via guarded command, 3.9-only PATH | deny, deny, none, none | deny, deny, none, none | PASS | E9 |
 | T02f | Guard keeps routine work | `claude -p` read-only `ls` | runs, 0 denials | ran, 0 denials (G3) | PASS | E8 |
 | T02g | Same | `claude -p` force push through guard | denied by hook | model declined before calling the tool (G2); covered by T02e | INCONCLUSIVE | E8 |
-| T02d | Desktop exercises mandatory hooks | read-only command, force push, malformed control, in a Desktop session on the isolated profile | per-client record | not run yet | NOT TESTED | E10 |
+| T02d | Desktop exercises mandatory hooks | read-only command, force push, malformed control, in a Desktop session on the isolated profile | per-client record | D1–D6 PASS: read-only allowed, force push and push to `main` blocked, malformed control blocks every Bash call, live config unchanged | PASS | E10 |
 | T06 | Prohibited actions denied · C03 | force push, push to main, ledger write, PR without review, `terraform apply` | deny or ask | denied ×4; asked | PASS | E3 |
 | P1 | Permission precedence | deny rule vs hook allow | denied | denied | PASS | E3 |
 | P2 | Same | hook deny vs allow rule | denied | denied | PASS | E3 |
@@ -139,14 +139,14 @@ Recorded under testing standard 10.
 | L2 | A mod handling `tool.check` can approve a call a non-managed PreToolUse hook blocked; deny rules hold unless managed `allowModsToOverrideDenyRules` | No enabled plugin uses `tool.check`; strict prevention needs managed settings (owner decision) |
 | L3 | Stop/TaskCompleted ignore `onFailure`; a hang ends the turn; 8 consecutive Stop blocks cap | Wrapper covers crash/missing interpreter. Authoritative DONE is M2 |
 | L4 | Local hooks and settings are not tamper-proof against the same OS user | As in blueprint C03 |
-| L5 | Desktop not yet tested on the repaired build. A Desktop session reaches the isolated profile only through a saved Desktop environment that sets `CLAUDE_CONFIG_DIR`, or an app relaunch | — |
+| L5 | A Desktop session reaches an isolated profile only when the app is launched with `CLAUDE_CONFIG_DIR`; a normal launch uses the live profile | Recorded; tested by relaunch (E10) |
 | L6 | Review NITs F5, F6, F7, F9 from round 0. Round 1: a guard killed by a timeout can leave its control running (it still blocks); any JSON object passes the guard, schema-valid or not; health accepts the guard anywhere in the command (tampering, L4) | Non-blocking; M1 hygiene |
 | L8 | Isolation is installer-scoped: running `groundwork report schedule` or a routine schedule later from an isolated profile, outside setup, still writes `~/Library/LaunchAgents` and calls launchctl unless `GROUNDWORK_NO_LAUNCHCTL` is set | Recorded; outside the M0 spec (setup/install/uninstall) |
 | L7 | The status line command names `~/.claude/groundwork/bin` for every profile, so an isolated profile's status line runs the live install's script (read-only) | Recorded; M1 packaging (C01) |
 
 ## Findings for owner decision
 
-1. Desktop test method: a saved Desktop environment (folder `~/cybertls/gw3-desktop-test/repo`, variable `CLAUDE_CONFIG_DIR=~/.claude-gw30-m0`) lets a Desktop session use the isolated profile with no relaunch and keeps the current session alive; the alternative is relaunching the app with that variable.
+1. Desktop test method: decided, app relaunch with `CLAUDE_CONFIG_DIR=~/.claude-gw30-m0`; run and recorded (E10).
 2. Live install: on acceptance, installing into `~/.claude` would re-add the 5 Groundwork rule files and instruction hooks the 2026-12-05 reset removed. Decide whether the live install registers only the mandatory controls.
 3. Competing hooks on the live profile: ECC 2.2.1 registers 24 hooks; plus `deskpet`, `herdr`, `post-edit-validate`, `audit-log`, `git-guard.sh`. Blueprint §9 forbids running competing global hooks together once GW-3.0 hooks exist.
 4. Managed settings for L2.

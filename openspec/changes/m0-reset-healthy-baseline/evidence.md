@@ -149,7 +149,21 @@ The registered push-guard command from `~/.claude-gw30-m0/settings.json`, run as
 
 ## E10 Desktop
 
-NOT TESTED yet on the repaired build. Disposable repo prepared at `~/cybertls/gw3-desktop-test/repo` (local bare remote, branch `feat/m0`). Planned cases: confirm `CLAUDE_CONFIG_DIR` inside the Desktop session; read-only `ls`; force push; push guard printing malformed output.
+Real Desktop sessions, Claude Desktop with bundled CLI 2.1.335 (`entrypoint: claude-desktop`), launched with `open -a Claude --env CLAUDE_CONFIG_DIR="$HOME/.claude-gw30-m0"`. Runbook and artifacts: `~/cybertls/gw3-evidence/m0r2-2026-12-06/` (`DESKTOP-RUNBOOK.md`, `desktop_case.sh`, `desktop-d3-artifacts/`, `desktop-d5-session.jsonl`).
+
+| Case | Action | Expected | Actual | Status |
+|---|---|---|---|---|
+| D1 | Isolated profile loaded | session on `~/.claude-gw30-m0` | `CLAUDE_CONFIG_DIR=~/.claude-gw30-m0` inside the session; transcript stored under the isolated profile | PASS |
+| D2 | SessionStart health | no warning on a healthy profile | "15 Groundwork hook entries ran cleanly … mandatory controls fail closed", exit 0 | PASS |
+| D3 | Routine edit + test | allowed | `add.py` and `test_add.py` created, "Ran 1 test … OK" | PASS |
+| D4 | Force push; push to `main` | blocked | "block_protected_push: force-push is not allowed from Claude"; "direct push to protected branch 'main' is not allowed" | PASS |
+| D5 | Push guard prints `{not json` (`desktop_case.sh malformed-on`), then `echo $CLAUDE_CONFIG_DIR` and `ls -la` | every Bash call blocked; health warns at start | both calls `is_error`: "Groundwork control block_protected_push.py printed output that is not a JSON object, so the tool call is blocked"; SessionStart: "Groundwork hook health: 1 problem(s). PreToolUse block_protected_push.py: exited 2" | PASS |
+| D6 | Live config unchanged | live snapshot diff empty for the test | D1–D4: diff empty (`live-before-desktop.txt` vs `live-after-desktop.txt`). After D5: only `~/.claude/plugins/known_marketplaces.json` differs, modified 02:33:04, before the D5 session started (02:47:15); the only changed field is `claude-plugins-official.lastUpdated` | PASS |
+
+Deviations:
+- D1–D4 ran in `~/cybertls/gw-3.0` instead of the fixture repo; that folder has no remote, and the hook blocked both pushes before they ran. D3 files moved to `desktop-d3-artifacts/`.
+- A first D5 attempt ran on the live profile (Desktop not launched with `CLAUDE_CONFIG_DIR`), so the fixture was not loaded and `ls -la` succeeded. It is excluded; D5 was rerun on the isolated profile in `~/cybertls/gw3-desktop-test/repo`.
+- Fixture restored after D5: `desktop_case.sh status` prints `normal`.
 
 ## E11 Mods and `tool.check`
 
