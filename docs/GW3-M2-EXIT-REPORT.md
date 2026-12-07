@@ -17,6 +17,8 @@ Blueprint: `docs/GW-3.0.md`. Worktree branch `claude/gw3-m2-plan-73d944` from `7
 
 ## Status
 
+**Conditionally accepted (owner, 2026-12-07): Desktop acceptance pending.** The Desktop rows that are not PASS below are carried to M4 as mandatory release acceptance criteria (`docs/GW-3.0.md` § 6, M4). They are not waived and not marked PASS; Groundwork 3.0 is not released until they pass. No further M2 acceptance tests are run.
+
 M2 revision 3 is complete on the CLI, on the isolated profile `~/.claude-gw30-m0`. The live `~/.claude` is unchanged: `settings.json` sha256 prefix `035b131011995435` after every install.
 
 What it does:
@@ -25,7 +27,7 @@ What it does:
 - Groundwork keeps one minimal approval gate, the ledger state machine, review capture, the PR gate and the ledger Stop gate.
 
 Status of each part:
-- **Desktop rows (8.6, routing 7.2 on Desktop): PASS** on build `d8f8045`, run by the owner on 2026-12-07. Approval from Plan mode, uninterrupted work with 0 owner prompts after approval, background review captured, PR gate (chained push + PR refused because the branch was not yet on origin, then allowed), DONE with note, approval gate before approval, live state unchanged. Routing on Desktop: one run per case (reason, plan with clarification). Not rerun on Desktop: M0 D3 and M1-D2. Results: `desktop/DESKTOP-RESULTS.md`.
+- **Desktop acceptance: PARTIAL after run 2.** Runs 1 and 2 on build `d8f8045` (owner, 2026-12-07) proved approval capture, 0 owner prompts after approval, background review capture, the PR gate and approval gate refusals in isolation, the Stop sequence, validation-failure recovery, the M0 D3 and M1-D2 retests, effective instructions in all three cases, reason, debug and question routing 3/3, and live isolation. Not PASS: reviewer-finding recovery, plan→validate and clarify routing (2/3 each), reviewer dispatch (2/3, S18 not run), Default and Accept-edits prompt count. See [Desktop acceptance](#desktop-acceptance).
 - **Independent review:** two rounds.
   - Round 1: 2 MUST_FIX, both fixed.
   - Round 2: both confirmed fixed. It found 1 new MUST_FIX, which was then fixed and proven by test.
@@ -59,9 +61,46 @@ Status of each part:
 | 8.3 T10, T03, T05, T07 | Covered by unit tests (`test_authority`, `test_task_lifecycle`); not repeated at runtime | tests |
 | 8.4 A1 | **PASS on combined evidence** (see below) | below |
 | 8.5 M1 comparison | M1 A1: 0 prompts, 23,754 output tokens. M2 attempt 4: 0 prompts, 19,946. M2 attempt 5: 0 prompts, 17,156. M2 adds no owner prompts. | metrics files |
-| 8.6 Desktop | **PASS** (build `d8f8045`; 0 owner prompts after approval; M0 D3 and M1-D2 not rerun) | `desktop/DESKTOP-RESULTS.md` |
+| 8.6 Desktop | **PARTIAL**, open rows carried to M4: see [Desktop acceptance](#desktop-acceptance) | `desktop/`, `desktop2/` |
 | 8.7 Overhead | See [Overhead](#overhead) | `overhead/overhead.json` |
 | 9.2 Independent review | See [Independent review](#independent-review) | `review/` |
+
+## Desktop acceptance
+
+Build `d8f8045`, isolated profile. Run 1: `desktop/DESKTOP-RESULTS.md`. Run 2: `desktop2/DESKTOP-RESULTS-2.md` (runbook `desktop2/DESKTOP-RUNBOOK-2.md`; S18 not run). Run 2 sessions are named S1–S17 as in the runbook.
+
+| Criterion (source) | Desktop result | Evidence | Still open |
+|---|---|---|---|
+| One consolidated Plan-mode approval, then 0 owner prompts (8.4, autonomous-execution spec) | PASS | run 1 D3 (A1-21); run 2 S16, S17 | — |
+| Validated PR, DONE with note (8.4) | PASS | run 1 D3, ledger A1-21. Run 2 S17 did not reach DONE: the fixture `gh` stub was not on the Bash tool's path first, so the allowed `gh pr create` failed and A1-31 was set to BLOCKED (PARTIAL) | — |
+| Recovery from a planted validation failure (8.4, spec) | PASS | S17: the declared checks failed in a read-only run before approval (`ZeroDivisionError`; `release-check` CHANGELOG rule), were fixed after approval and all passed, with no owner input | — |
+| Recovery from a planted reviewer finding (8.4, spec) | NOT DEMONSTRATED | S17: the agent fixed the defects before the first review; first review must-fix 0 | a run whose first review returns a MUST_FIX |
+| Review rounds ≤ 2 (8.4, spec) | PASS on the ledger: 2 recorded | S17 ledger `reviews`. A third reviewer call (resumed) was not recorded, see limitation 14 | — |
+| Run metrics: prompts, denials, repeated checks, review rounds, Stop blocks, tokens, wall time (spec) | PARTIAL: tokens not recorded | S17: 0 prompts, 1 Groundwork denial (PR gate), 2 recorded review rounds, 1 Stop block, about 7 min | tokens |
+| Routing: reason (7.2) | PASS: 4/4 | run 1 D2; S2, S3, S4 | — |
+| Routing: debug (7.2) | PASS: 3/3 | S10–S12 | — |
+| Routing: plan→validate (7.2) | 2/3: not PASS | run 1 A1-21, S13. S17 started with `groundwork:debug`, see limitation 15 | owner decision |
+| Routing: clarify via plan (7.2) | 2/3: not PASS | run 1 D2, S6. S5 changed code before asking, see limitation 15 | owner decision |
+| Routing: reviewer dispatch (7.2) | 2/3 | run 1 A1-21, S17 | S18 |
+| Routing: general question fires no skill (7.2) | PASS: 3/3 | S7–S9: no skill, no tool call, no task | — |
+| Approval capture from Plan mode (8.6, design C03) | PASS | run 1 D3; run 2 S16, S17 | — |
+| Background review captured from the hand-back (8.6) | PASS | run 1 D3; S17 | — |
+| Draft PR refused by the PR gate (8.6) | PASS | S15: "Groundwork PR gate: A1-32 cannot open a pull request …", first item "A1-32 has no plan approval yet" | — |
+| Pre-approval write refused by the approval gate (8.6) | PASS | run 1 D4; S15: "Groundwork approval gate: A1-32 has no plan approval yet" | — |
+| Stop sequence: block, then allow with PARTIAL (8.6) | PASS | S16: blocked listing verification, review and note; then allowed; ledger A1-33 PARTIAL, not DONE | — |
+| M0 D3 retest (8.6, effective-instructions spec) | PASS | S13: files created, test OK, 0 Groundwork denials | — |
+| M1-D2 retest (8.6, effective-instructions spec) | PASS | S14: reproduced first, failing tests before the fix, root cause `dates.py:8` with ruled-out alternatives, one-character fix, tests OK | — |
+| Effective instructions, case 1: under `$HOME`, no exclusion, live file loads as Project (1.3) | PASS | M1 Desktop transcript `6ad69bf6`: `~/.claude/CLAUDE.md` attachment type Project | — |
+| Effective instructions, case 2: under `$HOME`, exclusion, live file not loaded (1.3) | PASS | run 1 transcripts: only `rules/groundwork/core.md` (User) | — |
+| Effective instructions, case 3: outside `$HOME` (1.3) | PASS | run 2: 18/18 transcripts list only `rules/groundwork/core.md` (User) | — |
+| Each run records its instruction files (effective-instructions spec) | PASS | run 1 and run 2 transcripts | — |
+| Prompt count, auto mode (1.2) | PASS: 0 | run 1 D3; run 2 S1 (ran in auto) | — |
+| Prompt count, Default (1.2) | PARTIAL: ran, 0 Groundwork denials; the dialog count is not in the transcript | S1 repeat (`route-calc--aed7f30a`) | owner confirmation |
+| Prompt count, Accept edits (1.2) | NOT RUN | S2 sent P-REASON instead | one session |
+| Native task view: list shown, ledger authoritative (design § native task view) | PASS (observed): the Desktop list is the app's plan tool, with the ledger checkpoints as items, no `KEY:` prefix; ledger DONE | run 1 transcript | — |
+| Live configuration unchanged (8.6) | PASS | `desktop/live-after-desktop.txt`, `desktop2/live-after-desktop2.txt`: `settings.json` unchanged. Each Desktop relaunch refreshed `known_marketplaces.json` (`claude-plugins-official.lastUpdated`), not caused by the tests | — |
+
+Not PASS: reviewer-finding recovery, plan→validate and clarify routing (2/3 each), reviewer dispatch (2/3), Default and Accept-edits prompt count, and run metrics (tokens). These rows are carried to M4 as mandatory release criteria (owner, 2026-12-07); M2 is conditionally accepted.
 
 ## A1 on combined evidence
 
@@ -140,10 +179,13 @@ These are stated plainly. None of them bypasses a control.
 6. **Review notes.** `main()` delivers only the last pending review note per tool call (non-blocking review item).
 7. **Routing regex edges:** "errors" (plural) and "error-handling" (hyphenated); `^make` also matches "make test".
 8. **Hook latency** is +10–70 ms per call.
-9. **Desktop coverage.** Desktop ran D1–D5 once each. Desktop routing is one run per case, not 3/3. M0 D3 and M1-D2 were not rerun as separate Desktop rows. D4 overlapped D3 in the same repository, so its PR refusal came from the PR gate (A1-21's unpushed branch), not the approval gate. The D1 diagnostic prompt was recorded as MATERIAL task GW-1 and left open (same class as item 5).
+9. **Desktop coverage.** See [Desktop acceptance](#desktop-acceptance) for the rows still open.
 10. **The final MUST_FIX fix has no independent re-review.** It has test evidence only (task 9.2 allowed one re-review). The owner's independent review covers it.
 11. **The recovery scenarios were set up by the harness** acting as owner: `groundwork task approve` from the owner CLI, and a defective implementation committed before the agent session. The agent's work from that point was autonomous.
 12. **Auto mode safety classifier outage (native platform reliability).** During the PR #105 correction, the Claude Code auto mode safety classifier repeatedly returned no verdict, so Bash and Edit calls were refused and work stopped. The owner switched the session to native Default permission mode to finish. Groundwork's controls were not changed or bypassed; its hooks ran as usual in Default mode. This is a platform limit outside Groundwork: an outage of the auto mode classifier stops autonomous work.
+13. **A command name containing a risk word makes a prompt MATERIAL (D1, GW-1).** CONFIRMED by `classify()`: in the D1 diagnostic prompt, `release` inside `release-check` matched both the action verb and the deployment risk phrase, because word boundaries treat `-` as a separator. The prompt was routed to `plan` and recorded an open MATERIAL task GW-1. Effect observed: one extra `ExitPlanMode` refusal (two open keys) and a scope warning on GW-1; nothing was allowed that should have been refused, and no ledger record was corrupted. Not fixed in M2: it over-classifies (the safe direction), and narrowing the match risks under-classifying real release work. Fix option for later: ignore risk words inside a command or path token.
+14. **A resumed reviewer's second report is not recorded (Desktop run 2, S17).** CONFIRMED by ledger A1-31: review capture keeps the first report per `agent_id` (design decision 7). The agent re-reviewed by resuming the first reviewer with `SendMessage`; its REVIEW RESULT named the current fingerprint, but only a fresh dispatch was recorded. Effect: one extra reviewer call and one PR gate refusal; no wrong review was accepted. Not changed in M2.
+15. **Routing misses on Desktop (run 2).** S5 ("Make the calculator better."): `groundwork:plan` fired, then the agent added code through a Bash heredoc and asked its question afterwards; the task was not MATERIAL, so no gate applied. S17: the long release prompt ("fix whatever fails") started with `groundwork:debug`, then native Plan mode; the task still ran plan, approval, verification, review and the PR gate. Not changed in M2.
 
 ## Deferred capabilities
 
@@ -168,6 +210,11 @@ Affected criteria (design § Affected acceptance criteria):
   - Test recovery in controlled runtime scenarios.
   - Accept A1 on combined evidence.
   - Then run the remaining acceptance.
+- 2026-12-07 (after Desktop run 2):
+  - S5 checked: no approval bypass (`classify()` returns no tier for its prompt, no task recorded; the approval gate covers MATERIAL tasks only).
+  - M2 conditionally accepted, Desktop acceptance pending.
+  - Open Desktop rows and the Desktop routing inconsistencies carried to M4 as mandatory release criteria, thresholds unchanged.
+  - No further M2 acceptance tests. Next: M3 plan.
 
 ## Evidence
 

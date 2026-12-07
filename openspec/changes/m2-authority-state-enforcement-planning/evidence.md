@@ -136,5 +136,28 @@ Full report: `docs/GW3-M2-EXIT-REPORT.md`. Raw evidence: `~/cybertls/gw3-evidenc
 | 8.5 M1 comparison | 0 owner prompts in M1 and M2; output tokens 23,754 (M1) vs 19,946 / 17,156 (M2) | metrics files |
 | 8.7 Overhead | 17 hooks (M1 14); cache write 19.8k–23.5k (M1 23.5k–24.3k); median UPS 136 ms (M1 103) | `overhead/overhead.json` |
 | 9.2 Review | Round 1: 2 MUST_FIX fixed; round 2: confirmed, 1 new MUST_FIX fixed (`hooks/groundwork_tasks.py` `intake()` check order); its test fails on the pre-fix order (233/1) and passes after (234/0) | `review/`, `review/round2-fix-prefix-proof.txt` |
-| 8.6 Desktop | PASS on `d8f8045`: approval capture, 0 owner prompts after approval, background review, PR gate (remote check observed), DONE with note, approval gate, live unchanged; effective instructions isolated `core.md` only; M0 D3 and M1-D2 not rerun | `desktop/DESKTOP-RESULTS.md` |
+| 8.6 Desktop | PARTIAL. Run 1 on `d8f8045`: approval capture, 0 owner prompts after approval, background review, PR gate (remote check observed), DONE with note, approval gate, live unchanged, effective instructions isolated `core.md` only. Run 2: Stop sequence, isolated PR gate and approval gate refusals, validation-failure recovery, M0 D3, M1-D2, case 3, reason/debug/question routing 3/3 PASS. Not PASS: reviewer-finding recovery, plan→validate and clarify 2/3, reviewer dispatch 2/3, Default/Accept-edits prompt count | `desktop/DESKTOP-RESULTS.md`, `desktop2/DESKTOP-RESULTS-2.md` |
 | Live profile | `~/.claude/settings.json` sha256 prefix `035b131011995435` unchanged | `shasum -a 256` |
+
+## M2-D Desktop acceptance (2026-12-07, Desktop, build `d8f8045`, isolated profile)
+
+Raw evidence: `~/cybertls/gw3-evidence/m2-2026-12-06/desktop/` (run 1) and `desktop2/` (run 2: `DESKTOP-RESULTS-2.md`, 18 transcripts, live snapshots). Run 2 S18 not run.
+
+| Row | Result | Source |
+|---|---|---|
+| Approval capture, 0 owner prompts after approval | PASS | run 1 D3; run 2 S16, S17 |
+| Draft PR refused by the PR gate (approval listed first) | PASS | S15 `iso-calc--0e7fb748` |
+| Pre-approval write refused by the approval gate | PASS | run 1 D4; S15 |
+| Stop: block, then allow with PARTIAL | PASS | S16; ledger A1-33 |
+| Validation-failure recovery | PASS | S17; ledger A1-31 |
+| M0 D3, M1-D2 retests | PASS | S13, S14 |
+| Effective instructions cases 1–3 | PASS | M1 `6ad69bf6`; run 1; run 2 18/18 `core.md` only |
+| Routing reason 4/4, debug 3/3, general question 3/3 | PASS | run 1 D2; S2–S4, S10–S12, S7–S9 |
+| S5 approval bypass | None: no task recorded, `classify()` gives no tier | ledger, `classify()` |
+| Reviewer-finding recovery | NOT DEMONSTRATED | S17 `reviews[0]` must-fix 0 |
+| Routing plan→validate 2/3, clarify 2/3, reviewer dispatch 2/3 | Not PASS | S13, S17; S5, S6; S17 |
+| Prompt count Default (count unconfirmed), Accept edits (not run) | Not PASS | S1 repeat |
+| Run metrics (tokens) | PARTIAL | S17 |
+| Live unchanged | PASS | `live-after-desktop2.txt` |
+
+Not-PASS rows carried to M4 as mandatory release criteria (`docs/GW-3.0.md` § 6), owner 2026-12-07.
