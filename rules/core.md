@@ -16,6 +16,7 @@ Correctness, evidence, safety and finishing the task come before speed and polis
 | A small change | Compact plan (`/groundwork:plan`), implement, `/groundwork:validate` |
 | A material change | Native Plan mode, `/groundwork:plan`, an OpenSpec change validated with `--strict`; no implementation edit before the owner approves the plan |
 | Broken, failing, slow or unexpected behaviour | `/groundwork:debug` |
+| Where a tracked task stands, or what is left | `/groundwork:status` |
 | A material change or significant conclusion, after your own checks pass | The `groundwork:reviewer` agent |
 
 Reclassify when the task changes shape mid-way. When the prompt hook adds a `[Groundwork] Route:` line, load that skill with the Skill tool before other tools; no slash command is needed.

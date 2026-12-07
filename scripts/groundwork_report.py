@@ -741,6 +741,53 @@ def render_html(buckets: list, meta: dict, ctx_bands: dict = None) -> str:
 
 
 # ---------------------------------------------------------------- generate
+def task_metrics_path() -> Path:
+    """Per-task quality records written by the task ledger at DONE, CANCELLED and BLOCKED (GW-3.0 M3)."""
+    return Path(os.path.expanduser(os.environ.get("GROUNDWORK_TASK_METRICS_PATH") or
+                                   str(config_dir() / "groundwork" / "telemetry" / "task_metrics.jsonl")))
+
+
+def task_quality(path: Path, window_days: int, ref: dt.date) -> dict:
+    """Totals over the window from task_metrics.jsonl. Values recorded as unknown are counted as unknown, never as 0."""
+    out = {"tasks": 0, "done": 0, "blocked": 0, "partial": 0, "first_pass_verification": 0, "first_pass_review": 0,
+           "unattributed_runs": 0, "tokens_unknown": 0, "malformed": 0}
+    start = dt.datetime.combine(ref - dt.timedelta(days=window_days - 1), dt.time.min).timestamp()
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-100_000:]
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            r = json.loads(line)
+            if float(r.get("ts", 0)) < start:
+                continue
+            out["tasks"] += 1
+            out["done"] += r.get("status") == "DONE"
+            out["blocked"] += r.get("status") == "BLOCKED"
+            out["partial"] += r.get("outcome") == "PARTIAL"
+            out["first_pass_verification"] += int((r["first_pass"]["verification"] or {}).get("value") or 0)
+            out["first_pass_review"] += int((r["first_pass"]["review"] or {}).get("value") or 0)
+            out["unattributed_runs"] += int((r["verifications"]["unattributed"] or {}).get("value") or 0)
+            out["tokens_unknown"] += (r.get("tokens") or {}).get("source") == "unknown"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            out["malformed"] += 1
+    return out
+
+
+def render_task_quality(q: dict) -> str:
+    if not q["tasks"]:
+        return ""
+    return "\n".join(["", "## Task quality (task ledger)", "",
+                      f"- Tasks with a terminal record: {q['tasks']} (DONE {q['done']}, BLOCKED {q['blocked']}, "
+                      f"PARTIAL {q['partial']})",
+                      f"- First-pass failures kept after repair: {q['first_pass_verification']} check(s), "
+                      f"{q['first_pass_review']} review(s) with must-fix",
+                      f"- Declared runs with unknown result (inside compound commands): {q['unattributed_runs']}",
+                      f"- Tokens: unknown for {q['tokens_unknown']} task(s) (not observed by the ledger)",
+                      "", "_From task_metrics.jsonl: each value names its source; unknown values are not estimated._",
+                      ""])
+
+
 def generate(args) -> dict:
     cfg = load_config()
     window = int(args.window) if args.window else cfg["window_days"]
@@ -758,7 +805,8 @@ def generate(args) -> dict:
     metrics = compute(buckets, window, ref)
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     page = render_html(buckets, meta, ctx_bands)
-    md = render_markdown(metrics, meta, tool_metrics, ctx_bands)
+    quality = task_quality(task_metrics_path(), window, ref)
+    md = render_markdown(metrics, meta, tool_metrics, ctx_bands) + render_task_quality(quality)
     written = []
     targets = [("dashboard.html", page)]
     if args.snapshot:
@@ -771,7 +819,7 @@ def generate(args) -> dict:
         written.append(str(out / name))
     return {"written": written, "records": len(records), "buckets": len(buckets), "stats": stats, "summary": metrics["summary"],
             "tool_calls": tool_metrics["total"], "tool_stats": tool_stats,
-            "ctx_placed": ctx_bands["recorded"] + ctx_bands["joined"]}
+            "ctx_placed": ctx_bands["recorded"] + ctx_bands["joined"], "task_metrics": quality["tasks"]}
 
 
 # ---------------------------------------------------------------- schedule (macOS launchd)

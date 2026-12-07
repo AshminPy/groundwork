@@ -493,13 +493,42 @@ def heredoc_bodies(cmd: str) -> list[str]:
 RESERVED_WORDS = {"!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "esac", "coproc"}
 
 
+def _runner_command(argv: list[str], i: int) -> int | None:
+    """Index of the command that `groundwork task check KEY -- CMD` (also the launcher path, or python running the
+    installed groundwork_tasks.py) runs, when argv[i] starts such a runner call; else None."""
+    if not _task_cli(argv[i:]):
+        return None
+    if os.path.basename(argv[i]) == "groundwork" and argv[i + 1:i + 3] == ["task", "check"]:
+        start = i + 3
+    elif os.path.basename(argv[i]).startswith("python") and argv[i + 2:i + 3] == ["check"]:
+        start = i + 3
+    else:
+        return None
+    return argv.index("--", start) + 1 if "--" in argv[start:] else None
+
+
+def _without_runner(argv: list[str]) -> list[str]:
+    """argv without the check runner's own words (`groundwork task check KEY --`), which name the installed CLI. Only
+    a runner where the command starts (after assignments and wrappers, as strip_wrappers reads it) is removed."""
+    for i in range(len(argv)):
+        runner = _runner_command(argv, i)
+        if runner is not None:
+            if strip_wrappers(argv[:i] + ["-"])[0] == ["-"]:
+                return argv[:i] + argv[runner:]
+            return argv
+    return argv
+
+
 def strip_wrappers(argv: list[str]):
-    """Drop env assignments and harmless wrappers. Returns (argv, had_assignments)."""
+    """Drop env assignments and harmless wrappers, and the check runner's prefix. Returns (argv, had_assignments)."""
     i, assigns = 0, False
     while i < len(argv):
         t = argv[i]
         name = os.path.basename(t)
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+        runner = _runner_command(argv, i)
+        if runner is not None:
+            i = runner
+        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
             assigns, i = True, i + 1
         elif t in RESERVED_WORDS:
             i += 1
@@ -1042,31 +1071,33 @@ def _norm_tokens(cmd: str) -> list[str] | None:
 
 
 def verification_status(segs, verify_cmd: str) -> str | None:
-    return verification_match(segs, verify_cmd)[0]
+    """'counted', 'masked' (did not count: extra arguments, or its own status not observable) or None."""
+    status = verification_match(segs, verify_cmd)[0]
+    return "masked" if status == "unknown" else status
 
 
 def verification_match(segs, verify_cmd: str) -> tuple[str | None, int | None]:
     """'counted' when the declared verification command ran exactly as declared (same words; output redirection
     allowed) and its exit status is the tool's exit status: started at the beginning, after ; or && (not after ||)
     and followed only by && (found by independent review: `cmd && echo PASS || echo FAIL` exits 0 when cmd fails,
-    and `cmd -k x` / `--collect-only` are not the declared run). 'masked' when it ran but its status was not
-    observable or it ran with extra arguments; else None."""
+    and `cmd -k x` / `--collect-only` are not the declared run). 'unknown' when it ran as declared but its own
+    status was not observable (inside `;`, `|` or `||`); 'masked' when it ran with extra arguments; else None."""
     toks = _norm_tokens(verify_cmd)
     if not toks:
         return None, None
-    found = None
+    found, at = None, None
     for k, s in enumerate(segs):
         argv = s["argv"]
         if argv[: len(toks)] != toks:
             continue
         if argv != toks:
-            found = "masked"
+            found = found or "masked"
             continue
         later_ok = all(t["prev"] == "&&" for t in segs[k + 1:])
         if s["prev"] in (None, ";", "&&", "\n") and later_ok and s["next"] in (None, "&&", "\n"):
             return "counted", k
-        found = "masked"
-    return found, None
+        found, at = "unknown", k
+    return found, (at if found == "unknown" else None)
 
 
 # ---------------------------------------------------------------------------------------------- output
@@ -1520,9 +1551,13 @@ def on_subagent_start(data: dict) -> None:
     gt.bind_agent(root, task["key"], agent_id, agent_type, str(data.get("session_id") or ""), data.get("cwd") or "")
     if agent_type in gt.reviewer_types():
         fp = gt.fingerprint(root, {})
+        packet = gt.write_review_packet(root, task["key"], agent_id, fp)
         add_context("SubagentStart", (
-            f"[Groundwork] You review {task['key']} at fingerprint {fp}. End with a REVIEW RESULT block: "
-            f"Verdict: approve|changes-required, Must-fix: N, Reviewed: {fp}."))
+            f"[Groundwork] You review {task['key']} at fingerprint {fp}. "
+            + (f"The recorded evidence (diff from the task's base commit, verification runs with exit status, PRs and "
+               f"read-backs, first-pass failures, note path) is in {packet}: read it and check it against the "
+               "files. " if packet else "")
+            + f"End with a REVIEW RESULT block: Verdict: approve|changes-required, Must-fix: N, Reviewed: {fp}."))
 
 
 def take_pending_notes(data: dict) -> None:
@@ -1628,6 +1663,66 @@ def plan_gate(data: dict) -> None:
                                  str(data.get("session_id") or ""), plan)
 
 
+def _opened_head(root: str, ti: dict) -> str:
+    """The commit the PR gate validated for this route: the requested head branch, or the current branch."""
+    for s in split_segments(str(ti.get("command") or "")) or []:
+        route = pr_route(s["argv"])
+        if route and route[0] in ("create", "ready"):
+            branch = route[1].rpartition(":")[2] or (gt.git(root, "symbolic-ref", "-q", "--short", "HEAD") or "").strip()
+            return (gt.git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}") or "").strip()
+    return (gt.git(root, "rev-parse", "HEAD") or "").strip()
+
+
+def pr_view_target(argv: list[str]) -> tuple[str, str] | None:
+    """(number or URL, --repo value) for `gh pr view <N|URL> ... --json ...`, else None."""
+    a = unwrap_run(argv)
+    if len(a) < 3 or os.path.basename(a[0]) != "gh" or a[1:3] != ["pr", "view"] or "--json" not in " ".join(a):
+        return None
+    target, repo, n = "", "", 3
+    while n < len(a):
+        flag, eq, inline = a[n].partition("=")
+        if flag in ("--jq", "--template") or re.match(r"^-[^-]*[qt]", a[n]):
+            return None  # -q/-t, also attached or in a short cluster: the filter writes the output, not observed
+        if flag in ("-R", "--repo", "--json"):
+            if flag in ("-R", "--repo"):
+                repo = inline if eq else (a[n + 1] if n + 1 < len(a) else "")
+            n += 1 if eq else 2
+            continue
+        if not a[n].startswith("-") and not target:
+            target = a[n]
+        n += 1
+    return (target, repo) if target else None
+
+
+def capture_pr_readback(data: dict, ti: dict, segs: list) -> str:
+    """PostToolUse of `gh pr view N --json number,state,headRefOid,mergedAt,url`: the observed PR state, recorded
+    against the PR the task depends on (decision 5). Output that is not that JSON is ignored."""
+    if len(segs) != 1 or segs[0]["targets"] or segs[0]["heredocs"]:
+        return ""  # the output must be the command's own: one command, no redirect, nothing else writing to stdout
+    views = [v for s in segs if (v := pr_view_target(s["argv"]))]
+    if len(views) != 1:
+        return ""
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+    resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+    try:
+        view = json.loads(str(resp.get("stdout") or ""))
+    except ValueError:
+        return ""
+    if task is None or not isinstance(view, dict):
+        return ""
+    target, repo = views[0]
+    m = gt.PR_URL_PARTS.match(target)
+    number, repo = (m.group(2), m.group(1)) if m else (target, repo or gt.origin_slug(root))
+    if str(view.get("number")) != number:
+        return ""
+    view = {**view, "repo": repo.lower()}
+    note = gt.record_pr_readback(root, task["key"], view)
+    if note:
+        gt.advance(root, task["key"])
+    return f"[Groundwork] {note}." if note else ""
+
+
 def record_pr(data: dict, ti: dict) -> str:
     resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
     out = str(resp.get("stdout") or "") + " " + json.dumps(resp)[:4000]
@@ -1643,6 +1738,7 @@ def record_pr(data: dict, ti: dict) -> str:
         if task.get("status") == gt.APPROVED:
             gt.transition(root, key, gt.EXECUTING, "request", "pr")
         gt.transition(root, key, gt.CHECKING, "pull request opened", "pr")
+    gt.record_pr_opened(root, key, url.group(0), _opened_head(root, ti))
     moved, problems = gt.transition(root, key, gt.AWAITING_EXTERNAL, "validated pull request", "pr",
                                     external=url.group(0))
     if moved:
@@ -1782,7 +1878,8 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
     for s in segs:
-        if _task_cli(s["argv"]) and "approve" in s["argv"][1:4]:
+        inner = unwrap_run(s["argv"])
+        if any(_task_cli(a) and "approve" in a[1:4] for a in (s["argv"], inner)):
             deny("Groundwork: `task approve` records the owner's approval; it runs only in the owner's own terminal. "
                  "Present the plan with ExitPlanMode and wait for the owner's answer.")
     for _s, _argv, label in checked_segments(segs, cwd):
@@ -1928,7 +2025,8 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     reaches = any(t in cmd for t in ("..", "{", "$", "`", "*", "?", "["))
     for s in segs:
         argv = unwrap_run(s["argv"]) or s["argv"]
-        text = os.path.expandvars(" ".join(s["argv"] + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
+        own = _without_runner(s["argv"])
+        text = os.path.expandvars(" ".join(own + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
         named = inside or any(m in text for m in markers)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])
@@ -1977,6 +2075,13 @@ def on_pre(data: dict) -> None:
     cwd = data.get("cwd") or os.getcwd()
     if tool == "SubagentHandback":
         capture_review(data, str(ti.get("message") or ""), "SubagentHandback")  # captured even if delivery fails
+        return
+    if tool == "SendMessage":
+        root = gt.repo_root(cwd)
+        target = str(ti.get("to") or ti.get("recipient") or "")
+        if root and gt.is_recorded_reviewer(root, target):
+            deny("Groundwork: each review round needs a fresh reviewer; a resumed reviewer's report is not counted. "
+                 "Dispatch a fresh groundwork:reviewer for the next round instead of messaging this one.")
         return
     if tool == "ExitPlanMode":
         try:
@@ -2081,7 +2186,8 @@ def on_post(data: dict) -> None:
         # declares the same command (owner safeguard 1); sensitive operations invalidate every task's evidence.
         bound = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
         vtasks = [bound] if bound else []
-        plans = {t["key"]: (gt.read_plan(root, t)["verify"] if evidence and t.get("change") else []) for t in vtasks}
+        plans = {t["key"]: (gt.declared_commands(gt.read_plan(root, t)) if evidence and t.get("change") else [])
+                 for t in vtasks}
         declared = [toks for v in {v for vs in plans.values() for v in vs} if (toks := _norm_tokens(v))]
         events = []
         for t in vtasks:
@@ -2089,15 +2195,23 @@ def on_post(data: dict) -> None:
                 status, k = verification_match(segs, v)
                 if status == "counted":
                     events.append((k, 1, t, v))
+                elif status == "unknown":
+                    events.append((k, 1, t, v, None))
                 elif status == "masked":
                     notes.append(f"{t['key']}: `{v}` ran with extra arguments, piped or chained, so it does not count "
                                  "as the declared verification. Run it exactly as declared, on its own.")
         for k, (seg, argv, label) in enumerate(checked_segments(segs, cwd)):
-            if label and not _credential_read(label) and seg["argv"] not in declared:
+            if label and not _credential_read(label) and _without_runner(seg["argv"]) not in declared:
                 events.append((k, 0, None, " ".join(argv)))
         ops = 0
         touched = set()
-        for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
+        for _k, _order, t, what, *unknown in sorted(events, key=lambda e: (e[0], e[1])):
+            if t is not None and unknown:
+                gt.record_verification(root, t["key"], what, None, "compound command")
+                notes.append(f"{t['key']}: `{what}` ran inside a compound command, so its own result is unknown and "
+                             f"it does not count. Run it as `{gt.task_cli()} check {t['key']} -- {what}` (any pipe "
+                             "after it is fine) or on its own.")
+                continue
             if t is not None:
                 fails = gt.record_verification(root, t["key"], what, ok, detail)
                 touched.add(t["key"])
@@ -2119,6 +2233,10 @@ def on_post(data: dict) -> None:
             gt.advance(root, key)
         if ok and any(pr_route(s["argv"]) for s in segs):
             note = record_pr(data, ti)
+            if note:
+                notes.append(note[len("[Groundwork] "):])
+        if ok and evidence:
+            note = capture_pr_readback(data, ti, segs)
             if note:
                 notes.append(note[len("[Groundwork] "):])
         if ok and "archive" in ti["command"]:

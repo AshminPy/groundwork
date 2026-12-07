@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import unquote
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,8 +48,8 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-SCHEMA = 3
-KNOWN_SCHEMAS = (1, 2, 3)
+SCHEMA = 4
+KNOWN_SCHEMAS = (1, 2, 3, 4)
 MATERIAL, STANDARD = "MATERIAL", "STANDARD"
 OPEN, COMPLETE, CANCELLED = "open", "complete", "cancelled"
 # Task status (C04). `state` (open/complete/cancelled) is kept in step for schema-2 readers.
@@ -300,12 +301,16 @@ def _derived_status(task: dict) -> str:
 
 
 def normalize(task: dict) -> dict:
-    """Schema-3 defaults for a record of any known schema (in memory; written back on the next save)."""
+    """Schema-4 defaults for a record of any known schema (in memory; written back on the next save). Schema 4 (M3)
+    adds first_pass, prs and pr_readbacks; older fields are unchanged."""
     if task.get("schema") not in KNOWN_SCHEMAS:
         task["_unknown_schema"] = True
         return task
-    if task.get("schema", 1) < 3:
+    if task.get("schema", 1) < SCHEMA:
         task["_migrated_from"] = task.get("schema", 1)
+    task.setdefault("first_pass", [])
+    task.setdefault("prs", [])
+    task.setdefault("pr_readbacks", [])
     task.setdefault("status", _derived_status(task))
     task.setdefault("outcome", None)
     task.setdefault("approvals", [])
@@ -347,8 +352,10 @@ def save_task(root: str, task: dict) -> None:
     if task.get("_unknown_schema"):
         raise ValueError(f"{task.get('key')}: record written by an unknown schema; not overwritten")
     path = task_file(root, task["key"])
-    if task.pop("_migrated_from", None) is not None:
-        bak = path.with_name(path.stem + ".schema2.bak")
+    migrated = task.pop("_migrated_from", None)
+    if migrated is not None:
+        # once per earlier schema: the record as that schema wrote it (restored on rollback to that build)
+        bak = path.with_name(path.stem + (".schema2.bak" if migrated < 3 else f".schema{migrated}.bak"))
         if path.is_file() and not bak.exists():
             shutil.copyfile(path, bak)  # once: the record as the previous schema wrote it
     task["schema"] = SCHEMA
@@ -733,6 +740,22 @@ PLACEHOLDER = re.compile(r"<[A-Za-z_][^<>\s]*>|\{[A-Za-z_][^{}\s]*\}")
 SHELL_OPERATOR_CHARS = "();<>|&"
 
 
+# `## Outcome`: what must be observed before DONE (design decision 5): `pr: merged`, `pr: <owner>/<repo>` (a required
+# PR in another repository), `check: <command>` (a deployment or runtime verification, run after the merge).
+OUTCOME_HEADING = re.compile(r"^#{2,3}[ \t]+outcomes?[ \t]*#*[ \t]*$", re.MULTILINE | re.IGNORECASE)
+OUTCOME_LINE = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?`?(pr|check):[ \t]*`?([^`\n]+?)`?[ \t]*$", re.MULTILINE | re.IGNORECASE)
+REPO_SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def outcome_entries(text: str) -> list[tuple[str, str]]:
+    found = []
+    for m in OUTCOME_HEADING.finditer(text):
+        nxt = ANY_HEADING.search(text, m.end())
+        found += [(k.lower(), " ".join(v.split())) for k, v in
+                  OUTCOME_LINE.findall(text[m.end():nxt.start() if nxt else len(text)])]
+    return found
+
+
 def verification_entries(text: str) -> list[str]:
     """The commands listed under `## Verification` headings in one artifact."""
     found = []
@@ -817,9 +840,28 @@ def read_plan(root: str, task: dict) -> dict:
             elif len(cmd) >= 3 and cmd not in verify:
                 verify.append(cmd)
                 sources[cmd] = name
+    outcomes = {"pr_merged": False, "pr_repos": [], "checks": []}
+    for name in ("proposal.md", "design.md", "tasks.md"):
+        for kind, value in outcome_entries(tasks_text if name == "tasks.md" else _md(d / name)):
+            if kind == "pr" and value.lower() == "merged":
+                outcomes["pr_merged"] = True
+            elif kind == "pr" and REPO_SLUG.match(value):
+                if value.lower() not in outcomes["pr_repos"]:
+                    outcomes["pr_repos"].append(value.lower())
+            elif kind == "check" and _simple_command(value) and not PLACEHOLDER.search(value):
+                if value not in outcomes["checks"]:
+                    outcomes["checks"].append(value)
+            else:
+                problems.append(f"outcome `{kind}: {value}` ({name}) is not `pr: merged`, `pr: <owner>/<repo>` or "
+                                "`check: <one simple command>`")
     return {"exists": bool(task.get("change")) and d.is_dir(), "verify": verify, "problems": problems,
             "sources": sources, "tasks_total": len(CHECKBOX_ANY.findall(tasks_text)),
-            "tasks_done": len(CHECKBOX_DONE.findall(tasks_text))}
+            "tasks_done": len(CHECKBOX_DONE.findall(tasks_text)), "outcomes": outcomes}
+
+
+def declared_commands(plan: dict) -> list[str]:
+    """Every command the plan declares: verifications, then outcome checks."""
+    return plan["verify"] + [c for c in (plan.get("outcomes") or {}).get("checks", []) if c not in plan["verify"]]
 
 
 def phase(root: str, task: dict, plan: dict | None = None) -> str:
@@ -920,21 +962,37 @@ def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
     return tree[:16] or None
 
 
-def record_verification(root: str, key: str, cmd: str, ok: bool, detail: str = "") -> int:
+def record_verification(root: str, key: str, cmd: str, ok: bool | None, detail: str = "", source: str = "hook",
+                        exit_code: int | None = None) -> int:
     """Record a declared verification run at the current fingerprint. Returns the consecutive failure count of this
-    check: a failing run at a new fingerprint is one more failed fix attempt; a pass resets it (decision 16)."""
+    check: a failing run at a new fingerprint is one more failed fix attempt; a pass resets it (decision 16).
+    ok None: the run's own result is unknown (inside a compound command without the runner); it is recorded in
+    `evidence.unattributed`, never decides the check and is never a first-pass failure. The first failing attributed run after
+    approval at each fingerprint is kept in the append-only, uncapped `first_pass` list."""
     fp = fingerprint(root, {})
 
     def apply(t):
         ev = t.setdefault("evidence", {})
-        ev["verifications"] = (ev.get("verifications", []) + [
-            {"cmd": cmd, "ok": bool(ok), "ts": now(), "fp": fp, "detail": clip(detail, 200)}])[-MAX_EVIDENCE:]
+        entry = {"cmd": cmd, "ok": None if ok is None else bool(ok), "ts": now(), "fp": fp,
+                 "detail": clip(detail, 200), "source": source, "attributed": ok is not None}
+        if exit_code is not None:
+            entry["exit"] = exit_code
+        if ok is None:
+            ev["unattributed"] = (ev.get("unattributed", []) + [entry])[-MAX_EVIDENCE:]
+            add_history(t, "verification", f"unknown (compound command): {cmd}")
+            return 0
+        ev["verifications"] = (ev.get("verifications", []) + [entry])[-MAX_EVIDENCE:]
         fails = t.setdefault("failures", {})
         f = fails.get(cmd, {"count": 0, "fp": ""})
         if ok:
             fails.pop(cmd, None)
         elif f.get("fp") != fp:
             fails[cmd] = {"count": int(f.get("count", 0)) + 1, "fp": fp}
+        if not ok and current_approval(t):
+            fp_list = t.setdefault("first_pass", [])
+            if not any(e.get("kind") == "verification" and e.get("cmd") == cmd and e.get("fp") == fp for e in fp_list):
+                fp_list.append({"kind": "verification", "cmd": cmd, "fp": fp, "ts": entry["ts"], "source": source,
+                                "detail": entry["detail"]})
         add_history(t, "verification", f"{'passed' if ok else 'FAILED'}: {cmd}")
         return int(fails.get(cmd, {}).get("count", 0)) or 0
     res = update_task(root, key, apply)
@@ -1165,6 +1223,7 @@ EDGES = {
     (PLANNING, APPROVED), (APPROVED, EXECUTING), (EXECUTING, CHECKING), (CHECKING, EXECUTING),
     (CHECKING, AWAITING_EXTERNAL), (CHECKING, VERIFYING), (AWAITING_EXTERNAL, VERIFYING), (VERIFYING, EXECUTING),
     (VERIFYING, DOCUMENTING), (DOCUMENTING, DONE), (AWAITING_EXTERNAL, EXECUTING), (DOCUMENTING, EXECUTING),
+    (VERIFYING, AWAITING_EXTERNAL), (DOCUMENTING, AWAITING_EXTERNAL),
 } | {(s, BLOCKED) for s in OPEN_STATUSES if s != BLOCKED} | {(s, PLANNING) for s in OPEN_STATUSES if s != PLANNING} \
   | {(s, CANCELLED_STATUS) for s in OPEN_STATUSES}
 
@@ -1213,16 +1272,17 @@ def _guard(root: str, task: dict, target: str, ctx: dict) -> list[str]:
         if not plan["verify"]:
             return ["no verification declared: add a `## Verification` section listing each command"]
         return list(plan["problems"])
-    if target in (AWAITING_EXTERNAL, VERIFYING) and status == CHECKING:
+    if (target in (AWAITING_EXTERNAL, VERIFYING) and status == CHECKING) or (
+            target == AWAITING_EXTERNAL and status in (VERIFYING, DOCUMENTING)):
         out = checks_problems(root, task, fp=ctx.get("fp"))
         why = approval_problem(root, task)
         return out + ([why] if why else [])
     if target == VERIFYING and status == AWAITING_EXTERNAL:
-        return [] if task.get("external") else ["no external reference recorded"]
+        return outcome_state(root, task)[0]
     if target == DOCUMENTING:
         plan = read_plan(root, task) if task.get("change") else {"verify": [], "problems": [], "sources": {}}
         return [f"verification `{c}` is {s}" for c, s in evidence_state(root, task, plan)["verify"].items()
-                if s != "passed"]
+                if s != "passed"] + outcome_state(root, task, plan if task.get("change") else None)[0]
     if target == DONE:
         return completion_problems(root, task)
     if target == BLOCKED:
@@ -1251,6 +1311,8 @@ def transition(root: str, key: str, target: str, reason: str = "", actor: str = 
             add_history(t, "transition-refused", f"{edge_from} → {target}: {'; '.join(problems)[:240]}")
             return (False, problems)
         if target == BLOCKED:
+            if ctx.get("partial"):
+                t["outcome"] = PARTIAL
             t["blocked_from"] = edge_from
             t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300)})
         if target == CANCELLED_STATUS:
@@ -1265,7 +1327,50 @@ def transition(root: str, key: str, target: str, reason: str = "", actor: str = 
                     (f": {reason}" if reason else ""))
         return (True, [])
     res = update_task(root, key, apply)
+    if isinstance(res, tuple) and res[0] and target in (DONE, CANCELLED_STATUS, BLOCKED):
+        record_task_metrics(root, key)
     return res if isinstance(res, tuple) else (False, [f"{key}: record cannot be updated"])
+
+
+def metrics_path() -> Path:
+    return claude_dir() / "groundwork" / "telemetry" / "task_metrics.jsonl"
+
+
+def task_metrics(task: dict) -> dict:
+    """The quality record for a task at a terminal transition (design decision 9). Every value names its source;
+    a value Groundwork does not observe is `unknown`, never estimated."""
+    def v(value, source="ledger"):
+        return {"value": value, "source": source}
+    unknown = {"value": None, "source": "unknown"}
+    ev = task.get("evidence") or {}
+    runs = ev.get("verifications", [])
+    fp = task.get("first_pass", [])
+    end = float(task.get("completed_at") or now())
+    return {"schema": 1, "ts": now(), "key": task.get("key"), "repo": (task.get("repo") or {}).get("key"),
+            "tier": task.get("tier"), "status": task.get("status"), "outcome": task.get("outcome"),
+            "elapsed_s": v(round(end - float(task.get("created_at") or end))),
+            "verifications": {"passed": v(sum(1 for r in runs if r.get("ok") is True)),
+                              "failed": v(sum(1 for r in runs if r.get("ok") is False)),
+                              "unattributed": v(len(ev.get("unattributed", [])))},
+            "review_rounds": v(sum(1 for r in task.get("reviews", []) if r.get("valid"))),
+            "first_pass": {"verification": v(sum(1 for e in fp if e.get("kind") == "verification")),
+                           "review": v(sum(1 for e in fp if e.get("kind") == "review"))},
+            "prs": v(len(task.get("prs", []))),
+            "owner_prompts_after_approval": dict(unknown), "compactions": dict(unknown), "tokens": dict(unknown)}
+
+
+def record_task_metrics(root: str, key: str) -> None:
+    """Append the task's metrics record; a metrics failure never affects the task."""
+    try:
+        t = load_task(root, key)
+        if not t:
+            return
+        path = metrics_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(task_metrics(t), sort_keys=True) + "\n")
+    except Exception:
+        pass
 
 
 def advance(root: str, key: str) -> str | None:
@@ -1287,8 +1392,13 @@ def advance(root: str, key: str) -> str | None:
             if boxes_open or (failed and st != CHECKING) or (st == CHECKING and _check_failed(root, t, plan)):
                 if transition(root, key, EXECUTING, "a check failed or the code changed", "advance")[0]:
                     continue
+        if st in (AWAITING_EXTERNAL, VERIFYING, DOCUMENTING):
+            failed = outcome_state(root, t)[1]
+            if failed:
+                transition(root, key, BLOCKED, f"outcome check failed: {', '.join(failed)}", "advance")
+                return BLOCKED
         nxt = {EXECUTING: CHECKING if t.get("tier") == MATERIAL else None, CHECKING: VERIFYING,
-               VERIFYING: DOCUMENTING}.get(st)
+               AWAITING_EXTERNAL: VERIFYING, VERIFYING: DOCUMENTING}.get(st)
         if not nxt or not transition(root, key, nxt, "evidence", "advance")[0]:
             return st
     return load_task(root, key).get("status")
@@ -1384,11 +1494,179 @@ def record_subagent_review(root: str, key: str, agent_id: str, agent_type: str, 
                "must_fix": mf, "verdict": result.get("verdict"), "valid": not problems,
                "reason": "; ".join(problems), "revision": a.get("revision", ""), "digest": _digest(text or "")}
         t["reviews"].append(rec)
+        if rec["valid"] and (mf or 0) > 0:
+            t.setdefault("first_pass", []).append({"kind": "review", "agent_id": agent_id, "fp": fp, "ts": rec["ts"],
+                                                   "must_fix": mf})
         add_history(t, "review", f"{agent_type} {agent_id}: must_fix={mf} " +
                     ("valid" if not problems else "INVALID: " + rec["reason"][:160]))
         return rec
     res = update_task(root, key, apply)
     return res if isinstance(res, dict) else None
+
+
+PR_URL_PARTS = re.compile(r"https://[^\s/]+/([^\s/]+/[^\s/]+)/pull/(\d+)")
+
+
+def record_pr_opened(root: str, key: str, url: str, head: str) -> None:
+    """A PR this task opened: {repo, number, url, head}; head is the commit the PR gate validated (safeguard S3)."""
+    m = PR_URL_PARTS.match(url)
+    if not m:
+        return
+    pr = {"repo": m.group(1).lower(), "number": int(m.group(2)), "url": url, "head": head, "ts": now()}
+
+    def apply(t):
+        prs = t.setdefault("prs", [])
+        if not any(p.get("repo") == pr["repo"] and p.get("number") == pr["number"] for p in prs):
+            prs.append(pr)
+            add_history(t, "pr", f"{pr['repo']}#{pr['number']} at {head[:12]}")
+    update_task(root, key, apply)
+
+
+def required_prs(root: str, task: dict, plan: dict | None) -> tuple[list[dict], list[str]]:
+    """The PRs DONE depends on: every PR this task opened, plus, for each `pr: <owner>/<repo>` in the plan that this
+    task did not open, the PRs the same task key opened from that repository's own ledger. Returns (prs, problems)."""
+    prs = [dict(p) for p in task.get("prs", [])]
+    problems = []
+    for repo in ((plan or {}).get("outcomes") or {}).get("pr_repos", []):
+        if any(p.get("repo") == repo for p in prs):
+            continue
+        found = []
+        for other in _all_roots():
+            if os.path.abspath(other) == os.path.abspath(root):
+                continue
+            t = load_task(other, task.get("key", ""))
+            found += [dict(p) for p in (t or {}).get("prs", []) if p.get("repo") == repo]
+        if found:
+            prs += found
+        else:
+            problems.append(f"declared PR in {repo}: no PR recorded for {task.get('key')} there (open it from that "
+                            f"repository with the task key named, so the PR gate checks and records it)")
+    return prs, problems
+
+
+def record_pr_readback(root: str, key: str, view: dict) -> str | None:
+    """`gh pr view N --repo R --json number,state,headRefOid,mergedAt,url` output for a PR the task depends on.
+    Returns a note, or None when the output matches no required PR."""
+    t = load_task(root, key)
+    if not t:
+        return None
+    try:
+        number = int(view.get("number"))
+    except (TypeError, ValueError):
+        return None
+    m = PR_URL_PARTS.match(str(view.get("url") or ""))
+    repo = (m.group(1).lower() if m else str(view.get("repo") or "").lower())
+    prs, _ = required_prs(root, t, read_plan(root, t) if t.get("change") else None)
+    pr = next((p for p in prs if p.get("repo") == repo and p.get("number") == number), None)
+    if pr is None or not view.get("headRefOid") or "state" not in view:
+        return None
+    rb = {"repo": repo, "number": number, "state": str(view.get("state")), "head": str(view.get("headRefOid")),
+          "merged_at": view.get("mergedAt") or None, "ts": now()}
+
+    def apply(task):
+        task["pr_readbacks"] = (task.get("pr_readbacks", []) + [rb])[-MAX_EVIDENCE:]
+        add_history(task, "pr-readback", f"{repo}#{number}: {rb['state']} at {rb['head'][:12]}")
+    update_task(root, key, apply)
+    return f"{key}: read back {repo}#{number}: {rb['state']}" + (
+        "" if rb["head"] == pr.get("head") else f" (head {rb['head'][:12]} is not the validated {pr.get('head', '')[:12]})")
+
+
+def readback_cmd(pr: dict) -> str:
+    return f"gh pr view {pr['number']} --repo {pr['repo']} --json number,state,headRefOid,mergedAt,url"
+
+
+def outcome_state(root: str, task: dict, plan: dict | None = None) -> tuple[list[str], list[str]]:
+    """(problems, failed checks) for the declared outcomes (design decision 5, OD2, safeguard S3). A PR outcome is
+    met when every required PR has a read-back with mergedAt set and headRefOid equal to the recorded head; each
+    `check:` command must pass after the last merged read-back. No outcome applies when the task opened no PR and
+    the plan declares none."""
+    plan = plan if plan is not None else (read_plan(root, task) if task.get("change") else None)
+    out = (plan or {}).get("outcomes") or {"pr_merged": False, "pr_repos": [], "checks": []}
+    prs, problems = required_prs(root, task, plan)
+    if (out["pr_merged"] or out["pr_repos"]) and not prs and not problems:
+        problems.append("the plan declares `pr: merged` but no pull request is recorded for this task")
+    if task.get("external") and not task.get("prs"):
+        problems.append("an external step was recorded without a validated PR record; open or reopen the PR "
+                        "through the PR gate so its head is recorded")
+    merged_ts = 0.0
+    for pr in prs:
+        rbs = [r for r in task.get("pr_readbacks", []) if r.get("repo") == pr["repo"] and r.get("number") == pr["number"]]
+        if not rbs:
+            problems.append(f"{pr['repo']}#{pr['number']}: no read-back yet (run: {readback_cmd(pr)})")
+            continue
+        rb = rbs[-1]
+        if rb.get("head") != pr.get("head"):
+            problems.append(f"{pr['repo']}#{pr['number']}: head {rb.get('head', '')[:12]} is not the validated commit "
+                            f"{pr.get('head', '')[:12]}")
+        elif not rb.get("merged_at"):
+            problems.append(f"{pr['repo']}#{pr['number']}: {rb.get('state')}, not merged (read back again after the "
+                            f"merge: {readback_cmd(pr)})")
+        else:
+            merged_ts = max(merged_ts, float(rb.get("ts", 0)))
+    failed = []
+    ev = task.get("evidence") or {}
+    for cmd in out["checks"]:
+        after = [r for r in ev.get("verifications", []) if r.get("cmd") == cmd and float(r.get("ts", 0)) >= merged_ts]
+        if not after:
+            problems.append(f"outcome check `{cmd}` has not run" + (" after the merge" if prs else "") +
+                            f" (run: {task_cli()} check {task.get('key')} -- {cmd})")
+        elif not after[-1].get("ok"):
+            failed.append(cmd)
+            problems.append(f"outcome check `{cmd}` failed")
+    return problems, failed
+
+
+MAX_PACKET_DIFF = 200_000  # characters of diff in a review packet
+
+
+def write_review_packet(root: str, key: str, agent_id: str, fp: str) -> str | None:
+    """The evidence a reviewer checks, as a file in the repository's git directory (inside the repository, never
+    tracked, outside the fingerprint): diff from the task's base commit, untracked files, verification runs, PRs,
+    first-pass failures and the note path. Returns its path, or None when it cannot be written."""
+    t = load_task(root, key)
+    gdir = (git(root, "rev-parse", "--absolute-git-dir") or "").strip()
+    if not t or not gdir:
+        return None
+    base = t.get("base_commit") or EMPTY_TREE
+    diff = git(root, "diff", base) or ""
+    untracked = (git(root, "ls-files", "--others", "--exclude-standard") or "").split("\n")
+    ev = t.get("evidence") or {}
+
+    def row(r):
+        res = "unknown" if r.get("ok") is None else ("passed" if r.get("ok") else "FAILED")
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(float(r.get("ts", 0))))
+        return f"| `{r.get('cmd')}` | {res} | {r.get('exit', '')} | {r.get('source', 'hook')} | {r.get('fp')} | {when} |"
+    lines = [f"# Review packet: {key}", "", f"Fingerprint: {fp}  ", f"Base commit: {base}  ",
+             f"Status: {t.get('status')}  ", f"Note: {t.get('note_ref') or 'not recorded'}", "",
+             "## Verification runs", "", "| Command | Result | Exit | Source | Fingerprint | Time (UTC) |",
+             "|---|---|---|---|---|---|"]
+    lines += [row(r) for r in ev.get("verifications", []) + ev.get("unattributed", [])]
+    lines += ["", "## Outcome", "", "The plan's `## Outcome` lines (`pr:`, `check:`) are external outcomes that Groundwork "
+              "checks after the pull request is opened. They are not met at review time and an unmet one is not a "
+              "review finding."]
+    lines += ["", "## First-pass failures", ""] + [f"- {json.dumps(e, sort_keys=True)}" for e in t.get("first_pass", [])]
+    lines += ["", "## Pull requests", ""] + [f"- {json.dumps(p, sort_keys=True)}" for p in t.get("prs", [])]
+    lines += ["", "## PR read-backs", ""] + [f"- {json.dumps(r, sort_keys=True)}" for r in t.get("pr_readbacks", [])]
+    lines += ["", "## Untracked files", ""] + [f"- {u}" for u in untracked if u]
+    lines += ["", f"## Diff from {base[:12]}", "", "```diff",
+              diff[:MAX_PACKET_DIFF] + ("\n[diff truncated]" if len(diff) > MAX_PACKET_DIFF else ""), "```", ""]
+    path = Path(gdir) / "groundwork" / f"review-{key}-{re.sub(r'[^A-Za-z0-9_-]', '', agent_id)[:40]}.md"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines))
+    except OSError:
+        return None
+    return str(path)
+
+
+def is_recorded_reviewer(root: str, target: str) -> bool:
+    """Whether `target` (a SendMessage recipient) is an allowlisted reviewer agent recorded on any task here."""
+    target = target.strip()
+    if not target:
+        return False
+    names = {target, target.removeprefix("agent-"), "agent-" + target}
+    return any(a.get("agent_id") in names and a.get("agent_type") in reviewer_types()
+               for t in load_tasks(root) for a in t.get("agents", []))
 
 
 def review_rounds(task: dict) -> int:
@@ -1405,21 +1683,162 @@ def failure_count(task: dict, cmd: str) -> int:
 
 # Note reference (transition #11).
 
+# Task note vaults (design decision 7, OD3, safeguard S4): local configuration in the owner's own Claude Code settings
+# `env`, as GROUNDWORK_REVIEWERS is; never in a repository.
+#   GROUNDWORK_NOTE_VAULTS     name=path;name=path
+#   GROUNDWORK_NOTE_VAULT_MAP  repo-path-prefix=name;...;*=name   (longest prefix wins; * is the default)
+NOTE_SECTIONS = ("Outcome", "Evidence", "Decisions", "Limitations")
+OBSIDIAN_LINK = re.compile(r"obsidian://[^\s)\]>\"']*?[?&]vault=([^&\s)\]>\"']+)", re.IGNORECASE)
+
+
+def _entries(value: str) -> tuple[list[tuple[str, str]], list[str]]:
+    out, bad = [], []
+    for part in (p.strip() for p in value.split(";")):
+        if not part:
+            continue
+        k, eq, v = part.partition("=")
+        if not eq or not k.strip() or not v.strip():
+            bad.append(part)
+        else:
+            out.append((k.strip(), v.strip()))
+    return out, bad
+
+
+def note_vaults() -> tuple[dict[str, str], list[tuple[str, str]], list[str]]:
+    """(vault name -> real path, [(repo prefix or *, vault name)], configuration problems)."""
+    problems = []
+    raw_vaults = os.environ.get("GROUNDWORK_NOTE_VAULTS", "").strip()
+    raw_map = os.environ.get("GROUNDWORK_NOTE_VAULT_MAP", "").strip()
+    if not raw_vaults or not raw_map:
+        return {}, [], ["GROUNDWORK_NOTE_VAULTS and GROUNDWORK_NOTE_VAULT_MAP must both be set in your Claude Code "
+                        "settings `env` (see `groundwork doctor` for the vaults Obsidian knows)"]
+    vaults = {}
+    entries, bad = _entries(raw_vaults)
+    problems += [f"GROUNDWORK_NOTE_VAULTS entry `{b}` is not name=path" for b in bad]
+    for name, path in entries:
+        real = os.path.realpath(os.path.expanduser(path))
+        if name in vaults:
+            problems.append(f"vault `{name}` is configured twice")
+        elif not os.path.isdir(real):
+            problems.append(f"vault `{name}` path does not exist")
+        vaults[name] = real
+    mapping, bad = _entries(raw_map)
+    problems += [f"GROUNDWORK_NOTE_VAULT_MAP entry `{b}` is not prefix=name" for b in bad]
+    problems += [f"GROUNDWORK_NOTE_VAULT_MAP names unknown vault `{n}`" for _, n in mapping if n not in vaults]
+    return vaults, mapping, problems
+
+
+def vault_for(root: str, mapping: list[tuple[str, str]]) -> str | None:
+    """The vault name the repository at `root` maps to: the longest matching path prefix, else `*`."""
+    real = os.path.realpath(root)
+    best, name = -1, None
+    for prefix, vault in mapping:
+        if prefix == "*":
+            if best < 0:
+                name = vault
+            continue
+        p = os.path.realpath(os.path.expanduser(prefix))
+        if (real == p or real.startswith(p.rstrip(os.sep) + os.sep)) and len(p) > best:
+            best, name = len(p), vault
+    return name
+
+
+def _secret_patterns() -> list:
+    """The redaction patterns of scripts/groundwork_copilot.py (token, key and URL-credential shapes), loaded from the
+    repository or the installed copy; the free-text `authorization:` pattern is left out (it matches prose)."""
+    import importlib.util
+    for cand in (Path(__file__).resolve().parent.parent / "scripts" / "groundwork_copilot.py",
+                 claude_dir() / "groundwork" / "bin" / "groundwork_copilot.py"):
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("groundwork_copilot_patterns", cand)
+            mod = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:
+                continue
+            return [p for p, _ in mod._SECRET_PATTERNS if "authorization" not in p.pattern] + [mod._KEY_BEGIN]
+    return []
+
+
+def vaults_report() -> list[str]:
+    """Configured note vaults, the repository map, and Obsidian's own vault registry (read-only)."""
+    vaults, mapping, problems = note_vaults()
+    lines = [f"note vault {n}: {p}" for n, p in vaults.items()]
+    lines += [f"note vault map: {pre} -> {n}" for pre, n in mapping]
+    lines += [f"note vault configuration problem: {p}" for p in problems]
+    reg = Path(os.path.expanduser("~/Library/Application Support/obsidian/obsidian.json"))
+    if not reg.is_file():
+        reg = Path(os.path.expanduser("~/.config/obsidian/obsidian.json"))
+    try:
+        known = json.loads(reg.read_text()).get("vaults", {})
+        lines += [f"obsidian vault: {v.get('path')}" for v in known.values() if isinstance(v, dict)]
+    except (OSError, ValueError, AttributeError):
+        lines.append("obsidian vault registry: not found")
+    return lines
+
+
 def note_ref_problem(task: dict) -> str | None:
+    """Why the task note does not prove completion, or None (decision 7): configured vaults, the repository's
+    vault, no other vault's path or link, the task key, the required sections, the final commit or PR, written after
+    the last evidence, no secret pattern."""
     key = task.get("key", "this task")
     ref = task.get("note_ref")
     if not ref:
         return f"no note reference recorded ({task_cli()} note-ref {key} <path to the task note>)"
+    vaults, mapping, problems = note_vaults()
+    if problems:
+        return "note vault configuration: " + "; ".join(problems)
+    root = task.get("repo_root") or ""
+    name = vault_for(root, mapping)
+    if not name:
+        return "note vault configuration: this repository maps to no vault (add a prefix or `*` entry)"
     p = Path(os.path.expanduser(ref))
+    real = os.path.realpath(p)
+    if not (real + os.sep).startswith(vaults[name].rstrip(os.sep) + os.sep):
+        return f"the note {ref} is not in the `{name}` vault this repository maps to"
     if not p.is_file():
         return f"the note reference {ref} does not exist"
     try:
         text = p.read_text(errors="replace")[:2_000_000]
     except OSError:
         return f"the note reference {ref} cannot be read"
+    out = []
     if key not in text and key not in p.name:
-        return f"the note {ref} does not name {key}"
-    return None
+        out.append(f"it does not name {key}")
+    home = os.path.expanduser("~")
+    raw = dict(_entries(os.environ.get("GROUNDWORK_NOTE_VAULTS", ""))[0])
+    for other, path in vaults.items():
+        if other == name:
+            continue
+        forms = {path, os.path.expanduser(raw.get(other, path)).rstrip(os.sep)}
+        forms |= {f.replace(home, "~", 1) for f in forms if f.startswith(home + os.sep)}
+        if any(f in text for f in forms):
+            out.append(f"it contains a path in the `{other}` vault")
+        if any(v.lower() in (other.lower(), os.path.basename(path).lower())
+               for v in (unquote(x) for x in OBSIDIAN_LINK.findall(text))):
+            out.append(f"it links to the `{other}` vault")
+    missing = [s for s in NOTE_SECTIONS if not re.search(rf"^#{{1,6}}[ \t]+{s}\b", text, re.MULTILINE | re.IGNORECASE)]
+    if missing:
+        out.append("missing section(s): " + ", ".join(missing))
+    head = (git(root, "rev-parse", "HEAD") or "").strip() if root else ""
+    refs = [head[:12]] if head else []
+    refs += [pr.get("url", "") for pr in task.get("prs", [])] + [e.get("ref", "") for e in task.get("external", [])]
+    if not any(r and r in text for r in refs):
+        out.append("it names neither the final commit (12-character prefix) nor the PR URL")
+    ev = task.get("evidence") or {}
+    last = max([float(v.get("ts", 0)) for v in ev.get("verifications", [])] +
+               [float(r.get("ts", 0)) for r in task.get("reviews", [])] + [0.0])
+    try:
+        if p.stat().st_mtime < last:
+            out.append("it was last written before the latest evidence")
+    except OSError:
+        pass
+    patterns = _secret_patterns()
+    if not patterns:
+        out.append("the secret patterns could not be loaded, so the note cannot be checked")
+    elif any(pat.search(text) for pat in patterns):
+        out.append("it contains a secret-shaped value")
+    return f"the note {ref}: " + "; ".join(out) if out else None
 
 
 def set_note_ref(root: str, key: str, ref: str) -> tuple[bool, str]:
@@ -1570,9 +1989,11 @@ def completion_problems(root: str, task: dict, plan: dict | None = None, state: 
     if task.get("tier") != MATERIAL:
         if task.get("change"):
             problems += checks_problems(root, task, plan=plan)
+        problems += outcome_state(root, task, plan)[0]
         why = note_ref_problem(task)
         return problems + ([why] if why else [])
     plan = plan or read_plan(root, task)
+    problems += outcome_state(root, task, plan)[0]
     why = approval_problem(root, task)
     if why:
         problems.append(why)
@@ -1621,6 +2042,38 @@ def complete(root: str, key: str) -> tuple[bool, str]:
     return True, "\n".join(lines)
 
 
+def run_check(root: str, key: str, argv: list[str]) -> int:
+    """`groundwork task check KEY -- CMD`: run a command declared in the task's `## Verification` once, without a
+    shell, with standard input, output and error unchanged; record its own exit status; exit with that status."""
+    t = load_task(root, key)
+    if not t:
+        print(f"groundwork: no task {key} in {root}; nothing was run", file=sys.stderr)
+        return 2
+    declared = next((v for v in (declared_commands(read_plan(root, t)) if t.get("change") else [])
+                     if _split(v) == argv), None)
+    if not argv or declared is None:
+        print(f"groundwork: `{' '.join(argv)}` is not declared in {key}'s ## Verification; nothing was run or "
+              "recorded", file=sys.stderr)
+        return 2
+    try:
+        rc = subprocess.run(argv).returncode
+    except FileNotFoundError:
+        rc = 127
+        print(f"groundwork: command not found: {argv[0]}", file=sys.stderr)
+    except KeyboardInterrupt:
+        return 130
+    record_verification(root, key, declared, rc == 0, "" if rc == 0 else f"Exit code {rc}", "runner", rc)
+    advance(root, key)
+    return rc
+
+
+def _split(cmd: str) -> list[str] | None:
+    try:
+        return shlex.split(cmd)
+    except ValueError:
+        return None
+
+
 def check(root: str, key: str, external_done: bool = False) -> tuple[bool, str]:
     """`groundwork task check`: advance the task as far as its evidence allows (transitions #3-#10)."""
     task = load_task(root, key)
@@ -1635,7 +2088,7 @@ def check(root: str, key: str, external_done: bool = False) -> tuple[bool, str]:
     st = advance(root, key)
     task = load_task(root, key)
     left = completion_problems(root, task) if st == DOCUMENTING else checks_problems(root, task) if st in (
-        CHECKING, VERIFYING) else []
+        CHECKING, VERIFYING) else outcome_state(root, task)[0] if st == AWAITING_EXTERNAL else []
     return True, f"{key}: {st}" + ("".join(f"\n  - {p}" for p in left) if left else "")
 
 
@@ -1665,7 +2118,7 @@ def set_blocker(root: str, key: str, reason: str | None, partial: bool = False) 
                 add_history(t, "blocked", reason)
             update_task(root, key, more)
             return True, f"{key}: blocker recorded (already BLOCKED)"
-        moved, problems = transition(root, key, BLOCKED, reason, "cli")
+        moved, problems = transition(root, key, BLOCKED, reason, "cli", partial=partial)
         if not moved:
             return False, "; ".join(problems)
         if partial:
@@ -1706,7 +2159,8 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
                 "section, specs, tasks), then get the plan approved in Plan mode; implementation starts after "
                 "approval")
     if task.get("status") == AWAITING_EXTERNAL:
-        return f"waiting on an external step ({', '.join(e.get('ref', '') for e in task.get('external', [])[-2:])}); then: {task_cli()} check {key} --external-done"
+        left = outcome_state(root, task, plan)[0]
+        return f"waiting on the declared outcome: {left[0]}" if left else f"run: {task_cli()} check {key}"
     if ph == "implementing":
         return f"implement the next unchecked task in {plan_rel(root, task)}/tasks.md (/opsx:apply)"
     problems = completion_problems(root, task, plan, state)
@@ -1721,6 +2175,38 @@ def evidence_summary(root: str, task: dict, plan: dict | None = None, state: dic
     passed = sum(1 for v in state["verify"].values() if v == "passed")
     review = "none" if state["review"] is None else f"{state['review']} must-fix"
     return f"verify {passed}/{len(state['verify'])} passed, review {review}"
+
+
+def owner_action(root: str, task: dict) -> str:
+    """What only the owner can do next for this task, or "none"."""
+    st = task.get("status")
+    if st == PLANNING and task.get("tier") == MATERIAL:
+        return "approve the plan when it is presented in Plan mode"
+    if st == BLOCKED:
+        return "resolve the blocker: " + clip((task.get("blockers") or [{}])[-1].get("reason"), 160)
+    if st == AWAITING_EXTERNAL:
+        left = outcome_state(root, task)[0]
+        return ("review and merge the pull request(s), or complete the declared deployment" if left else "none")
+    return "none"
+
+
+def status_lines(root: str, task: dict) -> list[str]:
+    """The task's outcome evidence for `status KEY` and `show`: owner action, PRs and read-backs, first-pass failures
+    and unknown runs (M3 decisions 2, 3, 5)."""
+    lines = [f"  owner action: {owner_action(root, task)}"]
+    rbs = task.get("pr_readbacks", [])
+    for pr in task.get("prs", []):
+        rb = [r for r in rbs if r.get("repo") == pr.get("repo") and r.get("number") == pr.get("number")]
+        seen = (f"{rb[-1].get('state')} at {str(rb[-1].get('head'))[:12]}" if rb else "not read back")
+        lines.append(f"  PR {pr.get('repo')}#{pr.get('number')} (validated {str(pr.get('head'))[:12]}): {seen}")
+    for fp in task.get("first_pass", []):
+        what = f"`{fp.get('cmd')}` failed" if fp.get("kind") == "verification" else f"review must-fix {fp.get('must_fix')}"
+        lines.append(f"  first pass: {what} at {iso(fp.get('ts'))} (fingerprint {fp.get('fp')})")
+    unknown = (task.get("evidence") or {}).get("unattributed", [])
+    if unknown:
+        lines.append(f"  unknown runs: {len(unknown)} declared run(s) inside compound commands, not counted "
+                     f"(use {task_cli()} check {task.get('key')} -- <command>)")
+    return lines
 
 
 def render(root: str, task: dict, detail: bool = False) -> str:
@@ -1757,6 +2243,7 @@ def render(root: str, task: dict, detail: bool = False) -> str:
     if ev.get("operations"):
         op = ev["operations"][-1]
         lines.append(f"  last sensitive operation: {op.get('cmd')} at {iso(op.get('ts'))}")
+    lines += status_lines(root, task)
     if is_open(task):
         lines += scope_lines(root, task)
     if task.get("notes"):
@@ -1811,6 +2298,14 @@ def _all_roots() -> list[str]:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["check"] and "--" in argv:
+        head, cmd = argv[:argv.index("--")], argv[argv.index("--") + 1:]
+        root = repo_root(os.getcwd())
+        if len(head) != 2 or not KEY_SAFE.match(head[1].upper()) or not root:
+            print("usage: groundwork task check KEY -- COMMAND (inside the task's repository)", file=sys.stderr)
+            return 2
+        return run_check(root, head[1].upper(), cmd)
     p = argparse.ArgumentParser(prog="groundwork task", description="Groundwork task tracking around native "
                                 "OpenSpec: intake, status, evidence and evidence-based completion.")
     sub = p.add_subparsers(dest="cmd")
@@ -1831,7 +2326,8 @@ def main(argv=None) -> int:
     s.add_argument("reason", nargs="*")
     s.add_argument("--clear", action="store_true")
     s.add_argument("--partial", action="store_true", help="also record the outcome PARTIAL")
-    s = sub.add_parser("check", help="advance the task as far as its evidence allows")
+    s = sub.add_parser("check", help="advance the task as far as its evidence allows; `check KEY -- CMD` runs a "
+                       "declared verification command and records its exit status")
     s.add_argument("key")
     s.add_argument("--external-done", action="store_true", help="the declared external step (PR merge) happened")
     s = sub.add_parser("note-ref", help="record the task note that completion requires")
@@ -1843,11 +2339,15 @@ def main(argv=None) -> int:
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
+    sub.add_parser("vaults", help="read-only: the configured note vaults and the vaults Obsidian has registered")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")
     a = p.parse_args(argv)
     if not a.cmd:
         p.print_help()
+        return 0
+    if a.cmd == "vaults":
+        print("\n".join(vaults_report()))
         return 0
     if a.cmd == "fingerprint":
         root = repo_root(os.getcwd())
@@ -1893,6 +2393,7 @@ def main(argv=None) -> int:
             print(f"no task {key} in {root}", file=sys.stderr)
             return 1
         print(render(root, t))
+        print("\n".join(status_lines(root, t)))
         for name, ok in checkpoints(root, t):
             print(f"  [{'x' if ok else ' '}] {key}: {name}")
         return 0

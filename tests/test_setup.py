@@ -20,7 +20,7 @@ SETUP = REPO_ROOT / "setup.sh"
 CLAUDE_STUB = REPO_ROOT / "tests" / "claude_stub.py"
 # The `claude` stand-in: plugin and marketplace state in the config dir, as the real CLI keeps it (tests/claude_stub.py).
 CLAUDE_STUB_BODY = f'exec "{sys.executable}" "{CLAUDE_STUB}" "$@"\n'
-SKILLS = ("clarify", "plan", "reason", "validate", "debug")
+SKILLS = ("clarify", "plan", "reason", "validate", "debug", "status")
 
 _FAILURES: list[str] = []
 PASS = FAIL = 0

@@ -13,6 +13,17 @@ The reviewer definition SHALL require that, for each critical external claim in 
 - **WHEN** the installer verifies the reviewer definition
 - **THEN** its tools are still limited to read-only tools
 
+### Requirement: Reviewer can inspect actual evidence read-only
+When an allowlisted reviewer starts, Groundwork SHALL write a review packet with the diff from the task's base commit, the task's verification entries, recorded PRs and read-backs, first-pass entries and the note path, and SHALL give its path to the reviewer. The reviewer's tools SHALL remain read-only.
+
+#### Scenario: Packet for the reviewer
+- **WHEN** `groundwork:reviewer` starts for a task with two verification runs and one PR
+- **THEN** the packet lists both runs, the PR and the diff, and the reviewer definition is unchanged in its tools
+
+#### Scenario: Other agents
+- **WHEN** a non-reviewer agent starts
+- **THEN** no packet is written
+
 ### Requirement: Fresh reviewer for each round
 Each review round SHALL be a new dispatch of an allowlisted reviewer. A `SendMessage` to a recorded reviewer `agent_id` SHALL be denied with a message to dispatch a fresh reviewer, and a later report from a reused reviewer SHALL NOT be recorded. The denial SHALL NOT change the tool input.
 

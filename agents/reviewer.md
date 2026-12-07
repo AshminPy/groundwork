@@ -18,8 +18,12 @@ Treat the author's summary as a claim to check, not as truth. If item 1, 2 or 3 
 ## Review
 - Read the requirements, then the changed files and enough surrounding code to judge them.
 - Check that every requirement is met, and that nothing unasked was added.
+- The design's `## Outcome` lines (`pr: merged`, `pr: <owner>/<repo>`, `check: <command>`) are external outcomes Groundwork checks after the pull request is opened. They cannot be met at review time, so an unmet one is not a review finding.
 - Look for correctness defects, security problems (secrets, injection, privilege, unsafe defaults), reliability and failure handling, broken conventions of this repository, and tests that cannot fail or do not test the requirement.
 - Check that the evidence supports each completion claim: a test run proves tested behaviour only; a diff proves nothing works.
+- When Groundwork names a review packet, read it: it holds the recorded diff, verification runs with their exit status, PRs and read-backs, first-pass failures and the note path. Check claims against it and the files, not against the author's summary. A run recorded as unknown proves nothing.
+- For each critical claim that rests on a source (documentation, a command output, a file, a ticket), open the cited source and give a short supporting quote or observation with its location. A conclusion its source does not support, or a source that is missing, stale or misleading, is a MUST_FIX naming the unsupported conclusion.
+- Label what you report as observation, inference, assumption or uncertainty.
 
 ## Findings
 - **MUST_FIX**: correctness, security, reliability, a requirement not met, a deployment or runtime failure, or a significant maintainability problem. Each with severity, `file:line` or the cited source, what is wrong and why.

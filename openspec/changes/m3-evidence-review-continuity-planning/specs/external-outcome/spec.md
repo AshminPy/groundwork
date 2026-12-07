@@ -14,11 +14,19 @@ A task plan SHALL declare its applicable outcomes in `## Outcome` as `pr: merged
 - **THEN** the task is AWAITING_EXTERNAL, not DONE
 
 ### Requirement: PR identity and read-back
-Groundwork SHALL record a created PR as repository, number, URL and head commit. A PR outcome SHALL be met only by an observed read-back: the output of `gh pr view <number> --repo <repo> --json state,headRefOid,mergedAt` for the recorded PR, where `headRefOid` equals the reviewed commit and `mergedAt` is set. A CLI flag SHALL NOT satisfy an outcome.
+Groundwork SHALL record every PR a task creates, in any repository, as repository, number, URL and the head commit the PR gate validated. A plan MAY declare required PRs in other repositories as `pr: <owner>/<repo>`. The PR outcome SHALL be met only when every recorded PR and every declared repository has a merged read-back. A PR outcome SHALL be met only by an observed read-back: the output of `gh pr view <number> --repo <repo> --json state,headRefOid,mergedAt` for the recorded PR, where `headRefOid` equals the recorded head and `mergedAt` is set. A CLI flag SHALL NOT satisfy an outcome.
 
 #### Scenario: Head commit differs
 - **WHEN** the read-back shows a `headRefOid` other than the reviewed commit
 - **THEN** the outcome is not met and the reason names both commits
+
+#### Scenario: Two repositories, one merged
+- **WHEN** a task opened PRs in two repositories and only one read-back shows a merge
+- **THEN** the outcome is not met
+
+#### Scenario: Declared PR never opened
+- **WHEN** the plan declares `pr: acme/infra` and no PR was recorded in that repository
+- **THEN** the outcome is not met
 
 #### Scenario: PR still open
 - **WHEN** the read-back state is OPEN

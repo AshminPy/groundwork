@@ -1,0 +1,10 @@
+---
+name: status
+description: Report where a Groundwork task stands, from the task ledger only. Use when asked for a task's status, what is left, what the owner must do, or whether a PR or deployment is still pending. Do not use to change a task.
+---
+
+# Status
+
+1. Run `groundwork task status <KEY>` for one task, or `groundwork task status` for the open tasks in this repository. If `groundwork` is not on PATH, run the task CLI path that Groundwork's hook messages name.
+2. Report what it prints, nothing more: status, next action, owner action, PRs with their read-back state, evidence, first-pass failures and unknown runs. Quote the next action and the owner action as printed.
+3. Do not infer progress from the task brief, the conversation or the repository. The ledger is the record; if it looks wrong, say so and suggest `groundwork doctor`.

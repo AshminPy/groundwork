@@ -75,7 +75,12 @@ class Env:
     def __init__(self, base: Path):
         self.cfg = base / "claude"
         self.cfg.mkdir(parents=True)
-        self.env = {**os.environ, **GIT_ENV, "CLAUDE_CONFIG_DIR": str(self.cfg)}
+        (base / "notes").mkdir(exist_ok=True)
+        # task notes go to a configured vault (M3 decision 7); a second vault proves notes stay in their own
+        (base / "personal-vault").mkdir(exist_ok=True)
+        self.vault_env = {"GROUNDWORK_NOTE_VAULTS": f"work={base / 'notes'};personal={base / 'personal-vault'}",
+                          "GROUNDWORK_NOTE_VAULT_MAP": "*=work"}
+        self.env = {**os.environ, **GIT_ENV, "CLAUDE_CONFIG_DIR": str(self.cfg), **self.vault_env}
         self.env.pop("GROUNDWORK_TASK_GATE", None)
         self.env.pop("CLAUDECODE", None)  # the CLI runs as the owner's terminal; Claude's shell is tested explicitly
 
@@ -138,21 +143,28 @@ class Env:
                           "tool_response": {"plan": plan, "isAgent": False, "filePath": "/plans/p.md"}})
 
     def note(self, repo: Path, key: str) -> subprocess.CompletedProcess:
+        """A complete task note in the configured vault: key, required sections, final commit and PR URLs."""
         path = self.cfg.parent / "notes" / f"{key}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"# {key}\n\nTask note.\n")
+        head = git(repo, "rev-parse", "HEAD").strip()
+        t = self.task(repo, key) or {}
+        prs = " ".join(p.get("url", "") for p in t.get("prs", []))
+        path.write_text(f"# {key}\n\nTask note.\n\n## Outcome\n\nDone at {head[:12]} {prs}\n\n## Evidence\n\nChecks "
+                        "passed.\n\n## Decisions\n\nNone.\n\n## Limitations\n\nNone.\n")
         return self.cli(repo, "note-ref", key, str(path))
 
     def _with_cfg(self, fn):
-        old = os.environ.get("CLAUDE_CONFIG_DIR")
-        os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        names = ["CLAUDE_CONFIG_DIR", *self.vault_env]
+        old = {n: os.environ.get(n) for n in names}
+        os.environ.update({"CLAUDE_CONFIG_DIR": str(self.cfg), **self.vault_env})
         try:
             return fn()
         finally:
-            if old is None:
-                os.environ.pop("CLAUDE_CONFIG_DIR", None)
-            else:
-                os.environ["CLAUDE_CONFIG_DIR"] = old
+            for n, v in old.items():
+                if v is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = v
 
     def task(self, repo: Path, key: str) -> dict | None:
         return self._with_cfg(lambda: gt.load_task(gt.repo_root(repo), key))

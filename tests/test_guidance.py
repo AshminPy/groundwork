@@ -11,7 +11,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CORE = REPO_ROOT / "rules" / "core.md"
-SKILLS = ("clarify", "plan", "reason", "validate", "debug")
+SKILLS = ("clarify", "plan", "reason", "validate", "debug", "status")
 REVIEWER = REPO_ROOT / "agents" / "reviewer.md"
 MAX_CORE_LINES = 60
 MAX_DESCRIPTION = 1536  # Claude Code skill listing: description plus when_to_use is cut at 1,536 characters
@@ -90,13 +90,13 @@ def test_guidance() -> None:
     check("core routes a general question to a direct answer with no skill", "Answer directly. No skill, plan or OpenSpec change." in core)
 
     found = sorted(p.parent.name for p in (REPO_ROOT / "skills").glob("*/SKILL.md"))
-    check("exactly the five Groundwork skills", found == sorted(SKILLS), found)
+    check("exactly the six Groundwork skills", found == sorted(SKILLS), found)
     check("core tells Claude to follow the prompt hook's route line", "[Groundwork] Route:" in core)
     for s in SKILLS:
         fields, body = frontmatter(REPO_ROOT / "skills" / s / "SKILL.md")
         desc = fields.get("description", "")
         check(f"{s}: frontmatter name matches its directory", fields.get("name") == s, fields)
-        check(f"{s}: description says when to use and when not to", desc.startswith(("Resolve", "Plan", "Evidence", "Prove", "Systematic"))
+        check(f"{s}: description says when to use and when not to", desc.startswith(("Resolve", "Plan", "Evidence", "Prove", "Systematic", "Report"))
               and "Use " in desc and "Do not use" in desc, desc)
         check(f"{s}: description under the listing limit", 0 < len(desc) <= MAX_DESCRIPTION, str(len(desc)))
         check(f"{s}: body is not empty", len(body.strip()) > 200)

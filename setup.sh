@@ -59,6 +59,7 @@ BACKUP_PATH=""
 CONFIG_PY="$CLAUDE_DIR/groundwork/bin/groundwork_config.py"
 ROUTINES_PY="$CLAUDE_DIR/groundwork/bin/groundwork_routines.py"
 INTEGRATIONS_PY="$CLAUDE_DIR/groundwork/bin/groundwork_integrations.py"
+TASKS_PY="$CLAUDE_DIR/hooks/groundwork_tasks.py"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -666,16 +667,16 @@ verify_install() {
   if [ -n "$v" ]; then line "Groundwork version" PASS "$v"; else line "Groundwork version" "NOT CONFIGURED" "no $CLAUDE_DIR/groundwork/VERSION"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
   if [ -f "$CLAUDE_DIR/rules/groundwork/core.md" ]; then line "Core rule" PASS "rules/groundwork/core.md"; else line "Core rule" FAIL "no $CLAUDE_DIR/rules/groundwork/core.md"; fi
   local skills=0 s
-  for s in clarify plan reason validate debug; do [ -f "$CLAUDE_DIR/groundwork/plugin/skills/$s/SKILL.md" ] && skills=$((skills + 1)); done
+  for s in clarify plan reason validate debug status; do [ -f "$CLAUDE_DIR/groundwork/plugin/skills/$s/SKILL.md" ] && skills=$((skills + 1)); done
   local rtools rbad=""
   rtools="$(sed -n 's/^tools:[[:space:]]*//p' "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" 2>/dev/null | head -1)"
   for s in $(printf '%s' "$rtools" | tr ',' ' '); do case "$s" in Read|Grep|Glob) ;; *) rbad="$rbad $s" ;; esac; done
   if [ -n "$rbad" ] || { [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] && [ -z "$rtools" ]; }; then
     line "Plugin" FAIL "the reviewer agent is not read-only (tools: ${rtools:-not listed}); its reviews would not count"
-  elif [ "$skills" -eq 5 ] && [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ]; then
-    line "Plugin" PASS "5 skills and the read-only reviewer agent staged in groundwork/plugin"
+  elif [ "$skills" -eq 6 ] && [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ]; then
+    line "Plugin" PASS "6 skills and the read-only reviewer agent staged in groundwork/plugin"
   else
-    line "Plugin" FAIL "$skills of 5 skills$([ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] || echo ', no reviewer agent') under $CLAUDE_DIR/groundwork/plugin"
+    line "Plugin" FAIL "$skills of 6 skills$([ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] || echo ', no reviewer agent') under $CLAUDE_DIR/groundwork/plugin"
   fi
   hooks=0; for h in block_protected_push require_material_review groundwork_session_snapshot groundwork_telemetry groundwork_task_gate groundwork_tasks; do [ -f "$CLAUDE_DIR/hooks/$h.py" ] && hooks=$((hooks + 1)); done
   reg="$(hooks_registered)"
@@ -779,6 +780,11 @@ for name, s in cfg.get('skills', {}).items():
     # one place; this just indents and prints it. `|| true` — a routine-status failure must not
     # abort the rest of --doctor (same discipline as the Capabilities section above).
     python3 "$ROUTINES_PY" doctor 2>/dev/null | while IFS= read -r row; do say "  $row"; done || true
+  fi
+  if [ -f "$TASKS_PY" ]; then
+    say ""
+    say "  -- Task notes --"
+    python3 "$TASKS_PY" vaults 2>/dev/null | while IFS= read -r row; do say "  $row"; done || true
   fi
   if [ -f "$INTEGRATIONS_PY" ]; then
     say ""

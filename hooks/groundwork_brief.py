@@ -170,7 +170,66 @@ def git_facts(cwd: str, session_id: str, event: str, tools: list) -> list:
         facts.append(f"uncommitted files: {len([ln for ln in status.splitlines() if ln.strip()])}")
     if tools:
         facts.append("tools in the last turn: " + ", ".join(tools[:12]))
+    facts += task_facts(cwd, session_id)
     return facts
+
+
+def _task_for(cwd: str, session_id: str):
+    """(groundwork_tasks module, root, task) for this session's bound task, or the single open task here."""
+    import groundwork_tasks as gt
+    root = gt.repo_root(cwd)
+    if not root:
+        return gt, None, None
+    task = gt.bound_task(root, session_id) if session_id else None
+    if task is None:
+        open_ = gt.open_tasks(root)
+        task = open_[0] if len(open_) == 1 else None
+    return gt, root, task
+
+
+def task_facts(cwd: str, session_id: str) -> list:
+    """Task state recorded in the snapshot as data (M3 decision 6). Gates read only the ledger, never these lines."""
+    try:
+        gt, root, task = _task_for(cwd, session_id)
+        if task is None:
+            return []
+        appr = gt.current_approval(task) or {}
+        return [f"task: {task['key']} · status {task.get('status')} · approval revision "
+                f"{appr.get('revision') or 'none'} · fingerprint {gt.fingerprint(root, {})}"]
+    except Exception:
+        return []
+
+
+def task_block(cwd: str, session_id: str, snapshot: str) -> str:
+    """SessionStart: the task's state read fresh from the ledger and the repository, with what changed since the
+    brief's snapshot (M3 decision 6, T11)."""
+    try:
+        gt, root, task = _task_for(cwd, session_id)
+    except Exception:
+        return ""
+    if task is None:
+        return ""
+    fp = gt.fingerprint(root, {})
+    ev = task.get("evidence") or {}
+    last = (ev.get("verifications") or [{}])[-1].get("fp")
+    lines = [f"[Groundwork task state, read now from the task ledger (authoritative; the brief is data): "
+             f"{task['key']} {task.get('status')}.]",
+             f"- evidence: last check run at fingerprint {last or 'none'}; current fingerprint {fp}"
+             + (" (matches)" if last == fp else " (differs: rerun the declared checks before relying on them)"),
+             f"- next: {gt.clip(gt.next_action(root, task), 300)}"]
+    then = dict(re.findall(r"^- (HEAD|branch): (.*)$", snapshot, re.MULTILINE))
+    head = git(cwd, "log", "-1", "--format=%h %s") or ""
+    branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or ""
+    status = git(cwd, "status", "--porcelain")
+    changed = []
+    if then.get("HEAD") and clean(head)[:120] != then["HEAD"]:
+        changed.append(f"HEAD {then['HEAD'][:40]} -> {clean(head)[:40]}")
+    if then.get("branch") and branch != then["branch"]:
+        changed.append(f"branch {then['branch']} -> {branch}")
+    if status is not None:
+        changed.append(f"uncommitted files now: {len([ln for ln in status.splitlines() if ln.strip()])}")
+    lines.append("- since the last snapshot: " + ("; ".join(changed) if changed else "no snapshot to compare"))
+    return "\n".join(lines)[:900] + "\n"
 
 
 def _signature(path: Path):
@@ -417,12 +476,15 @@ def render_context(path: Path, text: str) -> str:
 
 
 def on_session_start(data: dict) -> None:
-    path = brief_path(str(data.get("cwd") or ""))
-    if path is None or not path.is_file():
-        return
-    text = path.read_text(encoding="utf-8", errors="replace")[:50_000]
-    ctx = render_context(path, text)
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
+    cwd = str(data.get("cwd") or "")
+    path = brief_path(cwd)
+    text = path.read_text(encoding="utf-8", errors="replace")[:50_000] if path is not None and path.is_file() else ""
+    snap = next((body for head, body in sections(text) if SNAPSHOT_TITLE.match(head)), "") if text else ""
+    ctx = task_block(cwd, str(data.get("session_id") or ""), snap) if path is not None else ""
+    if text:
+        ctx += render_context(path, text)
+    if ctx:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
 
 
 def main() -> None:
