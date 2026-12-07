@@ -54,7 +54,7 @@ No new hook, framework or permission mechanism was added. The hooks used are the
 
 | Row | Result | Evidence |
 |---|---|---|
-| 10.1 Regression | 22/22 test files exit 0. `claude plugin validate .` passed. `openspec validate --strict` valid. test_evidence_continuity 138, test_task_lifecycle 234, test_authority 145, test_hooks 404. | `regression-final.txt` |
+| 10.1 Regression | 22/22 test files exit 0. `claude plugin validate .` passed. `openspec validate --strict` valid. test_evidence_continuity 145, test_task_lifecycle 234, test_authority 145, test_hooks 404. | `regression-final.txt`, `regression-fix3.txt` |
 | 9.1 Migration and rollback | Schema-3 record loads, and its backup is kept. The M2 build (`c4caeeb`) refuses schema 4 and reads the restored backup. | `test_migration_and_rollback` |
 | 9.2 Isolated install | rc 0 for three installs. Live sha unchanged. | `install-m3*.log`, `live-*.txt` |
 | 9.3 CLI end-to-end (run3) | **PASS.** Compound run recorded as unknown. Runner failure and review MUST_FIX recorded as first-pass. Fresh re-review approved. PR → AWAITING_EXTERNAL. Read-back MERGED at the recorded head. deploy-check via the runner. Note verified in the fixture vault. DONE. Metrics written. | `cli/run3/` |
@@ -70,6 +70,7 @@ No new hook, framework or permission mechanism was added. The hooks used are the
 | Outcome lines at review (run1) | The reviewer read `pr: merged` and `check:` as unmet requirements. MUST_FIX twice, the PR gate held the PR, and the task was BLOCKED. | 2 new checks failed | Reviewer definition and packet state Outcome lines are not review findings; run3 reviewed correctly |
 | Runner form Groundwork prints (run2) | `python3 <installed groundwork_tasks.py> check KEY -- cmd` was asked as touching hooks: the protected-path check scanned the runner's own words. Any file named `groundwork_tasks.py` was also stripped as the runner. | 2 new checks failed | `_without_runner`, and runner stripping limited to `_task_cli`; 13/13 |
 | Review round 1 (3 MUST_FIX) and round 2 (1 MUST_FIX) | See [Independent review](#independent-review) | 8 and 3 checks failed | 138/0 |
+| PR-gate review (1 MUST_FIX) | A failing deploy check before the merged read-back set BLOCKED | 4 checks failed | 145/0 |
 | Driver | The stream parser failed on a system event whose `message` is a string | — | Fixed in the driver (outside the repository) |
 
 ## Independent review
@@ -80,6 +81,7 @@ Fresh Opus reviewer per round (OD1), read-only (git status identical before and 
   - A PR read-back could be forged with `--jq`/`--template` or an extra segment. It is now taken only from a lone `gh pr view … --json` with no filter, stdout redirect or other segment.
   - A sensitive declared check run through the runner was recorded as an operation, which made the evidence stale. It is now compared without the runner words.
 - **Round 2: changes-required, round-1 items 1 and 3 confirmed fixed, item 2 partly.** gh also accepts attached short flags (`-q.`, `-t{{.}}`, `-cq.`). Fixed: any short cluster with `q` or `t` disables the read-back. The 3 counter-examples failed before the fix; 138/0 after. **This last fix has test evidence only**: no third review was run (task 10.2 allows one re-review).
+- **PR-gate review (fresh reviewer, `6049726`): changes-required, 1 MUST_FIX, fixed.** Earlier MUST_FIX confirmed fixed; S1–S5 hold. A failing `check:` outcome run before the merged read-back set BLOCKED, against the external-outcome spec. A check is now pending until every required PR is read back as merged at its validated head, and the status points to the merge read-back. Four new checks failed on `6049726`; 145/0 after. One delta review of the fix commit follows.
 - Non-blocking items from round 1, left for an owner decision:
   - A failing `a && b` with two declared commands records both as failed. The spec keeps M2 counting for `&&`.
   - A PR's head is not revalidated after new pushes to an open PR.
@@ -110,5 +112,5 @@ All in `~/cybertls/gw3-evidence/m3-2026-12-07/`:
 | Live snapshots | `live-before.txt`, `live-after-install.txt` |
 | CLI acceptance driver and fixture | `cli/m3_cli.py`, `cli/build3.sh` |
 | Runs | `cli/run1/` (defect A), `cli/run2/` (defect B), `cli/run3/` (accepted) |
-| Regression | `regression-final.txt` |
+| Regression | `regression-final.txt`, `regression-fix3.txt` |
 | Review | `review/` |

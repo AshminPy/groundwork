@@ -1578,8 +1578,9 @@ def readback_cmd(pr: dict) -> str:
 def outcome_state(root: str, task: dict, plan: dict | None = None) -> tuple[list[str], list[str]]:
     """(problems, failed checks) for the declared outcomes (design decision 5, OD2, safeguard S3). A PR outcome is
     met when every required PR has a read-back with mergedAt set and headRefOid equal to the recorded head; each
-    `check:` command must pass after the last merged read-back. No outcome applies when the task opened no PR and
-    the plan declares none."""
+    `check:` command must pass after the last merged read-back; until every required PR is read back as merged a
+    check is pending, and a run before then never fails the outcome. No outcome applies when the task opened no PR
+    and the plan declares none."""
     plan = plan if plan is not None else (read_plan(root, task) if task.get("change") else None)
     out = (plan or {}).get("outcomes") or {"pr_merged": False, "pr_repos": [], "checks": []}
     prs, problems = required_prs(root, task, plan)
@@ -1603,9 +1604,13 @@ def outcome_state(root: str, task: dict, plan: dict | None = None) -> tuple[list
                             f"merge: {readback_cmd(pr)})")
         else:
             merged_ts = max(merged_ts, float(rb.get("ts", 0)))
+    merge_pending = bool(problems) or (bool(prs or out["pr_merged"] or out["pr_repos"]) and merged_ts == 0.0)
     failed = []
     ev = task.get("evidence") or {}
     for cmd in out["checks"]:
+        if merge_pending:
+            problems.append(f"outcome check `{cmd}` runs after every required PR is read back as merged")
+            continue
         after = [r for r in ev.get("verifications", []) if r.get("cmd") == cmd and float(r.get("ts", 0)) >= merged_ts]
         if not after:
             problems.append(f"outcome check `{cmd}` has not run" + (" after the merge" if prs else "") +

@@ -425,6 +425,51 @@ def test_external_outcomes() -> None:
               and status(e, repo_c, "COR-560") == gt.BLOCKED, status(e, repo_c, "COR-560"))
         show = e.cli(repo_c, "status", "COR-560").stdout
         check("  ... and status names the blocker", "outcome check failed" in show, show)
+
+        # gate review: a declared check run before the merged read-back is pending, never BLOCKED
+        repo_d = make_repo(tmp, "premerge")
+        (repo_d / "live.py").write_text("import pathlib, sys\nsys.exit(0 if pathlib.Path('live').exists() else 1)\n")
+        pr_ready_task(e, tmp, repo_d, "COR-570", "- pr: merged\n- check: `python3 live.py`")
+        head_d = git(repo_d, "rev-parse", "HEAD").strip()
+        opened(e, repo_d, f"https://github.com/{slug(e, repo_d)}/pull/11")
+        hint = f"check COR-570 -- python3 live.py"
+        show = e.cli(repo_d, "status", "COR-570").stdout
+        check("pending merge: status points to the merge read-back, not the deploy check", hint not in show
+              and "no read-back yet" in show and "read back as merged" in e.cli(repo_d, "check", "COR-570").stdout, show)
+        r = e.cli(repo_d, "check", "COR-570", "--", "python3", "live.py")
+        check("negative: a failing deploy check before any read-back leaves AWAITING_EXTERNAL, not BLOCKED",
+              status(e, repo_d, "COR-570") == gt.AWAITING_EXTERNAL and hint not in r.stdout,
+              status(e, repo_d, "COR-570") + r.stdout)
+        view(e, repo_d, 11, "OPEN", head_d, False)
+        out = e.cli(repo_d, "check", "COR-570")
+        check("negative: ... and after an OPEN read-back it is still AWAITING_EXTERNAL",
+              status(e, repo_d, "COR-570") == gt.AWAITING_EXTERNAL and hint not in out.stdout, out.stdout)
+        view(e, repo_d, 11, "MERGED", head_d, True)
+        out = e.cli(repo_d, "check", "COR-570")
+        check("post-merge: the pre-merge failure does not count; the check is asked for after the merge",
+              status(e, repo_d, "COR-570") == gt.AWAITING_EXTERNAL and "has not run after the merge" in out.stdout
+              and hint in out.stdout, out.stdout)
+        r = e.cli(repo_d, "check", "COR-570", "--", "python3", "live.py")
+        check("post-merge failure: the deploy check failing after the merged read-back sets BLOCKED",
+              status(e, repo_d, "COR-570") == gt.BLOCKED, status(e, repo_d, "COR-570"))
+
+        # successful deployment: a pre-merge pass does not count, a post-merge pass meets the outcome
+        repo_f = make_repo(tmp, "deployok")
+        marker = tmp / "deployok-live"
+        (repo_f / "live.py").write_text(f"import pathlib, sys\nsys.exit(0 if pathlib.Path({str(marker)!r}).exists() else 1)\n")
+        pr_ready_task(e, tmp, repo_f, "COR-580", "- pr: merged\n- check: `python3 live.py`")
+        head_f = git(repo_f, "rev-parse", "HEAD").strip()
+        opened(e, repo_f, f"https://github.com/{slug(e, repo_f)}/pull/12")
+        marker.write_text("")
+        e.cli(repo_f, "check", "COR-580", "--", "python3", "live.py")
+        view(e, repo_f, 12, "MERGED", head_f, True)
+        out = e.cli(repo_f, "check", "COR-580")
+        check("negative: a deploy check passed before the merge does not meet the outcome",
+              status(e, repo_f, "COR-580") == gt.AWAITING_EXTERNAL and "has not run after the merge" in out.stdout,
+              out.stdout)
+        r = e.cli(repo_f, "check", "COR-580", "--", "python3", "live.py")
+        check("successful deployment: a post-merge pass moves the task on", status(e, repo_f, "COR-580") in
+              (gt.VERIFYING, gt.DOCUMENTING), status(e, repo_f, "COR-580") + r.stdout)
     finish()
 
 
