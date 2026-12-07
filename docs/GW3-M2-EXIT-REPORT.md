@@ -25,7 +25,7 @@ What it does:
 - Groundwork keeps one minimal approval gate, the ledger state machine, review capture, the PR gate and the ledger Stop gate.
 
 Status of each part:
-- **Desktop rows (8.6, routing 7.2 on Desktop): pending.** The owner must run them, because relaunching Desktop with the isolated profile ends this session. Runbook: `~/cybertls/gw3-evidence/m2-2026-12-06/DESKTOP-RUNBOOK.md`.
+- **Desktop rows (8.6, routing 7.2 on Desktop): PASS** on build `d8f8045`, run by the owner on 2026-12-07. Approval from Plan mode, uninterrupted work with 0 owner prompts after approval, background review captured, PR gate (chained push + PR refused because the branch was not yet on origin, then allowed), DONE with note, approval gate before approval, live state unchanged. Routing on Desktop: one run per case (reason, plan with clarification). Not rerun on Desktop: M0 D3 and M1-D2. Results: `desktop/DESKTOP-RESULTS.md`.
 - **Independent review:** two rounds.
   - Round 1: 2 MUST_FIX, both fixed.
   - Round 2: both confirmed fixed. It found 1 new MUST_FIX, which was then fixed and proven by test.
@@ -59,7 +59,7 @@ Status of each part:
 | 8.3 T10, T03, T05, T07 | Covered by unit tests (`test_authority`, `test_task_lifecycle`); not repeated at runtime | tests |
 | 8.4 A1 | **PASS on combined evidence** (see below) | below |
 | 8.5 M1 comparison | M1 A1: 0 prompts, 23,754 output tokens. M2 attempt 4: 0 prompts, 19,946. M2 attempt 5: 0 prompts, 17,156. M2 adds no owner prompts. | metrics files |
-| 8.6 Desktop | **Pending (owner)** | runbook |
+| 8.6 Desktop | **PASS** (build `d8f8045`; 0 owner prompts after approval; M0 D3 and M1-D2 not rerun) | `desktop/DESKTOP-RESULTS.md` |
 | 8.7 Overhead | See [Overhead](#overhead) | `overhead/overhead.json` |
 | 9.2 Independent review | See [Independent review](#independent-review) | `review/` |
 
@@ -140,7 +140,7 @@ These are stated plainly. None of them bypasses a control.
 6. **Review notes.** `main()` delivers only the last pending review note per tool call (non-blocking review item).
 7. **Routing regex edges:** "errors" (plural) and "error-handling" (hyphenated); `^make` also matches "make test".
 8. **Hook latency** is +10–70 ms per call.
-9. **Desktop rows not yet run.**
+9. **Desktop coverage.** Desktop ran D1–D5 once each. Desktop routing is one run per case, not 3/3. M0 D3 and M1-D2 were not rerun as separate Desktop rows. D4 overlapped D3 in the same repository, so its PR refusal came from the PR gate (A1-21's unpushed branch), not the approval gate. The D1 diagnostic prompt was recorded as MATERIAL task GW-1 and left open (same class as item 5).
 10. **The final MUST_FIX fix has no independent re-review.** It has test evidence only (task 9.2 allowed one re-review). The owner's independent review covers it.
 11. **The recovery scenarios were set up by the harness** acting as owner: `groundwork task approve` from the owner CLI, and a defective implementation committed before the agent session. The agent's work from that point was autonomous.
 12. **Auto mode safety classifier outage (native platform reliability).** During the PR #105 correction, the Claude Code auto mode safety classifier repeatedly returned no verdict, so Bash and Edit calls were refused and work stopped. The owner switched the session to native Default permission mode to finish. Groundwork's controls were not changed or bypassed; its hooks ran as usual in Default mode. This is a platform limit outside Groundwork: an outage of the auto mode classifier stops autonomous work.
@@ -187,3 +187,4 @@ All in `~/cybertls/gw3-evidence/m2-2026-12-06/`:
 | Regression | `regression-final.txt`; after the PR target correction `regression-prgate-fix.txt` |
 | PR target correction proof | `review/prgate-target-oldcode-proof.txt`, `review/prgate-remote-oldcode-proof.txt` |
 | Desktop runbook | `DESKTOP-RUNBOOK.md` |
+| Desktop results | `desktop/` (`DESKTOP-RESULTS.md`, `transcript-summary.txt`, `ledger-status.txt`, `live-after-desktop.txt`) |

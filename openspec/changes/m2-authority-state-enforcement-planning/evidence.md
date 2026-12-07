@@ -136,5 +136,5 @@ Full report: `docs/GW3-M2-EXIT-REPORT.md`. Raw evidence: `~/cybertls/gw3-evidenc
 | 8.5 M1 comparison | 0 owner prompts in M1 and M2; output tokens 23,754 (M1) vs 19,946 / 17,156 (M2) | metrics files |
 | 8.7 Overhead | 17 hooks (M1 14); cache write 19.8k–23.5k (M1 23.5k–24.3k); median UPS 136 ms (M1 103) | `overhead/overhead.json` |
 | 9.2 Review | Round 1: 2 MUST_FIX fixed; round 2: confirmed, 1 new MUST_FIX fixed (`hooks/groundwork_tasks.py` `intake()` check order); its test fails on the pre-fix order (233/1) and passes after (234/0) | `review/`, `review/round2-fix-prefix-proof.txt` |
-| 8.6 Desktop | Pending, owner runbook | `DESKTOP-RUNBOOK.md` |
+| 8.6 Desktop | PASS on `d8f8045`: approval capture, 0 owner prompts after approval, background review, PR gate (remote check observed), DONE with note, approval gate, live unchanged; effective instructions isolated `core.md` only; M0 D3 and M1-D2 not rerun | `desktop/DESKTOP-RESULTS.md` |
 | Live profile | `~/.claude/settings.json` sha256 prefix `035b131011995435` unchanged | `shasum -a 256` |
