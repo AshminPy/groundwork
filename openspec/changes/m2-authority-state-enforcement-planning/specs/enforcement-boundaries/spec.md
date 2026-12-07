@@ -14,7 +14,7 @@ Groundwork SHALL enforce, through one shared check per outcome in the existing h
 - **THEN** the M0 push guard blocks it as before
 
 ### Requirement: No pull request, draft or ready, before validation and review
-`gh pr create` with or without `--draft`, `gh pr new`, `gh pr ready`, `gh api` POST to `/repos/*/pulls`, and MCP tools named `mcp__*__create_pull_request` SHALL be denied unless the repository has a bound task with current authority (approval or bounded request), every declared verification passed at the head commit's fingerprint, and a valid review of that fingerprint reports Must-fix 0. A pull-request route the gate cannot parse SHALL be denied with the reason. `gh pr edit` and `gh pr comment` SHALL NOT be gated.
+`gh pr create` with or without `--draft`, `gh pr new`, `gh pr ready`, `gh api` POST to `/repos/*/pulls`, and MCP tools named `mcp__*__create_pull_request` SHALL be denied unless the repository has a bound task with current authority (approval or bounded request), every declared verification passed at the fingerprint of the commit the pull request carries, and a valid review of that fingerprint reports Must-fix 0. That commit SHALL be resolved from the requested target: a `--repo` value SHALL name this worktree's origin repository, a `--head` value SHALL be a local branch of this worktree (an `OWNER:` prefix SHALL name the origin owner), no `--head` SHALL mean the current branch (a detached HEAD SHALL be denied), and when the branch has an upstream it SHALL be at the same commit. A revision that does not resolve SHALL be denied and SHALL NOT fall back to HEAD. Routes whose repository and head the gate does not match to the reviewed commit (`gh api` POST to pulls, MCP `create_pull_request`, `gh pr ready <PR>`) SHALL be denied with the supported route (`gh pr create` from the task's worktree, on the pushed branch that holds the reviewed commit). A pull-request route the gate cannot parse SHALL be denied with the reason. An error while validating a pull request SHALL deny, never fall back to a permission prompt. `gh pr edit` and `gh pr comment` SHALL NOT be gated.
 A command that creates a commit and opens a pull request in one step SHALL be denied, because the commit it would carry does not exist yet; the reason SHALL say to commit first and then open the pull request, and SHALL state whether the working tree's verification and review are current. A pull request whose head lacks a verified working-tree change SHALL be denied saying the commit is missing. These denials SHALL NOT change recorded evidence.
 
 #### Scenario: Chained commit and pull request
@@ -26,12 +26,20 @@ A command that creates a commit and opens a pull request in one step SHALL be de
 - **THEN** the call is denied with the same reason as a ready PR
 
 #### Scenario: API route
-- **WHEN** Claude runs `gh api repos/o/r/pulls -X POST -f head=feat -f base=main` without a valid review
-- **THEN** the call is denied
+- **WHEN** Claude runs `gh api repos/o/r/pulls -X POST -f head=feat -f base=main`, with or without a valid review
+- **THEN** the call is denied and the reason names `gh pr create` as the supported route
 
 #### Scenario: MCP route
-- **WHEN** Claude calls an MCP `create_pull_request` tool without a valid review
-- **THEN** the call is denied
+- **WHEN** Claude calls an MCP `create_pull_request` tool, with or without a valid review
+- **THEN** the call is denied and the reason names `gh pr create` as the supported route
+
+#### Scenario: Evidence for one branch or repository
+- **WHEN** branch `feat` is verified and reviewed and Claude runs `gh pr create` with `--head` naming another branch, a branch that is not local, another owner's fork, or `-R` naming another repository, or the remote `feat` is at another commit
+- **THEN** each call is denied without falling back to HEAD, recorded evidence is unchanged, and `gh pr create` for `feat` is still allowed
+
+#### Scenario: Error in the check
+- **WHEN** validating a `gh pr create` call raises an error
+- **THEN** the call is denied and no permission prompt is shown
 
 #### Scenario: Validated PR
 - **WHEN** verifications passed and an allowlisted reviewer approved the head commit's fingerprint

@@ -715,6 +715,108 @@ def test_pr_gate_chained_commit() -> None:
     finish()
 
 
+def test_pr_gate_target_revision() -> None:
+    print("C07 PR gate: the pull request's repository and head must be the reviewed commit; no fallback to HEAD")
+    import contextlib
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        bare = tmp / "acme" / "calc.git"
+        bare.parent.mkdir()
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True)
+        git(repo, "remote", "add", "origin", bare.as_uri())
+        plan = material(e, repo, "COR-367")
+        for f in plan.glob("tasks.md"):
+            f.write_text(f.read_text().replace("- [ ]", "- [x]"))
+        git(repo, "checkout", "-q", "-b", "feat")
+        (repo / "infra").mkdir(exist_ok=True)
+        (repo / "infra" / "vm.json").write_text('{"vm": 1}\n')
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "vm")
+        git(repo, "push", "-q", "-u", "origin", "feat")
+        e.ran(repo, VERIFY)
+        e.reviewed(repo, REVIEW_OK)
+        reviewed = git(repo, "rev-parse", "HEAD").strip()
+        # `other`: an unreviewed commit that exists only on the remote; `side`: an unreviewed local branch
+        git(repo, "checkout", "-q", "-b", "other")
+        (repo / "infra" / "vm.json").write_text('{"vm": "unreviewed"}\n')
+        git(repo, "commit", "-qam", "unreviewed")
+        other = git(repo, "rev-parse", "HEAD").strip()
+        git(repo, "push", "-q", "origin", "other")
+        git(repo, "branch", "-q", "side", "other")
+        git(repo, "checkout", "-q", "feat")
+        git(repo, "branch", "-q", "-D", "other")
+
+        def evidence() -> tuple:
+            t = e.task(repo, "COR-367")
+            return json.dumps(t["evidence"], sort_keys=True), json.dumps(t.get("reviews"), sort_keys=True)
+        before = evidence()
+
+        for cmd in ("gh pr create -t t -b b", "gh pr create --head feat -t t -b b",
+                    "gh pr create -R acme/calc --head acme:feat -t t -b b",
+                    "gh pr create --repo https://github.com/acme/calc --head feat --draft -t t -b b", "gh pr ready"):
+            out = e.bash(repo, cmd)
+            check(f"positive: `{cmd}` carries the reviewed, pushed commit and is allowed", out is None, str(out))
+
+        negatives = (
+            ("gh pr create --head other -t t -b b", "not a local branch",
+             "a head that exists only on the remote (unreviewed commit) does not fall back to HEAD"),
+            ("gh pr create --head missing -t t -b b", "not a local branch", "an unresolved head does not fall back to HEAD"),
+            ("gh pr create --head side -t t -b b", "cannot open a pull request for commit fingerprint",
+             "another local branch is checked at its own commit"),
+            ("gh pr create -R acme/other --head feat -t t -b b", "targets `acme/other`",
+             "evidence for this repository does not authorize a PR in another repository"),
+            ("gh pr create --head mallory:feat -t t -b b", "another owner", "a head in another owner's fork is refused"),
+            ("gh api repos/acme/calc/pulls -f head=other -f base=main -f title=t", "`gh api`",
+             "a gh api POST to pulls is refused as unverifiable"),
+            ("gh pr ready 7", "with no argument", "`gh pr ready <PR>` is refused as unverifiable"),
+        )
+        for cmd, needle, label in negatives:
+            why = denied(e.bash(repo, cmd))
+            supported = "gh pr create" in why or needle.startswith("cannot open")  # a check failure lists what is missing
+            check(f"negative: {label}", "PR gate" in why and needle in why and supported, why)
+        why = denied(e.pre(repo, "mcp__github__create_pull_request",
+                           {"owner": "acme", "repo": "calc", "head": "other", "base": "main", "title": "t"}))
+        check("negative: MCP create_pull_request is refused as unverifiable, with the supported route",
+              "PR gate" in why and "MCP tool" in why and "gh pr create" in why, why)
+
+        git(repo, "update-ref", "refs/remotes/origin/feat", other)
+        why = denied(e.bash(repo, "gh pr create -t t -b b"))
+        check("negative: the remote branch is at another commit than the reviewed local one",
+              "PR gate" in why and "on its remote" in why and "Push the reviewed commit" in why, why)
+        git(repo, "update-ref", "refs/remotes/origin/feat", reviewed)
+        git(repo, "checkout", "-q", "--detach")
+        why = denied(e.bash(repo, "gh pr create -t t -b b"))
+        check("negative: a detached HEAD has no head branch to match", "PR gate" in why and "not on a branch" in why, why)
+        git(repo, "checkout", "-q", "feat")
+        check("the denials leave the verification and review evidence unchanged", evidence() == before)
+        check("positive: the reviewed branch is allowed again", e.bash(repo, "gh pr create -t t -b b") is None)
+
+        sys.path.insert(0, str(HOOKS))
+        import groundwork_task_gate as tg
+        payload = {"hook_event_name": "PreToolUse", "cwd": str(repo), "session_id": "s1", "tool_name": "Bash",
+                   "tool_input": {"command": "gh pr create -t t -b b"}}
+        real = tg.gt.commit_fingerprint
+
+        def boom(*_a, **_k):
+            raise RuntimeError("synthetic")
+        tg.gt.commit_fingerprint = boom
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                try:
+                    with_cfg(e, lambda: tg.on_pre(payload))
+                except SystemExit:
+                    pass
+        finally:
+            tg.gt.commit_fingerprint = real
+        out = buf.getvalue()
+        check("negative: an error inside the PR check denies; it never becomes a permission prompt",
+              '"deny"' in out and "PR gate" in out and '"ask"' not in out, out)
+    finish()
+
+
 def test_routing_and_checkpoints() -> None:
     print("routing directive, routing record, checkpoints and the TaskCompleted guard")
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -764,7 +866,8 @@ def test_routing_and_checkpoints() -> None:
 
 TESTS = (test_state_and_ledger, test_genuine_approval, test_approval_gate, test_plan_check,
          test_standard_and_worktrees, test_reviews,
-         test_pr_stop_completion, test_pr_gate_chained_commit, test_routing_and_checkpoints)
+         test_pr_stop_completion, test_pr_gate_chained_commit, test_pr_gate_target_revision,
+         test_routing_and_checkpoints)
 
 if __name__ == "__main__":
     started = time.time()

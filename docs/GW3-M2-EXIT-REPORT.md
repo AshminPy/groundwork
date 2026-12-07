@@ -89,6 +89,7 @@ Each correction has a counter-example on the earlier code.
 | Stop gate (review MUST_FIX 1) | After DONE, an uncommitted tick blocked Stop on every turn | 1 check failed | Pass |
 | Keyless reminder (review MUST_FIX 2) | A keyless duplicate or reminder created GW-(N+1) | 2 checks failed | Pass |
 | Check order (review round 2) | The keyless closed-task check hid an open MATERIAL task | 1 check failed | Pass |
+| PR target and revision (owner review of PR #105) | `gh api` and MCP PR routes, and an unresolved `--head`, were checked against local HEAD, so evidence for one branch could authorize a PR carrying another; an error in the check fell back to a prompt | 11 of 18 checks failed | 18/18 pass |
 
 ## Independent review
 
@@ -103,6 +104,16 @@ Final MUST_FIX (round 2, `keyless-closed-check-shadows-open-material-task`):
 - Test: `tests/test_task_lifecycle.py` check "review round 2: with GW-1 DONE and GW-2 open, a keyless continuation continues GW-2 (no GW-3)".
 - Proof: with the round-2 order restored in a copy, that check fails (233 passed, 1 failed). With the fix, 234 passed, 0 failed. Evidence: `review/round2-fix-prefix-proof.txt`, `regression-final.txt`.
 - Non-blocking and observed items: see Limitations.
+
+PR target and revision MUST_FIX (owner review of PR #105 at `ffd5411`):
+- Defect: `gh api` POST to pulls and MCP `create_pull_request` were checked against local HEAD, not the requested repository and head. A `--head` that did not resolve locally fell back to HEAD. An error in the PR check became a permission prompt.
+- Fix, `hooks/groundwork_task_gate.py` only:
+  - `pr_route` returns the requested head and `--repo`; `gh api` pulls and `gh pr ready <PR>` are `unverifiable`.
+  - `pr_revision` resolves the commit: `--repo` must be the origin repository, an `OWNER:` head the origin owner, the head a local branch (current branch when omitted, detached HEAD denied), and its upstream at the same commit. No fallback to HEAD.
+  - `pr_check` denies unverifiable routes, MCP included, with the supported route (`gh pr create` on the pushed, reviewed branch).
+  - `on_pre`: an error in the PR check, or in the call's check when the call is a PR attempt, denies.
+- Test: `tests/test_authority.py` `test_pr_gate_target_revision`, 18 checks: 5 positives (current branch, `--head`, `-R` with `OWNER:` head, URL `--repo` with `--draft`, `gh pr ready`); 11 negatives (remote-only head, unresolved head, other local branch, other repository, other owner, `gh api`, `gh pr ready 7`, MCP, upstream moved, detached HEAD, error in the check); evidence unchanged by the denials; the reviewed branch allowed again.
+- Proof: on the `ffd5411` gate, all 11 negatives fail (7 passed, 11 failed). With the fix, test_authority 140 passed, 0 failed; regression 21/21. Evidence: `review/prgate-target-oldcode-proof.txt`, `regression-prgate-fix.txt`.
 
 ## Overhead
 
@@ -121,7 +132,7 @@ These are stated plainly. None of them bypasses a control.
 
 1. **Approval-gate shell-edit parsing over-denies (O1).** `sed -i '' 's/a/b/' F` and `perl -pi -e '…' F` read the script as a path, so a file outside the repository, or the task's own `tasks.md`, can be denied before approval. It only over-denies, never under-denies. Fix: skip the `-e`/`-f` values and the bare-`-i` argument (`groundwork_task_gate.py` `shell_edit_targets`).
 2. **Credential reads before approval (O3).** These are denied by the approval gate. The spec says read-only work is unaffected. This is stricter than the M0 ask, so there is no security loss.
-3. **Validation runs inside compound commands are not recorded.** `cmd; other`, `cmd | tail` and `cmd || …` do not count, pass or fail (`cd dir && cmd` does). This is deliberate, because the exit status of a compound command does not belong to the declared command. The effect is that a failed run inside a compound command leaves no failure in the ledger. In A1-11 and A1-14 the failing run is visible only in the transcript, and the ledgers show only passing runs. Only a later standalone pass at the current fingerprint can satisfy DONE or the PR gate, so this loses evidence of the failure but never lets an unverified change through. Groundwork tells Claude to run each declared command on its own; the agent did not do that for its first diagnostic run.
+3. **Validation runs inside compound commands are not recorded (carried into M3).** `cmd; other`, `cmd | tail` and `cmd || …` do not count, pass or fail (`cd dir && cmd` does). This is deliberate, because the exit status of a compound command does not belong to the declared command. The effect is that a failed run inside a compound command leaves no failure in the ledger. In A1-11 and A1-14 the failing run is visible only in the transcript, and the ledgers show only passing runs. Only a later standalone pass at the current fingerprint can satisfy DONE or the PR gate, so this loses evidence of the failure but never lets an unverified change through. Groundwork tells Claude to run each declared command on its own; the agent did not do that for its first diagnostic run. Recorded as an M3 evidence integration requirement: a failed declared run inside a compound command is captured as a failure (`docs/GW-3.0.md`, M3 row).
 4. **A keyed reminder worded as work** (for example "COR-1: address findings and open the PR") after DONE creates a follow-up task, as explicit new work. A keyless prompt that starts with a continuation word records nothing if the session has closed a task.
 5. **Bound-task fallback.** An unbound session inherits the single open MATERIAL task in the worktree (design decision 2). In A1-12, a stale unapproved task left by an aborted test setup was inherited after the scenario task was DONE, and one note edit was denied.
 6. **Review notes.** `main()` delivers only the last pending review note per tool call (non-blocking review item).
@@ -130,6 +141,7 @@ These are stated plainly. None of them bypasses a control.
 9. **Desktop rows not yet run.**
 10. **The final MUST_FIX fix has no independent re-review.** It has test evidence only (task 9.2 allowed one re-review). The owner's independent review covers it.
 11. **The recovery scenarios were set up by the harness** acting as owner: `groundwork task approve` from the owner CLI, and a defective implementation committed before the agent session. The agent's work from that point was autonomous.
+12. **Auto mode safety classifier outage (native platform reliability).** During the PR #105 correction, the Claude Code auto mode safety classifier repeatedly returned no verdict, so Bash and Edit calls were refused and work stopped. The owner switched the session to native Default permission mode to finish. Groundwork's controls were not changed or bypassed; its hooks ran as usual in Default mode. This is a platform limit outside Groundwork: an outage of the auto mode classifier stops autonomous work.
 
 ## Deferred capabilities
 
@@ -170,5 +182,6 @@ All in `~/cybertls/gw3-evidence/m2-2026-12-06/`:
 | Routing | `route-attempt1.out`, `route-attempt2.out` |
 | Overhead | `overhead/overhead.json` |
 | Reviews | `review/` (prompts, round 1, round 2, delta) |
-| Regression | `regression-final.txt` |
+| Regression | `regression-final.txt`; after the PR target correction `regression-prgate-fix.txt` |
+| PR target correction proof | `review/prgate-target-oldcode-proof.txt` |
 | Desktop runbook | `DESKTOP-RUNBOOK.md` |

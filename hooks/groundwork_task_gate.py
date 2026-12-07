@@ -1145,19 +1145,28 @@ def _git_dir_flag(argv: list[str], cwd: str) -> str:
     return cwd
 
 
-def pr_route(argv: list[str]) -> tuple[str, str] | None:
-    """(kind, revision) for a command that opens or readies a pull request: `gh pr create` (draft or not), `gh pr new`,
-    `gh pr ready`, `gh api` POST to …/pulls; ("unparseable", "HEAD") for a route Groundwork cannot read (an HTTP client
-    calling the GitHub pulls API, a gh alias or extension mentioning pull requests). Metadata edits are not routes."""
+PR_API_UNVERIFIABLE = ("a pull request opened through `gh api` names its repository and head branch in request fields "
+                       "that Groundwork does not match to the reviewed commit.")
+PR_MCP_UNVERIFIABLE = ("a pull request opened through an MCP tool names its repository and head branch in tool arguments "
+                       "that Groundwork does not match to the reviewed commit.")
+
+
+def pr_route(argv: list[str]) -> tuple[str, str, str] | None:
+    """(kind, head, repo) for a command that opens or readies a pull request: ("create", head branch or "", --repo
+    value or "") for `gh pr create` (draft or not) and `gh pr new`; ("ready", "", repo) for `gh pr ready` on the
+    current branch; ("unverifiable", reason, "") for a route whose repository and head cannot be matched to the
+    reviewed commit (`gh api` POST to …/pulls, `gh pr ready <PR>`); ("unparseable", "", "") for a route Groundwork
+    cannot read (an HTTP client calling the GitHub pulls API, a gh alias or extension mentioning pull requests).
+    Metadata edits are not routes."""
     a = unwrap_run(argv)
     if not a:
         return None
     name = os.path.basename(a[0])
     if name in ("curl", "wget", "http", "https", "xh") and any("api.github" in w and "/pulls" in w for w in a):
-        return ("unparseable", "HEAD")
+        return ("unparseable", "", "")
     if name != "gh":
         return None
-    rest, words, head, n = a[1:], [], None, 0
+    rest, words, head, repo, n = a[1:], [], None, "", 0
     method = None
     while n < len(rest):
         w = rest[n]
@@ -1171,19 +1180,24 @@ def pr_route(argv: list[str]) -> tuple[str, str] | None:
         elif flag in GH_VALUE_FLAGS:
             value = inline if eq else (rest[n + 1] if n + 1 < len(rest) else "")
             if flag in ("-H", "--head") and words[:2] in (["pr", "create"], ["pr", "new"]):
-                head = value.split(":", 1)[-1]
+                head = value
+            elif flag in ("-R", "--repo"):
+                repo = value
             n += 0 if eq else 1
         elif not w.startswith("-"):
             words.append(w)
         n += 1
     if words[:2] in (["pr", "create"], ["pr", "new"]):
-        return ("create", head or "HEAD")
+        return ("create", head or "", repo)
     if words[:2] == ["pr", "ready"]:
-        return ("ready", "HEAD")
+        if len(words) > 2:
+            return ("unverifiable", f"`gh pr ready {words[2]}` names a pull request whose head Groundwork does not "
+                    "match to the reviewed commit; run `gh pr ready` with no argument on the reviewed branch.", "")
+        return ("ready", "", repo)
     if words[:1] == ["api"] and len(words) > 1 and re.search(r"/pulls/?$", words[1]) and method == "POST":
-        return ("api", "HEAD")
+        return ("unverifiable", PR_API_UNVERIFIABLE, "")
     if words[:1] and words[0] not in GH_COMMANDS and any(re.search(r"\bpr\b|pull", w) for w in rest):
-        return ("unparseable", "HEAD")
+        return ("unparseable", "", "")
     return None
 
 
@@ -1213,7 +1227,7 @@ def covered_operations(tool: str, ti: dict, cwd: str) -> list[tuple[str, str, li
             ops.append(("edit", path if os.path.isabs(path) else os.path.join(cwd, path), [], ""))
         return ops
     if MCP_PR_RE.match(tool):
-        return [("pr", cwd, [], "HEAD")]
+        return [("pr", cwd, [], ("unverifiable", PR_MCP_UNVERIFIABLE, ""))]
     if tool not in COMMAND_TOOLS or not isinstance(ti.get("command"), str):
         return ops
     segs = split_segments(ti["command"])
@@ -1225,7 +1239,7 @@ def covered_operations(tool: str, ti: dict, cwd: str) -> list[tuple[str, str, li
         route = pr_route(argv)
         gw = _git_words(argv)
         if route:
-            ops.append(("pr", _git_dir_flag(argv, here), [], route[1] if route[0] != "unparseable" else "?"))
+            ops.append(("pr", _git_dir_flag(argv, here), [], route))
         elif gw[:1] == ["commit"]:
             ops.append(("commit", _git_dir_flag(argv, here), [], ""))
         elif gw[:1] == ["push"]:
@@ -1309,14 +1323,58 @@ def repo_label(root: str) -> str:
     return gt.repo_name(root) or root
 
 
+PR_SUPPORTED = ("Open it with `gh pr create` from the task's worktree, on the branch that holds the reviewed commit, "
+                "after pushing that branch; Groundwork checks that commit against the recorded checks and review.")
+
+
+def _slug(value: str) -> str:
+    """OWNER/REPO from a gh --repo value (OWNER/REPO, HOST/OWNER/REPO or a URL)."""
+    m = re.search(r"([^/:]+/[^/:]+?)(?:\.git)?/?$", value.strip())
+    return m.group(1).lower() if m else ""
+
+
+def pr_revision(root: str, route: tuple) -> str:
+    """The commit a `gh pr create`/`gh pr ready` route carries: the requested head branch (or the current branch) of
+    this repository, pushed as it is locally. Denies when the requested repository or head is not that commit."""
+    kind, head, repo = route
+    slug = gt.origin_slug(root).lower()
+    if repo and (not slug or _slug(repo) != slug):
+        deny(f"Groundwork PR gate: the pull request targets `{repo}`, but this worktree's origin is "
+             f"`{slug or 'not set'}`, so its recorded checks and review do not apply to that repository. " +
+             PR_SUPPORTED)
+    owner, _, branch = head.rpartition(":")
+    if owner and (not slug or owner.lower() != slug.split("/")[0]):
+        deny(f"Groundwork PR gate: the head `{head}` is a branch of another owner, which Groundwork does not match to "
+             "the reviewed commit. " + PR_SUPPORTED)
+    if not branch:
+        branch = (gt.git(root, "symbolic-ref", "-q", "--short", "HEAD") or "").strip()
+        if not branch:
+            deny("Groundwork PR gate: HEAD is not on a branch, so the pull request's head cannot be matched to the "
+                 "reviewed commit. " + PR_SUPPORTED)
+    sha = (gt.git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}") or "").strip()
+    if not sha:
+        deny(f"Groundwork PR gate: `{branch}` is not a local branch of this worktree, so the commit the pull request "
+             "would carry cannot be checked. " + PR_SUPPORTED)
+    upstream = (gt.git(root, "rev-parse", "--verify", "-q", f"{branch}@{{upstream}}^{{commit}}")
+                or "").strip()
+    if upstream and upstream != sha:
+        deny(f"Groundwork PR gate: `{branch}` is at {sha[:12]} locally but at {upstream[:12]} on its remote, and the "
+             "pull request would carry the remote commit. Push the reviewed commit (and fetch if the remote moved), "
+             "then run `gh pr create`.")
+    return sha
+
+
 def pr_check(data: dict, ops: list) -> None:
-    """No pull request — draft, ready or by API — before the task's checks pass at the head commit (decision 11)."""
-    for cls, path, _targets, rev in ops:
+    """No pull request — draft, ready or by API — before the task's checks pass at the commit it carries
+    (decision 11)."""
+    for index, (cls, path, _targets, route) in enumerate(ops):
         if cls != "pr":
             continue
-        if rev == "?":
+        if route[0] == "unparseable":
             deny("Groundwork PR gate: this command opens or changes a pull request by a route Groundwork cannot read "
-                 "(an HTTP client on the pulls API, or a gh alias/extension). Use `gh pr create`.")
+                 "(an HTTP client on the pulls API, or a gh alias/extension). " + PR_SUPPORTED)
+        if route[0] == "unverifiable":
+            deny(f"Groundwork PR gate: {route[1]} " + PR_SUPPORTED)
         root = gt.repo_root(path)
         if not root:
             continue
@@ -1332,8 +1390,8 @@ def pr_check(data: dict, ops: list) -> None:
         if task is None:
             deny(f"Groundwork PR gate: no Groundwork task records this change in {repo_label(root)}, so its checks "
                  "and review cannot be confirmed. Name the ticket key in a prompt so the task is recorded.")
-        if rev != "HEAD" and not (gt.git(root, "rev-parse", "--verify", "-q", rev) or "").strip():
-            rev = "HEAD"
+        chained = any(c == "commit" for c, *_ in ops[:index])
+        rev = "HEAD" if chained else pr_revision(root, route)
         fp = gt.commit_fingerprint(root, rev)
         if not fp:
             deny(f"Groundwork PR gate: the fingerprint of {rev} cannot be computed, so the checks cannot be confirmed.")
@@ -1341,7 +1399,7 @@ def pr_check(data: dict, ops: list) -> None:
         why = gt.approval_problem(root, task)
         if why:
             problems.insert(0, why)
-        if any(c == "commit" for c, *_ in ops[:ops.index((cls, path, _targets, rev))]):
+        if chained:
             # The pull request is checked against a commit that exists; one created in the same command does not yet.
             tree_fp = gt.fingerprint(root, task)
             tree = gt.checks_problems(root, task, fp=tree_fp)
@@ -1352,12 +1410,13 @@ def pr_check(data: dict, ops: list) -> None:
                      "not re-run the checks or the review." if not tree and not why else
                      f"Before the pull request, {task['key']} still needs:\n" +
                      "\n".join(f"  - {p}" for p in ([why] if why else []) + tree)))
-        if problems and not why:
+        head_sha = (gt.git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}") or "").strip()
+        if problems and not why and rev in ("HEAD", head_sha):
             tree_fp = gt.fingerprint(root, task)
             if tree_fp != fp and not gt.checks_problems(root, task, fp=tree_fp):
                 # The verified and reviewed change exists only in the working tree: its evidence stays current.
                 deny(f"Groundwork PR gate: {task['key']}'s checks and review passed for the working tree (fingerprint "
-                     f"{tree_fp}), but {rev} (fingerprint {fp}) does not contain that change yet. Commit (and push) "
+                     f"{tree_fp}), but commit {rev[:12]} (fingerprint {fp}) does not contain that change yet. Commit (and push) "
                      "first, then run `gh pr create`. The recorded evidence is current: do not re-run the checks or "
                      "the review.")
         if problems:
@@ -1903,7 +1962,12 @@ def on_pre(data: dict) -> None:
     try:
         if tool not in READ_TOOLS:
             ops = covered_operations(tool, ti, cwd)
-            pr_check(data, ops)
+            try:
+                pr_check(data, ops)
+            except SystemExit:
+                raise
+            except Exception as exc:
+                pr_check_failed(exc)
             approval_check(data, ops)
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
@@ -1914,7 +1978,18 @@ def on_pre(data: dict) -> None:
     except SystemExit:
         raise
     except Exception as exc:
+        if MCP_PR_RE.match(tool) or PR_ATTEMPT_RE.search(str(ti.get("command") or "")):
+            pr_check_failed(exc)
         ask(f"an internal error stopped the check of this call ({type(exc).__name__}); confirm it yourself.")
+
+
+PR_ATTEMPT_RE = re.compile(r"\bgh\b.*\b(?:pr|api)\b|/pulls\b", re.DOTALL)
+
+
+def pr_check_failed(exc: Exception) -> None:
+    deny(f"Groundwork PR gate: the pull request check failed ({type(exc).__name__}), so the pull request is refused "
+         f"rather than left to a prompt. Run `{gt.task_cli()} status` and `groundwork doctor`, then retry. " +
+         PR_SUPPORTED)
 
 
 CREDENTIAL_FILE_READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "jq", "yq", "wc", "diff", "stat",

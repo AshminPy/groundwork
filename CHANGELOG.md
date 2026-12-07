@@ -7,7 +7,7 @@ GW-3.0 M2 authority and state, revision 3 Core (OpenSpec change `m2-authority-st
 - Plan approval comes from native Plan mode: the owner approves Claude's `ExitPlanMode` plan. Until then a MATERIAL task's implementation edits, commits, pushes and pull requests are denied. Claude cannot approve. The owner's terminal fallback is `groundwork task approve <KEY>`.
 - The task ledger has one status per task, changed by one transition validator. DONE needs the declared verifications, a valid `groundwork:reviewer` result with `Must-fix: 0` at the current fingerprint, and a recorded task note.
 - Review results are captured from the reviewer agent at SubagentStop, foreground or background.
-- Pull requests, draft or ready, are gated on validated, reviewed head commits. A chained commit + PR is refused with a "commit first" message.
+- Pull requests, draft or ready, are gated on validated, reviewed commits. The gate checks the commit the PR carries (its `--repo`, `--head` and pushed branch) and never falls back to HEAD. `gh api` and MCP PR creation are refused in favour of `gh pr create`. A chained commit + PR is refused with a "commit first" message. An error in the check refuses the PR.
 - The Stop gate reads the ledger.
 - A DONE task is never reopened by a reminder or duplicate. New work on its ticket gets a new key.
 - Prompts route to the right skill without slash commands.

@@ -28,6 +28,7 @@ Owner decision 2026-12-06 (design § Revision 3). Sections 1–9 below are the r
   | Recovery from a genuine validation failure | Controlled CLI scenarios A1-11 and A1-14 (auto mode, owner-approved plan, defective implementation left by a previous session). The failed run is in the transcript only (it ran in a compound command); the ledgers record the passing re-runs, reviews and DONE |
   | Recovery from a genuine reviewer finding | Controlled CLI scenario A1-12 (rule-breaking implementation; review MUST_FIX 2 → fix → revalidate → re-review approve) |
   | PR only after validated commit; 0 reruns at an unchanged fingerprint | R7d tests and CLI scenario A1-13 (chained command denied, split without re-running checks) |
+- [x] R7f PR gate target and revision (owner review of PR #105): the commit is resolved from `--repo`/`--head`/the current branch and its upstream, with no fallback to HEAD; `gh api` pulls, MCP `create_pull_request` and `gh pr ready <PR>` are denied with the supported route; an error in the PR check denies instead of prompting. Verify: `test_pr_gate_target_revision` 18 checks pass (test_authority 140/0); on the ffd5411 gate all 11 negative checks fail (7 passed, 11 failed); regression 21/21
 - [x] R9 9.2 independent Opus review; 9.3 exit report with the deferred capabilities and limitations stated; docs; Obsidian P-006
 
 ## 1. Native mechanism checks (before any code; throwaway plugin, isolated profile)
