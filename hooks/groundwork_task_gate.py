@@ -8,10 +8,16 @@
                        tree, discarding Git history or work, credential access, elevated privileges, Groundwork's own
                        hooks and settings, commands that cannot be checked — return Claude Code's native "ask", so
                        the user authorizes them in the normal permission prompt. Everything else is untouched.
-  PostToolUse          evidence for open tasks: declared verification commands, review results, sensitive
-  PostToolUseFailure   operations, and completion when the change is archived natively
+                       A MATERIAL task's covered writes wait for the owner's plan approval, and pull-request
+                       routes for its checks at the head commit (M2 revision 3,
+                       openspec/changes/m2-authority-state-enforcement-planning/).
+  PostToolUse          evidence for open tasks: declared verification commands, sensitive operations, plan approval
+  PostToolUseFailure   (ExitPlanMode), reviewer reports (SubagentHandback), skill routing, pull requests, and
+                       completion when the change is archived natively
+  SubagentStart/Stop   binds a subagent to the dispatching session's task; captures reviewer reports
+  TaskCompleted        a native `<KEY>: <checkpoint>` item completes only when the ledger shows it satisfied
 
-No approval codes, no scope gate: plans and implementation can be revised at any time. Fail-open: an unreadable
+Fail-open: an unreadable
 input never blocks work; an internal error while checking a command asks the user, and a missing module or
 any other failure on PreToolUse fails the hook, which blocks the call.
 Kill switch: GROUNDWORK_TASK_GATE=off in settings.json env.
@@ -32,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # A missing or broken sibling module is an exception here, so the hook fails: Claude Code blocks the PreToolUse call
 # (its entry has onFailure "block") and reports the failure on the other events.
 import groundwork_tasks as gt  # noqa: E402
-from require_material_review import is_review_call, parse_review_result, pr_review_problem  # noqa: E402
+from require_material_review import parse_review_result  # noqa: E402
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "NotebookRead", "Grep"}
@@ -1063,21 +1069,6 @@ def verification_match(segs, verify_cmd: str) -> tuple[str | None, int | None]:
     return found, None
 
 
-def _response_text(resp) -> str:
-    if isinstance(resp, str):
-        return resp
-    if isinstance(resp, dict):
-        content = resp.get("content")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
-        return str(resp.get("result") or resp.get("text") or "")
-    if isinstance(resp, list):
-        return "\n".join(b.get("text", "") for b in resp if isinstance(b, dict))
-    return ""
-
-
 # ---------------------------------------------------------------------------------------------- output
 
 
@@ -1098,7 +1089,13 @@ def deny(reason: str) -> None:
                                  "permissionDecisionReason": reason}})
 
 
+PENDING: list[str] = []  # review notes captured at SubagentStop, delivered with the main session's next PostToolUse
+
+
 def add_context(event: str, text: str) -> None:
+    if event in ("PostToolUse", "PostToolUseFailure") and PENDING:
+        text = "\n".join(PENDING + [text])
+        PENDING.clear()
     emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
 
@@ -1107,15 +1104,514 @@ def under(path: str, base: Path) -> bool:
     return real == b or real.startswith(b + os.sep)
 
 
+# ---------------------------------------------------------------------------------------------- authority (M2)
+
+# Operation classes from the sensitivity labels above: a STANDARD task reaching one needs a plan approval.
+LABEL_CLASSES = (("gcloud", "cloud"), ("an aws", "cloud"), ("aws s3", "cloud"), ("an az ", "cloud"),
+                 ("gsutil", "cloud"), ("bq ", "cloud"), ("kubectl", "cluster"), ("helm", "cluster"),
+                 ("terraform", "terraform"), ("database client", "data"), ("recursive delete", "delete"),
+                 ("credential", "credential"), ("elevated privileges", "elevated"), ("ssh", "remote"),
+                 ("remote copy", "remote"), ("HTTP", "network"), ("docker", "container"), ("git ", "git-history"),
+                 ("discard", "git-history"), ("history", "git-history"))
+# Classes a STANDARD task may not reach without a plan approval (D3 anti-bypass).
+STANDARD_DRIFT = {"cloud", "cluster", "terraform", "data", "credential", "remote"}
+GH_COMMANDS = {"auth", "browse", "codespace", "gist", "issue", "org", "pr", "project", "release", "repo", "cache",
+               "run", "workflow", "label", "ruleset", "search", "secret", "variable", "api", "completion", "config",
+               "extension", "gpg-key", "ssh-key", "status", "attestation", "alias", "help", "version", "preview",
+               "copilot", "agent-task"}
+MCP_PR_RE = re.compile(r"^mcp__.*__create_pull_request$")
+PR_URL_RE = re.compile(r"https://[^\s/]+/[^\s/]+/[^\s/]+/pull/\d+")
+
+
+def label_class(label: str) -> str | None:
+    for needle, cls in LABEL_CLASSES:
+        if needle in label:
+            return cls
+    return None
+
+
+def _git_words(argv: list[str]) -> list[str]:
+    a = unwrap_run(argv)
+    if not a or os.path.basename(a[0]) != "git":
+        return []
+    return _words(_git_subcommand_args(a[1:]))
+
+
+def _git_dir_flag(argv: list[str], cwd: str) -> str:
+    a = unwrap_run(argv)
+    for n, w in enumerate(a[1:-1], 1):
+        if w == "-C":
+            return os.path.normpath(os.path.join(cwd, os.path.expanduser(a[n + 1])))
+    return cwd
+
+
+def pr_route(argv: list[str]) -> tuple[str, str] | None:
+    """(kind, revision) for a command that opens or readies a pull request: `gh pr create` (draft or not), `gh pr new`,
+    `gh pr ready`, `gh api` POST to …/pulls; ("unparseable", "HEAD") for a route Groundwork cannot read (an HTTP client
+    calling the GitHub pulls API, a gh alias or extension mentioning pull requests). Metadata edits are not routes."""
+    a = unwrap_run(argv)
+    if not a:
+        return None
+    name = os.path.basename(a[0])
+    if name in ("curl", "wget", "http", "https", "xh") and any("api.github" in w and "/pulls" in w for w in a):
+        return ("unparseable", "HEAD")
+    if name != "gh":
+        return None
+    rest, words, head, n = a[1:], [], None, 0
+    method = None
+    while n < len(rest):
+        w = rest[n]
+        flag, eq, inline = w.partition("=")
+        if flag in ("-X", "--method"):
+            method = (inline if eq else (rest[n + 1] if n + 1 < len(rest) else "")).upper()
+            n += 0 if eq else 1
+        elif flag in ("-f", "-F", "--field", "--raw-field", "--input") and words[:1] == ["api"]:
+            method = method or "POST"
+            n += 0 if eq else 1
+        elif flag in GH_VALUE_FLAGS:
+            value = inline if eq else (rest[n + 1] if n + 1 < len(rest) else "")
+            if flag in ("-H", "--head") and words[:2] in (["pr", "create"], ["pr", "new"]):
+                head = value.split(":", 1)[-1]
+            n += 0 if eq else 1
+        elif not w.startswith("-"):
+            words.append(w)
+        n += 1
+    if words[:2] in (["pr", "create"], ["pr", "new"]):
+        return ("create", head or "HEAD")
+    if words[:2] == ["pr", "ready"]:
+        return ("ready", "HEAD")
+    if words[:1] == ["api"] and len(words) > 1 and re.search(r"/pulls/?$", words[1]) and method == "POST":
+        return ("api", "HEAD")
+    if words[:1] and words[0] not in GH_COMMANDS and any(re.search(r"\bpr\b|pull", w) for w in rest):
+        return ("unparseable", "HEAD")
+    return None
+
+
+def shell_edit_targets(seg: dict, argv: list[str], cwd: str) -> list[str]:
+    """Paths a shell segment writes (redirects, tee/cp/mv/install/ln destinations, sed/perl -i files), resolved
+    against cwd. A writer with unknown targets (tar, unzip, rsync, git tree writers) writes the working directory."""
+    a = unwrap_run(argv)
+    name, args = (os.path.basename(a[0]), a[1:]) if a else ("", [])
+    words = _words(args)
+    out = [t for t in seg.get("targets", []) if t not in DEV_SINKS and not t.startswith("&")]
+    if name in ("tee", "cp", "mv", "install", "ln", "touch", "mkdir", "rm", "rmdir", "truncate"):
+        out += words if name in ("tee", "touch", "mkdir", "rm", "rmdir", "truncate") else words[-1:]
+    elif name in ("sed", "perl") and any(IN_PLACE_RE.match(x) for x in args):
+        out += words[1:] if name == "sed" else words
+    elif name in FILE_WRITERS or (name == "git" and _git_words(a)[:1] and _git_words(a)[0] in GIT_TREE_WRITERS
+                                  and _git_words(a)[1:2] not in (["list"], ["show"])):
+        out.append(".")
+    return [os.path.normpath(os.path.join(cwd, os.path.expanduser(p))) for p in out if p]
+
+
+def covered_operations(tool: str, ti: dict, cwd: str) -> list[tuple[str, str, list[str], str]]:
+    """(class, path in the repository, unused, revision) for each covered operation of one tool call."""
+    ops = []
+    if tool in FILE_TOOLS:
+        path = str(ti.get("file_path") or ti.get("notebook_path") or "")
+        if path:
+            ops.append(("edit", path if os.path.isabs(path) else os.path.join(cwd, path), [], ""))
+        return ops
+    if MCP_PR_RE.match(tool):
+        return [("pr", cwd, [], "HEAD")]
+    if tool not in COMMAND_TOOLS or not isinstance(ti.get("command"), str):
+        return ops
+    segs = split_segments(ti["command"])
+    if segs is None:
+        return ops
+    dirs = [cwd]
+    for s, argv, label in checked_segments(segs, cwd):
+        here = dirs[-1]
+        route = pr_route(argv)
+        gw = _git_words(argv)
+        if route:
+            ops.append(("pr", _git_dir_flag(argv, here), [], route[1] if route[0] != "unparseable" else "?"))
+        elif gw[:1] == ["commit"]:
+            ops.append(("commit", _git_dir_flag(argv, here), [], ""))
+        elif gw[:1] == ["push"]:
+            ops.append(("push", _git_dir_flag(argv, here), [], ""))
+        if label and not route:
+            cls = label_class(label)
+            if cls:
+                ops.append((cls, here, [], ""))
+        for p in shell_edit_targets(s, argv, here):
+            ops.append(("edit", p, [], ""))
+        target = _cd_target(argv)
+        if target:
+            dirs.append(os.path.normpath(os.path.join(here, os.path.expanduser(target))))
+    return ops
+
+
+def _in_change(path: str, root: str, task: dict) -> bool:
+    change = task.get("change")
+    if not change:
+        return False
+    for base in {root, gt.main_root(root)}:
+        if under(path, gt.changes_root(base) / change):
+            return True
+    return False
+
+
+def approval_check(data: dict, ops: list) -> None:
+    """Covered writes and operations of the bound task (design revision 3, R3-2): a MATERIAL task waits for the
+    owner's plan approval; a STANDARD task reaching a MATERIAL operation class is escalated. Denies with a reason;
+    returns when the call is allowed (M0 asks still follow for sensitive operations)."""
+    sid, agent_id = str(data.get("session_id") or ""), str(data.get("agent_id") or "")
+    for cls, path, _targets, _rev in ops:
+        root = gt.repo_root(path)
+        if not root:
+            continue  # outside every repository: not repository work
+        task = gt.bound_task(root, sid, agent_id)
+        troot = root  # where the task is recorded
+        if agent_id and (task is None or not gt.agent_record(task, agent_id)):
+            own = gt.session_task_elsewhere(root, "", agent_id)  # an agent acts only under its own task
+            if own is not None:
+                task, troot = own, own.pop("_ledger_root")
+        if task is None:
+            if agent_id and any(t.get("tier") == gt.MATERIAL for t in gt.open_tasks(root)):
+                deny(f"Groundwork approval gate: this subagent is not bound to any task, and {repo_label(root)} has "
+                     "an open MATERIAL task; delegated work runs inside the dispatching session's task.")
+            task = gt.session_task_elsewhere(root, sid, agent_id)
+            if task is None:
+                continue
+            troot = task.pop("_ledger_root")
+        key = task["key"]
+        if agent_id:
+            agent = gt.agent_record(task, agent_id)
+            if agent and agent.get("agent_type") in gt.reviewer_types() and cls != "pr":
+                gt.note_agent_write(troot, key, agent_id)
+                deny("Groundwork: a reviewer is read-only; this write is refused and recorded against the review.")
+        if cls == "edit" and _in_change(path, root, task):
+            continue  # the task's own OpenSpec change: planning is never gated
+        same_repo = gt.repo_key(root) == gt.repo_key(troot)
+        if same_repo and os.path.realpath(root) not in gt.task_worktrees(task):
+            if agent_id and gt.agent_record(task, agent_id):
+                gt.note_agent_worktree(troot, key, agent_id)  # a worktree first entered by the task's own subagent
+            else:
+                deny(f"Groundwork approval gate: {root} is not {key}'s worktree; its approval holds only in "
+                     f"{', '.join(sorted(gt.task_worktrees(task)))} and in worktrees its own subagents enter.")
+        if task.get("tier") == gt.STANDARD:
+            if cls in STANDARD_DRIFT:
+                gt.escalate(troot, key, f"a {cls} operation needs a plan approval")
+                deny(f"Groundwork approval gate: {key} was authorized as a small task by your request; a {cls} "
+                     f"operation needs a plan approval. {key} is now MATERIAL: plan it and get the plan approved in "
+                     "Plan mode.")
+            gt.mark_executing(troot, key)
+            continue
+        why = gt.approval_problem(troot, task)
+        if why:
+            deny(f"Groundwork approval gate: {why}. Read-only work and the task's own OpenSpec change are not "
+                 f"affected; implementation continues after approval. `{gt.task_cli()} status {key}` shows the task.")
+        gt.mark_executing(troot, key)
+
+
+def repo_label(root: str) -> str:
+    return gt.repo_name(root) or root
+
+
+def pr_check(data: dict, ops: list) -> None:
+    """No pull request — draft, ready or by API — before the task's checks pass at the head commit (decision 11)."""
+    for cls, path, _targets, rev in ops:
+        if cls != "pr":
+            continue
+        if rev == "?":
+            deny("Groundwork PR gate: this command opens or changes a pull request by a route Groundwork cannot read "
+                 "(an HTTP client on the pulls API, or a gh alias/extension). Use `gh pr create`.")
+        root = gt.repo_root(path)
+        if not root:
+            continue
+        bad = gt.ledger_problems(root)
+        if bad:
+            deny("Groundwork PR gate: the task ledger has records it cannot trust (" + "; ".join(bad[:3]) +
+                 "). Run `groundwork doctor`.")
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+        if task is None:
+            ready = [t for t in gt.open_tasks(root) if t.get("status") in (gt.CHECKING, gt.VERIFYING,
+                                                                         gt.DOCUMENTING, gt.AWAITING_EXTERNAL)]
+            task = ready[0] if len(ready) == 1 else None
+        if task is None:
+            deny(f"Groundwork PR gate: no Groundwork task records this change in {repo_label(root)}, so its checks "
+                 "and review cannot be confirmed. Name the ticket key in a prompt so the task is recorded.")
+        if rev != "HEAD" and not (gt.git(root, "rev-parse", "--verify", "-q", rev) or "").strip():
+            rev = "HEAD"
+        fp = gt.commit_fingerprint(root, rev)
+        if not fp:
+            deny(f"Groundwork PR gate: the fingerprint of {rev} cannot be computed, so the checks cannot be confirmed.")
+        problems = gt.checks_problems(root, task, fp=fp)
+        why = gt.approval_problem(root, task)
+        if why:
+            problems.insert(0, why)
+        if any(c == "commit" for c, *_ in ops[:ops.index((cls, path, _targets, rev))]):
+            # The pull request is checked against a commit that exists; one created in the same command does not yet.
+            tree_fp = gt.fingerprint(root, task)
+            tree = gt.checks_problems(root, task, fp=tree_fp)
+            deny(f"Groundwork PR gate: this command commits and opens the pull request in one step, so the commit the "
+                 "pull request would carry cannot be checked yet. Commit (and push) first, then run `gh pr create` "
+                 "as its own command. " + (
+                     f"{task['key']}'s checks and review of the working tree (fingerprint {tree_fp}) are current: do "
+                     "not re-run the checks or the review." if not tree and not why else
+                     f"Before the pull request, {task['key']} still needs:\n" +
+                     "\n".join(f"  - {p}" for p in ([why] if why else []) + tree)))
+        if problems and not why:
+            tree_fp = gt.fingerprint(root, task)
+            if tree_fp != fp and not gt.checks_problems(root, task, fp=tree_fp):
+                # The verified and reviewed change exists only in the working tree: its evidence stays current.
+                deny(f"Groundwork PR gate: {task['key']}'s checks and review passed for the working tree (fingerprint "
+                     f"{tree_fp}), but {rev} (fingerprint {fp}) does not contain that change yet. Commit (and push) "
+                     "first, then run `gh pr create`. The recorded evidence is current: do not re-run the checks or "
+                     "the review.")
+        if problems:
+            deny(f"Groundwork PR gate: {task['key']} cannot open a pull request for commit fingerprint {fp} yet:\n" +
+                 "\n".join(f"  - {p}" for p in problems) +
+                 "\nCommit exactly what was verified and reviewed; the review's Reviewed: must equal that fingerprint.")
+
+
+def agent_text_from_transcript(path: str) -> str:
+    """The last assistant text in a subagent's own transcript (SubagentStop's agent_transcript_path)."""
+    try:
+        p = Path(path)
+        if not p.is_file() or p.stat().st_size > 50_000_000:
+            return ""
+        last = ""
+        with p.open(errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                msg = r.get("message") if isinstance(r, dict) else None
+                if r.get("type") == "assistant" and isinstance(msg, dict):
+                    text = "\n".join(b.get("text", "") for b in msg.get("content", []) if isinstance(b, dict)
+                                     and b.get("type") == "text")
+                    if text.strip():
+                        last = text
+        return last
+    except OSError:
+        return ""
+
+
+def capture_review(data: dict, text: str, source: str) -> str:
+    """Record a subagent's report for the task it is bound to; returns a context note (empty when not a review)."""
+    agent_id, agent_type = str(data.get("agent_id") or ""), str(data.get("agent_type") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not agent_id or not root:
+        return ""
+    task = gt.bound_task(root, "", agent_id)
+    if task is None or not text:
+        return ""
+    agent_type = agent_type or (gt.agent_record(task, agent_id) or {}).get("agent_type", "")
+    if agent_type not in gt.reviewer_types() and not parse_review_result(text):
+        return ""
+    rec = gt.record_subagent_review(root, task["key"], agent_id, agent_type, text, source, parse_review_result)
+    if not rec:
+        return ""
+    key = task["key"]
+    if not rec["valid"]:
+        return f"[Groundwork] {key}: review by {agent_type} recorded but not valid ({rec['reason']})."
+    if (rec["must_fix"] or 0) > 0:
+        rounds = gt.review_rounds(gt.load_task(root, key))
+        if rounds > gt.MAX_REVIEW_ROUNDS:
+            gt.set_blocker(root, key, f"third review with MUST FIX ({rec['must_fix']}); owner decision needed")
+            return (f"[Groundwork] {key}: a third review reported MUST FIX; {key} is BLOCKED. Report the findings to "
+                    "the owner; do not dispatch another review.")
+        gt.advance(root, key)
+        return (f"[Groundwork] {key}: review reported {rec['must_fix']} MUST FIX finding(s). Fix them within scope, "
+                "rerun only the checks whose result changed, then dispatch one fresh groundwork:reviewer.")
+    st = gt.advance(root, key)
+    return f"[Groundwork] {key}: verified review recorded (Must-fix 0, fingerprint {rec['fp']}); status {st}."
+
+
+def on_subagent_start(data: dict) -> None:
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    agent_id = str(data.get("agent_id") or "")
+    if not root or not agent_id:
+        return
+    task = gt.bound_task(root, str(data.get("session_id") or ""))
+    if task is None:
+        return
+    agent_type = str(data.get("agent_type") or "")
+    gt.bind_agent(root, task["key"], agent_id, agent_type, str(data.get("session_id") or ""), data.get("cwd") or "")
+    if agent_type in gt.reviewer_types():
+        fp = gt.fingerprint(root, {})
+        add_context("SubagentStart", (
+            f"[Groundwork] You review {task['key']} at fingerprint {fp}. End with a REVIEW RESULT block: "
+            f"Verdict: approve|changes-required, Must-fix: N, Reviewed: {fp}."))
+
+
+def take_pending_notes(data: dict) -> None:
+    """Move the session-bound task's pending review notes into PENDING (main session only)."""
+    if data.get("agent_id"):
+        return
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    task = gt.bound_task(root, str(data.get("session_id") or "")) if root else None
+    if task and task.get("pending_notes"):
+        notes = gt.update_task(root, task["key"], lambda t: t.pop("pending_notes", None) or [])
+        if isinstance(notes, list):
+            PENDING.extend(notes)
+
+
+def on_subagent_stop(data: dict) -> None:
+    text = str(data.get("last_assistant_message") or "")
+    if not text and data.get("agent_transcript_path"):
+        text = agent_text_from_transcript(str(data["agent_transcript_path"]))
+    note = capture_review(data, text, "SubagentStop")
+    task = gt.bound_task(gt.repo_root(data.get("cwd") or os.getcwd()) or "", "", str(data.get("agent_id") or "")) \
+        if note else None
+    if task:  # SubagentStop output cannot carry context to the main session
+        gt.update_task(gt.repo_root(data.get("cwd") or os.getcwd()), task["key"],
+                       lambda t: t.setdefault("pending_notes", []).append(note))
+
+
+def on_task_completed(data: dict) -> None:
+    """Native task list: a `<KEY>: <checkpoint>` item completes only when the ledger shows the checkpoint satisfied."""
+    m = re.match(r"^\s*([A-Z][A-Z0-9]{1,9}-\d{1,7})\s*:\s*(.+)$", str(data.get("task_subject") or ""))
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not m or not root:
+        return
+    task = gt.load_task(root, m.group(1))
+    if task is None:
+        return
+    ok = gt.checkpoint_satisfied(root, task, m.group(2))
+    if ok is False:
+        print(f"Groundwork: {m.group(1)} checkpoint '{m.group(2)}' is not satisfied in the task ledger "
+              f"({gt.task_cli()} status {m.group(1)}).", file=sys.stderr)
+        sys.exit(2)
+    if ok:
+        gt.update_task(root, m.group(1), lambda t: t["checkpoints"].update({m.group(2).strip(): gt.now()}))
+
+
+def capture_approval(data: dict) -> str:
+    """PostToolUse ExitPlanMode in the main session. Native Plan mode runs this event only after the owner approves
+    in the dialog; it counts only for the same tool call that PreToolUse saw presented in Plan mode (R3-1), so
+    calling ExitPlanMode outside Plan mode, from a subagent or with other text never records an approval."""
+    if data.get("agent_id"):
+        return ""  # a subagent cannot approve
+    resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+    if resp.get("isAgent"):
+        return ""
+    plan = str(resp.get("plan") or (data.get("tool_input") or {}).get("plan") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not plan.strip() or not root:
+        return ""
+    task, tasks = plan_task(root, plan)
+    if task is None:
+        return ("[Groundwork] plan approved in Plan mode, but it does not name exactly one open MATERIAL task "
+                f"({', '.join(t['key'] for t in tasks) or 'none open'}); no approval was recorded. Name the task "
+                "key in the plan and present it again.")
+    sid, mode = str(data.get("session_id") or ""), str(data.get("permission_mode") or "")
+    why = gt.presented_problem(task, str(data.get("tool_use_id") or ""), sid, plan)
+    if why is None and mode == "plan":
+        why = "the session is still in Plan mode"
+    if why:
+        gt.update_task(root, task["key"], lambda t: gt.add_history(t, "approval-refused", why))
+        return (f"[Groundwork] no approval recorded for {task['key']}: {why}. Only the owner's answer to a plan "
+                "presented in Plan mode is an approval.")
+    ok, msg = gt.record_approval(root, task["key"], "exit-plan-mode", sid, mode, plan)
+    return "[Groundwork] " + msg
+
+
+def plan_task(root: str, plan: str) -> tuple[dict | None, list[dict]]:
+    """The one open MATERIAL task a plan is for: the task it names, or the only open one."""
+    tasks = [t for t in gt.open_tasks(root) if t.get("tier") == gt.MATERIAL]
+    named = [t for t in tasks if re.search(r"(?<![A-Za-z0-9-])" + re.escape(t["key"]) + r"(?![0-9])", plan)
+             or (t.get("change") and t["change"] in plan)]
+    if len(named) == 1:
+        return named[0], tasks
+    return (tasks[0] if len(tasks) == 1 and not named else None), tasks
+
+
+def plan_gate(data: dict) -> None:
+    """PreToolUse ExitPlanMode in the main session, before the approval dialog (R3-4): with two or more open MATERIAL
+    tasks the plan must name one, so the owner's answer can bind. In Plan mode the plan is recorded as presented;
+    that record authorizes nothing, it only lets capture_approval recognise the owner's answer to this call."""
+    if data.get("agent_id"):
+        return
+    plan = str((data.get("tool_input") or {}).get("plan") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not plan.strip() or not root:
+        return
+    task, tasks = plan_task(root, plan)
+    if task is None:
+        if tasks:
+            deny("Groundwork plan check (before the owner is asked): the plan must name exactly one open MATERIAL "
+                 f"task key ({', '.join(t['key'] for t in tasks)}). Name it in the plan and call ExitPlanMode again.")
+        return
+    if str(data.get("permission_mode") or "") == "plan":
+        gt.record_plan_presented(root, task["key"], str(data.get("tool_use_id") or ""),
+                                 str(data.get("session_id") or ""), plan)
+
+
+def record_pr(data: dict, ti: dict) -> str:
+    resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+    out = str(resp.get("stdout") or "") + " " + json.dumps(resp)[:4000]
+    url = PR_URL_RE.search(out)
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not url or not root:
+        return ""
+    task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+    if task is None:
+        return ""
+    key = task["key"]
+    if task.get("tier") == gt.STANDARD and task.get("status") in (gt.APPROVED, gt.EXECUTING):
+        if task.get("status") == gt.APPROVED:
+            gt.transition(root, key, gt.EXECUTING, "request", "pr")
+        gt.transition(root, key, gt.CHECKING, "pull request opened", "pr")
+    moved, problems = gt.transition(root, key, gt.AWAITING_EXTERNAL, "validated pull request", "pr",
+                                    external=url.group(0))
+    if moved:
+        return f"[Groundwork] {key}: pull request recorded ({url.group(0)}); status AWAITING_EXTERNAL."
+    gt.update_task(root, key, lambda t: t.setdefault("external", []).append({"ts": gt.now(), "ref": url.group(0)}))
+    return f"[Groundwork] {key}: pull request recorded ({url.group(0)})."
+
+
+def route_directive(prompt: str) -> str:
+    """Decision 13: which Groundwork skill the prompt routes to, as a directive line (empty for a general question)."""
+    cls = gt.classify(prompt)
+    if cls is None:
+        # An open-ended improvement request is work whose requirements are unclear: the plan skill clarifies them.
+        if re.match(r"^\W*(?:make|improve|enhance|polish|clean up|tidy up)\b", prompt, re.IGNORECASE):
+            return "Route: load the groundwork:plan skill (Skill tool) before any other tool."
+        return ""
+    lower = prompt.lower()
+    # "error handling", "error messages" name a topic, not a symptom.
+    defect = re.search(r"\b(?:bug|broken|fail(?:s|ed|ing|ure)?|error(?!\s+(?:handling|messages?|codes?|types?))|crash\w*|regress\w*|slow|wrong|unexpected|"
+                       r"not working|doesn'?t work|exception|flaky)\b", lower)
+    if cls["kind"] == "question":
+        # A conceptual question ("how does terraform state locking work?") is answered directly; an investigation
+        # names a ticket, a repository artifact, or an investigative verb.
+        investigation = cls["keys"] or re.search(
+            r"\b(?:investigate|analy[sz]e|compare|audit|review|why (?:is|does|did|are)|find|trace|root cause|"
+            r"recommend|this (?:repo|repository|codebase|project|service|module)|our |in the (?:repo|codebase))\b|"
+            r"[\w-]+\.(?:py|tf|ya?ml|json|sh|go|ts|js|md)\b", lower)
+        if defect and investigation:
+            return "Route: load the groundwork:debug skill (Skill tool) before any other tool."
+        return "Route: load the groundwork:reason skill (Skill tool) before any other tool." if investigation else ""
+    if defect:
+        return ("Route: load the groundwork:debug skill (Skill tool) before any other tool; then groundwork:validate "
+                "before claiming the fix works.")
+    return ("Route: load the groundwork:plan skill (Skill tool) before any other tool; after implementing, load "
+            "groundwork:validate before claiming checks passed"
+            + ("; dispatch the groundwork:reviewer agent once your own checks pass." if cls.get("tier") == gt.MATERIAL
+               else "."))
+
+
 # ---------------------------------------------------------------------------------------------- events
 
 
 def on_prompt(data: dict) -> None:
     prompt = str(data.get("prompt") or "")
-    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, str(data.get("session_id") or ""))
+    sid = str(data.get("session_id") or "")
+    directive = route_directive(prompt)
+    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, sid)
     if not res:
+        if directive:
+            add_context("UserPromptSubmit", "[Groundwork] " + directive)
         return
     root = res["root"]
+    for t in res.get("tasks") or []:
+        if t and sid and sid not in t.get("sessions", []):
+            gt.bind_session(root, t["key"], sid)
+    lead_line = f"[Groundwork] {directive}\n" if directive else ""
     if res["action"] == "created":
         t = res["tasks"][0]
         if t.get("tier") == gt.MATERIAL:
@@ -1131,29 +1627,31 @@ def on_prompt(data: dict) -> None:
             if store:
                 create += (f" This change lives in the OpenSpec store '{store}', outside the repository: pass "
                            f"--store {store} to every openspec command, including the ones /opsx:* runs.")
-            add_context("UserPromptSubmit", (
+            add_context("UserPromptSubmit", lead_line + (
                 f"[Groundwork] {how} {t['key']} as a MATERIAL task (risk {risk.get('level')}: "
                 f"{', '.join(risk.get('categories', []))}). Its OpenSpec change is {gt.plan_rel(root, t)}/ "
                 f"({status}).{create}\n"
-                "Work the native OpenSpec way: plan the change (proposal, design, specs, tasks — /opsx:propose or the "
-                "openspec-propose skill), then implement it (/opsx:apply), revising the plan whenever the work needs "
-                "it. In design.md, settle the checklist below and add a ## Verification section listing the exact "
-                "commands (one per line, in backticks) that prove the change works. Ask the owner only about real open "
-                "decisions; otherwise proceed. Sensitive actions (cloud, cluster or production changes, deletes "
-                "outside the repository, credential access) ask the owner through Claude Code's permission prompt.\n"
-                f"To finish: run each verification command on its own, get an independent review (a foreground "
-                f"review subagent ending with a REVIEW RESULT block), then run: {gt.task_cli()} complete {t['key']}. "
-                "Archive the change natively when it is done (/opsx:archive or openspec archive).\n"
+                f"Present the plan with ExitPlanMode naming {t['key']}, including a ## Verification section with "
+                "the exact commands that prove the change (one per line, in backticks); implementation edits are "
+                "refused until the owner approves it in Plan mode. After approval, write the OpenSpec change "
+                "(proposal, design, specs, tasks; design.md settles the checklist below and repeats the "
+                "## Verification commands) and work autonomously: routine corrections and implementation details "
+                "need no new approval. A material change to the agreed requirements or a significant new risk goes "
+                "back to the owner. Ask the owner only about real open decisions.\n"
+                f"To finish: run each verification command on its own, dispatch the groundwork:reviewer agent with "
+                f"the fingerprint, record the task note ({gt.task_cli()} note-ref {t['key']} <path>), then run: "
+                f"{gt.task_cli()} complete {t['key']}.\n"
                 f"Intake checklist:\n{checklist}\n"
                 f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}"))
-        add_context("UserPromptSubmit", (
-            f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement and test. When done: "
-            f"{gt.task_cli()} complete {t['key']}."))
+        add_context("UserPromptSubmit", lead_line + (
+            f"[Groundwork] recorded {t['key']} (STANDARD, authorized by your request while it stays small): plan "
+            f"inline, implement and test. A cloud, cluster, data or credential operation needs a plan approval. When "
+            f"done: {gt.task_cli()} note-ref {t['key']} <path>, then {gt.task_cli()} complete {t['key']}."))
     tasks = [t for t in res["tasks"] if t]
     if tasks:
         lead = ("[Groundwork] this continues the open task(s) below; no new task was recorded."
                 if res.get("suppressed") else "[Groundwork task ledger]")
-        add_context("UserPromptSubmit", lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
+        add_context("UserPromptSubmit", lead_line + lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
 
 
 def config_paths() -> set[str]:
@@ -1192,62 +1690,14 @@ GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title
                   "-T", "--template", "--recover"}
 
 
-def _pr_create(argv: list[str]) -> str | None:
-    """For a non-draft `gh pr create` (or its alias `gh pr new`): the local revision it publishes (`--head` when it names a local branch, else
-    HEAD). For `gh pr edit` that sets the description, where the recorded review lives: HEAD. None for anything else,
-    including drafts, which may open before the review."""
-    i = next((n for n, w in enumerate(argv) if os.path.basename(w) == "gh"), None)
-    if i is None:
-        return None
-    rest, words, head, draft, body = argv[i + 1:], [], None, False, False
-    n = 0
-    while n < len(rest):
-        w = rest[n]
-        flag, _, inline = w.partition("=")
-        if w in ("-d", "--draft") or (flag == "--draft" and inline.lower() != "false"):
-            draft = True
-        elif flag in GH_VALUE_FLAGS:
-            value = inline if inline else (rest[n + 1] if n + 1 < len(rest) else "")
-            if flag in ("-H", "--head"):
-                head = value.split(":", 1)[-1]
-            body = body or flag in ("-b", "--body", "-F", "--body-file")
-            n += 0 if inline else 1
-        elif not w.startswith("-"):
-            words.append(w)
-        n += 1
-    if words[:2] == ["pr", "edit"] and body:
-        return "HEAD"
-    if words[:2] not in (["pr", "create"], ["pr", "new"]) or draft:  # `new` is gh's built-in alias
-        return None
-    return head or "HEAD"
-
-
-def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
-    """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
-    exactly the commit it publishes."""
-    dirs = [cwd]
-    for s in segs:
-        rev = _pr_create(s["argv"])
-        if rev:
-            for d in dirs:
-                root = gt.repo_root(d)
-                if not root:
-                    continue
-                if rev != "HEAD" and not (gt.git(root, "rev-parse", "--verify", "-q", rev) or "").strip():
-                    rev = "HEAD"  # a remote-only --head branch: the local HEAD is the best available evidence
-                problem = pr_review_problem(transcript_path, root, rev)
-                if problem:
-                    deny(f"Groundwork review check: this opens or describes a pull request, but {problem}")
-        target = _cd_target(s["argv"])
-        if target:
-            dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[:32]
-
-
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     segs = split_segments(cmd)
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
-    check_pr_review(segs, cwd, transcript_path)
+    for s in segs:
+        if _task_cli(s["argv"]) and "approve" in s["argv"][1:4]:
+            deny("Groundwork: `task approve` records the owner's approval; it runs only in the owner's own terminal. "
+                 "Present the plan with ExitPlanMode and wait for the owner's answer.")
     for _s, _argv, label in checked_segments(segs, cwd):
         if label:
             ask(f"{label}.")
@@ -1258,6 +1708,18 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
         ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.")
 
 
+SED_PRINT_SCRIPT = re.compile(r"^(?:\d+|\$)(?:,(?:\d+|\$))?p$|^/[^/;{}]*/p$")
+
+
+def _print_only_sed(argv: list[str]) -> bool:
+    """`sed -n '<range>p' FILE...`: prints lines and nothing else (no -i, no w/e command, one print script)."""
+    if not argv or os.path.basename(argv[0]) != "sed" or len(argv) < 3:
+        return False
+    opts = [a for a in argv[1:] if a.startswith("-")]
+    rest = [a for a in argv[1:] if not a.startswith("-")]
+    return set(opts) <= {"-n", "-E", "-r"} and "-n" in opts and len(rest) >= 2 and bool(SED_PRINT_SCRIPT.match(rest[0]))
+
+
 PROTECTED_READERS = {"cat", "ls", "grep", "rg", "head", "tail", "jq", "less", "wc", "diff", "stat", "file", "echo",
                      "printf", "test", "[", "realpath", "readlink", "dirname", "basename"}
 
@@ -1266,6 +1728,10 @@ def _task_cli(argv: list[str]) -> bool:
     """Groundwork's own task CLI (`groundwork task …`, or python3 running the installed groundwork_tasks.py): it
     writes the ledger only through its own checks, so running it never asks (found in the live run)."""
     if argv[:2] == ["groundwork", "task"]:
+        return True
+    launcher = str(gt.claude_dir() / "groundwork" / "bin" / "groundwork")
+    if len(argv) >= 2 and argv[1] == "task" and os.path.realpath(os.path.expanduser(os.path.expandvars(argv[0]))) \
+            == os.path.realpath(launcher):
         return True
     if len(argv) >= 2 and os.path.basename(argv[0]).startswith("python"):
         script = os.path.realpath(os.path.expanduser(os.path.expandvars(argv[1])))
@@ -1412,7 +1878,8 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True
-        if named and (s["writes"] or (name not in PROTECTED_READERS and not _task_cli(argv))):
+        if named and (s["writes"] or (name not in PROTECTED_READERS and not _task_cli(argv)
+                                      and not _print_only_sed(argv))):
             return True
     return False
 
@@ -1421,7 +1888,23 @@ def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    if tool == "SubagentHandback":
+        capture_review(data, str(ti.get("message") or ""), "SubagentHandback")  # captured even if delivery fails
+        return
+    if tool == "ExitPlanMode":
+        try:
+            plan_gate(data)
+        except SystemExit:
+            raise
+        except Exception as exc:
+            print(f"groundwork_task_gate: plan check failed ({type(exc).__name__}); the approval is checked again "
+                  "when recorded", file=sys.stderr)
+        return
     try:
+        if tool not in READ_TOOLS:
+            ops = covered_operations(tool, ti, cwd)
+            pr_check(data, ops)
+            approval_check(data, ops)
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
         elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
@@ -1448,7 +1931,29 @@ def _credential_read(label: str) -> bool:
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
-    if tool not in COMMAND_TOOLS and tool not in ("Agent", "Task"):
+    if event == "PostToolUse" and tool == "ExitPlanMode":
+        note = capture_approval(data)
+        if note:
+            add_context(event, note)
+        return
+    if event == "PostToolUse" and tool == "SubagentHandback":
+        note = capture_review(data, str((data.get("tool_input") or {}).get("message") or ""), "SubagentHandback")
+        if note:
+            add_context(event, note)
+        return
+    if event == "PostToolUse" and tool == "Skill":
+        root = gt.repo_root(data.get("cwd") or os.getcwd())
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+        skill = str((data.get("tool_input") or {}).get("skill") or "")
+        if task and skill:
+            gt.record_routing(root, task["key"], skill)
+        return
+    if event == "PostToolUse" and MCP_PR_RE.match(tool):
+        note = record_pr(data, {})
+        if note:
+            add_context(event, note)
+        return
+    if tool not in COMMAND_TOOLS:
         return
     cwd = data.get("cwd") or os.getcwd()
     root = gt.repo_root(cwd)
@@ -1469,10 +1974,14 @@ def on_post(data: dict) -> None:
         # Evidence is recorded in the order the command ran it, so a verification counts only when it ran after the
         # last sensitive operation; a sensitive command that is itself a declared verification (`psql …`, `ssh …`)
         # is not an operation, and reading credentials changes nothing (found by independent review).
-        plans = {t["key"]: (gt.read_plan(root, t)["verify"] if evidence and t.get("change") else []) for t in tasks}
+        # Verification evidence belongs to the task this session or agent is bound to, never to another task that
+        # declares the same command (owner safeguard 1); sensitive operations invalidate every task's evidence.
+        bound = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+        vtasks = [bound] if bound else []
+        plans = {t["key"]: (gt.read_plan(root, t)["verify"] if evidence and t.get("change") else []) for t in vtasks}
         declared = [toks for v in {v for vs in plans.values() for v in vs} if (toks := _norm_tokens(v))]
         events = []
-        for t in tasks:
+        for t in vtasks:
             for v in plans[t["key"]]:
                 status, k = verification_match(segs, v)
                 if status == "counted":
@@ -1484,10 +1993,18 @@ def on_post(data: dict) -> None:
             if label and not _credential_read(label) and seg["argv"] not in declared:
                 events.append((k, 0, None, " ".join(argv)))
         ops = 0
+        touched = set()
         for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
             if t is not None:
-                gt.record_verification(root, t["key"], what, ok, detail)
-                notes.append(f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}.")
+                fails = gt.record_verification(root, t["key"], what, ok, detail)
+                touched.add(t["key"])
+                note = f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}."
+                if not ok and fails >= 3:
+                    note += (f" This check has now failed after two fix attempts: stop, and record the blocker "
+                             f"({gt.task_cli()} block {t['key']} \"<what fails and why>\").")
+                elif not ok:
+                    note += " Diagnose and fix it within the approved scope, then rerun this check."
+                notes.append(note)
                 continue
             for task in tasks:  # every operation is recorded; only the first three are reported
                 if task.get("tier") == gt.MATERIAL:
@@ -1495,6 +2012,12 @@ def on_post(data: dict) -> None:
             ops += 1
             if ops <= 3:
                 notes.append(f"sensitive operation recorded (`{gt.clip(what, 80)}`); verification counts only after it.")
+        for key in touched:
+            gt.advance(root, key)
+        if ok and any(pr_route(s["argv"]) for s in segs):
+            note = record_pr(data, ti)
+            if note:
+                notes.append(note[len("[Groundwork] "):])
         if ok and "archive" in ti["command"]:
             # Native archive (openspec archive, or the /opsx:archive move into openspec/changes/archive/) completes
             # the task when its evidence is in place.
@@ -1503,19 +2026,6 @@ def on_post(data: dict) -> None:
                     done, msg = gt.complete(root, t["key"])
                     notes.append(f"{t['key']}: change archived; " + (msg.splitlines()[0] if done else
                                  "not complete yet — " + "; ".join(m.strip(" -") for m in msg.splitlines()[1:3])))
-    if tool in ("Agent", "Task") and is_review_call(tool, ti):
-        resp = data.get("tool_response")
-        if isinstance(resp, dict) and resp.get("status") not in (None, "completed"):
-            notes.append(f"A review that has not finished ({resp.get('status')}) is not captured as evidence; run the "
-                         "review in the foreground so its result is returned.")
-        else:
-            result = parse_review_result(_response_text(resp))
-            reviewer = str(ti.get("subagent_type") or ti.get("name") or "reviewer")
-            for t in tasks:
-                gt.record_review(root, t["key"], reviewer, result)
-            mf = result.get("must_fix", 0 if result.get("verdict") == "approve" else None)
-            notes.append(f"Review by {reviewer} recorded: " + ("no REVIEW RESULT block found, so it cannot count "
-                         "toward completion." if mf is None else f"{mf} MUST FIX finding(s)."))
     if notes:
         add_context(event, "[Groundwork] " + " ".join(notes))
 
@@ -1536,7 +2046,16 @@ def main() -> None:
         elif event == "PreToolUse":
             on_pre(data)  # asks the user itself on an internal error
         elif event in ("PostToolUse", "PostToolUseFailure"):
+            take_pending_notes(data)
             on_post(data)
+            if PENDING:
+                add_context(event, PENDING.pop())
+        elif event == "SubagentStart":
+            on_subagent_start(data)
+        elif event == "SubagentStop":
+            on_subagent_stop(data)
+        elif event == "TaskCompleted":
+            on_task_completed(data)
     except SystemExit:
         raise
     except Exception as exc:

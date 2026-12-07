@@ -177,6 +177,9 @@ def test_setup() -> None:
         check("fresh machine: no ECC marketplace or plugin command run", "ecc" not in a.claude_calls().lower(), a.claude_calls())
         check("work profile set through settings env", a.settings()["env"].get("GROUNDWORK_PROFILE") == "work", json.dumps(a.settings().get("env")))
         check("agent teams disabled by default", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS" not in a.settings().get("env", {}))
+        live_md = os.path.join(os.path.realpath(a.home), ".claude", "CLAUDE.md")
+        check("isolated profile: the default profile's CLAUDE.md is excluded (claudeMdExcludes)",
+              a.settings().get("claudeMdExcludes") == [live_md], json.dumps(a.settings().get("claudeMdExcludes")))
         check("weekly schedule by default (config + one plist)", json.loads((a.cfg / "groundwork" / "report.json").read_text())["schedule"] == "weekly" and len(list(a.agents.glob("*.plist"))) == 1)
         check("first dashboard generated", (a.cfg / "groundwork" / "reports" / "dashboard.html").is_file())
         check("summary printed", all(x in r.stdout for x in ("installed successfully.", "Profile:       work", "Agent Teams:   disabled", "Reports:       weekly", "Validation:    skipped", "./setup.sh --verify", "./setup.sh --rollback")), r.stdout[-900:])
@@ -185,12 +188,19 @@ def test_setup() -> None:
         # ---- verify success, then failure
         r = a.run("--verify")
         check("verify: PASS overall, exit 0, all rows present, no ECC row without ECC", r.returncode == 0 and "Overall             PASS" in r.stdout and all(x in r.stdout for x in ("Groundwork version", "Core rule", "Plugin", "Hooks", "Hook health", "OpenSpec", "Telemetry", "Dashboard", "Reporting schedule")) and "ECC" not in r.stdout, r.stdout)
-        check("verify: hooks counted from the plugin's registration", "14 registered by the Groundwork plugin" in r.stdout, r.stdout)
+        check("verify: hooks counted from the plugin's registration", "17 registered by the Groundwork plugin" in r.stdout, r.stdout)
         check("verify changes nothing", len(a.backup_dirs()) == 1)
         (a.cfg / "groundwork" / "VERSION").unlink()
         shutil.rmtree(a.cfg / "groundwork" / "plugin" / "skills" / "debug")
         r = a.run("--verify")
         check("verify after damage: NOT CONFIGURED / FAIL rows, exit 1", r.returncode == 1 and "NOT CONFIGURED" in r.stdout and "Plugin              FAIL" in r.stdout and "Overall             FAIL" in r.stdout, r.stdout)
+        reviewer = a.cfg / "groundwork" / "plugin" / "agents" / "reviewer.md"
+        original = reviewer.read_text()
+        reviewer.write_text(original.replace("tools: Read, Grep, Glob", "tools: Read, Grep, Glob, Edit"))
+        r = a.run("--verify")
+        check("verify: a reviewer agent with a write tool fails the Plugin row", r.returncode == 1
+              and "not read-only (tools: Read, Grep, Glob, Edit)" in r.stdout, r.stdout)
+        reviewer.write_text(original)
         (a.cfg / "groundwork" / "PYTHON").unlink()
         r = a.run("--verify")
         check("verify with the interpreter pin missing: hook health FAIL names the pin", r.returncode == 1 and "Hook health         FAIL" in r.stdout and "PYTHON" in r.stdout, r.stdout)
@@ -433,6 +443,8 @@ def test_setup() -> None:
         r = k.run("--uninstall")
         check("uninstall: delegates to uninstall.sh (exit 0)", r.returncode == 0, r.stdout[-400:] + r.stderr[-300:])
         check("uninstall: Groundwork removed, telemetry and reports kept, user files kept", not (k.cfg / "groundwork" / "playbooks").exists() and not (k.cfg / "groundwork" / "bin").exists() and not (k.cfg / "rules" / "groundwork").exists() and not (k.cfg / "hooks" / "groundwork_health.py").exists() and (k.cfg / "groundwork" / "telemetry" / "events.jsonl").is_file() and (k.cfg / "groundwork" / "reports" / "dashboard.html").is_file() and (k.cfg / "my-notes.md").is_file())
+        check("uninstall: the claudeMdExcludes entry Groundwork added is removed", "claudeMdExcludes" not in k.settings(),
+              json.dumps(k.settings().get("claudeMdExcludes")))
         check("uninstall: profile env and hooks unmerged, user env kept", "GROUNDWORK_PROFILE" not in k.settings().get("env", {}) and k.settings()["env"]["KEEP"] == "1" and not any("groundwork" in h["command"] for ev in k.settings().get("hooks", {}).values() for g in ev for h in g["hooks"]))
         check("uninstall: plugin and marketplace removed through the CLI, staged plugin and pin deleted",
               k.plugin_state() == {"marketplaces": {}, "plugins": {}} and "groundwork@groundwork" not in k.settings().get("enabledPlugins", {})

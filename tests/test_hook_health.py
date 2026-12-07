@@ -139,7 +139,7 @@ def test_plugin_hooks_and_merge():
         cmds = [h["command"] for ev in s["hooks"].values() for g in ev for h in g["hooks"]]
         run = '"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh" '
         check("every plugin hook command starts with the pinned-interpreter launcher",
-              len(cmds) == 14 and all(c.startswith(run) for c in cmds), cmds[:2])
+              len(cmds) == 17 and all(c.startswith(run) for c in cmds), cmds[:2])
         check("every hook script is reached in <config dir>/hooks through the plugin root",
               all('"${CLAUDE_PLUGIN_ROOT}/../../hooks/' in c for c in cmds) and not any("~/.claude" in c for c in cmds),
               cmds[:2])
@@ -340,19 +340,18 @@ def test_fail_closed_at_runtime():
         ch = repo / "openspec" / "changes" / "demo"
         ch.mkdir(parents=True)
         (ch / "tasks.md").write_text("- [x] done\n")
+        env = {**os.environ, "CLAUDE_CONFIG_DIR": str(repo / "cfg")}
         r = subprocess.run([sys.executable, str(HOOKS / "require_material_review.py")], capture_output=True, text=True,
-                           input=json.dumps({"cwd": str(repo), "transcript_path": str(repo / "missing.jsonl")}))
+                           env=env, input=json.dumps({"cwd": str(repo), "session_id": "s1"}))
         try:
             out = json.loads(r.stdout)
         except ValueError:
             out = {}
-        check("unreadable transcript with a complete change blocks (was fail open)",
-              out.get("decision") == "block" and "transcript could not be read" in out.get("reason", ""), r.stdout)
-        sys.path.insert(0, str(HOOKS))
-        import require_material_review as rmr
-        problem = rmr.pr_review_problem(str(repo / "missing.jsonl"), str(repo), "HEAD")
-        check("PR review check with an unreadable commit or transcript reports a problem (was None, allow)",
-              isinstance(problem, str) and problem, problem)
+        check("a complete change no task records blocks the stop (ledger has no evidence for it)",
+              out.get("decision") == "block" and "no Groundwork task records them" in out.get("reason", ""), r.stdout)
+        r = subprocess.run([sys.executable, str(HOOKS / "require_material_review.py")], capture_output=True, text=True,
+                           env=env, input=json.dumps({"cwd": str(repo), "session_id": "s1", "stop_hook_active": True}))
+        check("the repeated stop is allowed (no stop loop; D6)", r.returncode == 0 and not r.stdout.strip(), r.stdout)
 
 
 def test_health_check():

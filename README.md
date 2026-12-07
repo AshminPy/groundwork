@@ -231,7 +231,7 @@ It installs the OpenSpec CLI (official npm package), the always-loaded core rule
 | Size | Example | Process |
 |---|---|---|
 | Small | typo, bug fix, small feature in one module, an obvious test | Compact plan (`/groundwork:plan`) → implement → `/groundwork:validate` |
-| Material | architecture, security, production behavior, external interfaces, several files | Native Plan mode → `/groundwork:plan` → OpenSpec change validated with `--strict`, owner approves the plan → implement → tests → `groundwork:reviewer` (**independent review enforced**) → verify → `groundwork task complete` |
+| Material | architecture, security, production behavior, external interfaces, several files | Native Plan mode → `/groundwork:plan` → OpenSpec change validated with `--strict`, owner approves the plan in Plan mode (implementation edits, commits, pushes and PRs are denied until then) → implement → tests → `groundwork:reviewer` (**independent review enforced**) → verify → `groundwork task complete` |
 
 Full text: [rules/core.md](rules/core.md). Earlier versions used three tiers (TRIVIAL / STANDARD / MATERIAL) defined in a 2.x workflow rule file; the core rule replaced that file in 3.0 M1.
 

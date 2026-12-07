@@ -665,10 +665,15 @@ verify_install() {
   v="$(cat "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || true)"
   if [ -n "$v" ]; then line "Groundwork version" PASS "$v"; else line "Groundwork version" "NOT CONFIGURED" "no $CLAUDE_DIR/groundwork/VERSION"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
   if [ -f "$CLAUDE_DIR/rules/groundwork/core.md" ]; then line "Core rule" PASS "rules/groundwork/core.md"; else line "Core rule" FAIL "no $CLAUDE_DIR/rules/groundwork/core.md"; fi
-  local skills
-  skills="$(find "$CLAUDE_DIR/groundwork/plugin/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l | tr -d ' ')"
-  if [ "$skills" -ge 5 ] && [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ]; then
-    line "Plugin" PASS "$skills skills and the reviewer agent staged in groundwork/plugin"
+  local skills=0 s
+  for s in clarify plan reason validate debug; do [ -f "$CLAUDE_DIR/groundwork/plugin/skills/$s/SKILL.md" ] && skills=$((skills + 1)); done
+  local rtools rbad=""
+  rtools="$(sed -n 's/^tools:[[:space:]]*//p' "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" 2>/dev/null | head -1)"
+  for s in $(printf '%s' "$rtools" | tr ',' ' '); do case "$s" in Read|Grep|Glob) ;; *) rbad="$rbad $s" ;; esac; done
+  if [ -n "$rbad" ] || { [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] && [ -z "$rtools" ]; }; then
+    line "Plugin" FAIL "the reviewer agent is not read-only (tools: ${rtools:-not listed}); its reviews would not count"
+  elif [ "$skills" -eq 5 ] && [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ]; then
+    line "Plugin" PASS "5 skills and the read-only reviewer agent staged in groundwork/plugin"
   else
     line "Plugin" FAIL "$skills of 5 skills$([ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] || echo ', no reviewer agent') under $CLAUDE_DIR/groundwork/plugin"
   fi

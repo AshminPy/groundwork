@@ -111,332 +111,95 @@ def repo_fp(repo: Path) -> str:
     return out.split("fingerprint: ", 1)[1].split()[0]
 
 
-def write_transcript(tmp: Path, name: str, tool_uses: list[dict] | None) -> Path:
-    path = tmp / name
-    lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
-              "input": {"command": "echo hi"}}]}}]
-    for tool_use in tool_uses or []:
-        lines.append({"type": "assistant", "message": {"content": [tool_use]}})
-    path.write_text("\n".join(json.dumps(l) for l in lines) + "\n")
-    return path
+def stop(repo: Path, cfg: Path, session: str = "s1", **extra) -> str:
+    return run_hook(REVIEW_HOOK, {"cwd": str(repo), "session_id": session, **extra},
+                    env={"CLAUDE_CONFIG_DIR": str(cfg)})
 
 
-def write_review_events(tmp: Path, name: str, events: list[dict]) -> Path:
-    """Build a transcript from ordered events for the Groundwork 2.0 D3 (review-evidence
-    strengthening) tests. Each event is one of:
-      {"kind": "review", "id": "r1", "review_name": "Task", "input": {...}, "result": "<text>"|None}
-        -> a tool_use (with id) followed by its tool_result carrying `result` (unless None,
-           which simulates a review-shaped call whose result never made it into the transcript).
-      {"kind": "edit"}  -> an Edit tool_use (no result needed)
-      {"kind": "test"}  -> a Bash tool_use running a pytest-shaped command (no result needed)
-      {"kind": "bash", "command": "..."}  -> an arbitrary non-test Bash call
-    """
-    path = tmp / name
-    lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
-              "input": {"command": "echo hi"}}]}}]
-    for i, ev in enumerate(events):
-        kind = ev["kind"]
-        if kind == "review":
-            tid = ev.get("id", f"r{i}")
-            lines.append({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "id": tid, "name": ev.get("review_name", "Task"), "input": ev.get("input", {"subagent_type": "code-reviewer"})}
-            ]}})
-            if ev.get("result") is not None:
-                lines.append({"type": "user", "message": {"content": [
-                    {"type": "tool_result", "tool_use_id": tid, "content": ev["result"]}
-                ]}})
-        elif kind == "edit":
-            lines.append({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "Edit", "input": {"file_path": "x.py", "old_string": "a", "new_string": "b"}}
-            ]}})
-        elif kind == "test":
-            lines.append({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "Bash", "input": {"command": "python3 -m pytest tests -q"}}
-            ]}})
-        elif kind == "bash":
-            lines.append({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "Bash", "input": {"command": ev.get("command", "ls")}}
-            ]}})
-    path.write_text("\n".join(json.dumps(l) for l in lines) + "\n")
-    return path
+def task_cli(repo: Path, cfg: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["python3", str(HOOKS / "groundwork_tasks.py"), *args], cwd=repo, capture_output=True,
+                          text=True, timeout=30, env={**os.environ, "CLAUDE_CONFIG_DIR": str(cfg)})
 
 
-# --------------------------------------------------------------------------- review gate
+# --------------------------------------------------------------------------- review gate (M2: ledger only)
 
 def test_review_gate() -> None:
-    print("require_material_review.py")
+    print("require_material_review.py — ledger-based Stop gate (M2 decision 12)")
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
+        cfg = tmp / "cfg"
         repo = make_repo(tmp)
-        empty_transcript = write_transcript(tmp, "empty.jsonl", None)
-        review_task = {"type": "tool_use", "name": "Task", "input": {"subagent_type": "code-reviewer"}}
-        review_skill = {"type": "tool_use", "name": "Skill", "input": {"skill": "ecc:orch-review"}}
 
-        # 1. no openspec dir at all -> allow
         no_openspec = tmp / "no-openspec"
         no_openspec.mkdir()
-        out = run_hook(REVIEW_HOOK, {"cwd": str(no_openspec), "transcript_path": str(empty_transcript)})
-        check("no openspec/ dir -> allow", out == "", out)
-
-        # 2. incomplete tasks -> allow
+        check("no repository, no task: allow", stop(no_openspec, cfg) == "")
         write_tasks(repo, done=False)
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(empty_transcript)})
-        check("incomplete tasks -> allow", out == "", out)
+        check("incomplete tasks, no task: allow", stop(repo, cfg) == "")
 
-        # 3. complete, uncommitted, no review in transcript -> BLOCK
+        # an uncommitted complete change that no task records: block once, then allow (no stop loop)
         write_tasks(repo, done=True)
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(empty_transcript)})
-        check("complete + no review -> block", '"decision": "block"' in out and "add-thing" in out, out)
+        out = stop(repo, cfg)
+        check("complete change owned by no task: block naming it", '"decision": "block"' in out and "add-thing" in out
+              and "no Groundwork task records them" in out, out)
+        check("the repeated stop (stop_hook_active) is allowed", stop(repo, cfg, stop_hook_active=True) == "")
+        check("transcript content is never read: a REVIEW RESULT in the transcript does not allow",
+              '"decision": "block"' in run_hook(REVIEW_HOOK, {"cwd": str(repo), "session_id": "s1",
+                                                              "transcript_path": str(tmp / "missing.jsonl")},
+                                                env={"CLAUDE_CONFIG_DIR": str(cfg)}))
 
-        # 4. a Task-shaped reviewer whose result names no fingerprint no longer passes on presence alone
-        t = write_transcript(tmp, "with-task-review.jsonl", [review_task])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + Task reviewer without a REVIEW RESULT -> block", '"decision": "block"' in out
-              and "no REVIEW RESULT block" in out, out)
-        current = f"REVIEW RESULT\nVerdict: approve\nMust-fix: 0\nReviewed: {repo_fp(repo)}\n"
-        t = write_review_events(tmp, "with-task-review-current.jsonl", [{"kind": "review", "id": "r1", "result": current}])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + Task reviewer naming the current fingerprint -> allow", out == "", out)
-
-        # 5. a Skill review runs inside the author's own conversation: not independent, even with a valid block
-        t = write_review_events(tmp, "with-skill-review.jsonl", [
-            {"kind": "review", "id": "s1", "review_name": "Skill", "input": {"skill": "ecc:orch-review"}, "result": current}])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + Skill review only -> block as not independent", '"decision": "block"' in out
-              and "inline as a Skill" in out, out)
-
-        # 6. Agent Team reviewer teammate: Agent call with name, no subagent_type, naming the current fingerprint -> allow
-        teammate_input = {"name": "security-reviewer", "prompt": "Audit src/auth for MUST FIX findings",
-                          "description": "Audit auth module"}
-        t = write_review_events(tmp, "with-teammate-review.jsonl", [
-            {"kind": "review", "id": "m1", "review_name": "Agent", "input": teammate_input, "result": current}])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + reviewer teammate by name, current fingerprint -> allow", out == "", out)
-
-        # 6b. the code changes after the review: the approval is stale
-        (repo / "app.py").write_text("print('changed after review')\n")
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("code changed after review -> block as stale, naming both fingerprints", '"decision": "block"' in out
-              and "stale" in out and repo_fp(repo) in out, out)
-        (repo / "app.py").unlink()
-
-        # 7. "review" only in the free-text description (e.g. an early Explore call) -> still BLOCK
-        by_desc = {"type": "tool_use", "name": "Agent",
-                   "input": {"subagent_type": "Explore", "description": "Review existing test layout before implementing",
-                             "prompt": "…"}}
-        t = write_transcript(tmp, "with-desc-review.jsonl", [by_desc])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + 'review' only in description -> block", '"decision": "block"' in out, out)
-
-        # 8. implementer/researcher teammates only -> still BLOCK
-        implementer = {"type": "tool_use", "name": "Agent",
-                       "input": {"name": "implementer", "subagent_type": "general-purpose",
-                                 "description": "Implement the feature", "prompt": "Build it"}}
-        researcher = {"type": "tool_use", "name": "Agent",
-                      "input": {"subagent_type": "Explore", "description": "Map the codebase", "prompt": "…"}}
-        t = write_transcript(tmp, "no-reviewer.jsonl", [implementer, researcher])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + non-reviewer agents only -> block", '"decision": "block"' in out, out)
-
-        # 9. Agent call with missing/odd input shapes never crashes the gate
-        odd = [{"type": "tool_use", "name": "Agent", "input": None},
-               {"type": "tool_use", "name": "Agent"},
-               {"type": "tool_use", "name": "Agent", "input": {"name": None, "description": 42}}]
-        t = write_transcript(tmp, "odd-input.jsonl", odd)
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("odd Agent inputs -> still blocks, no crash", '"decision": "block"' in out, out)
-
-        # 9b. "preview" must not satisfy the gate (substring of "review")
-        previewer = {"type": "tool_use", "name": "Agent",
-                     "input": {"name": "docs-previewer", "subagent_type": "general-purpose",
-                               "description": "Generate a docs preview site", "prompt": "…"}}
-        t = write_transcript(tmp, "previewer.jsonl", [previewer])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("complete + 'previewer' agent only -> block", '"decision": "block"' in out, out)
-
-        # 10. already committed (not this session's work) -> allow
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "commit the change")
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(empty_transcript)})
-        check("already committed -> allow", out == "", out)
-
-        # 11. malformed hook input -> fail open
-        result = subprocess.run(["python3", str(REVIEW_HOOK)], input="not json",
-                                 capture_output=True, text=True, timeout=15)
-        check("malformed input -> fail open", result.stdout.strip() == "", result.stdout)
-
-        # 12. no git repo -> fail open
+        check("already committed: allow", stop(repo, cfg) == "")
+        result = subprocess.run(["python3", str(REVIEW_HOOK)], input="not json", capture_output=True, text=True, timeout=15)
+        check("malformed input: fail open", result.stdout.strip() == "", result.stdout)
         no_git = tmp / "no-git"
         (no_git / "openspec" / "changes" / "x").mkdir(parents=True)
         (no_git / "openspec" / "changes" / "x" / "tasks.md").write_text("- [x] done\n")
-        out = run_hook(REVIEW_HOOK, {"cwd": str(no_git), "transcript_path": str(empty_transcript)})
-        check("no git repo -> fail open", out == "", out)
+        check("no git repo: allow", stop(no_git, cfg) == "")
 
-        # 13. two changes, only the fresh+complete one blocks
-        write_tasks(repo, done=True, change="add-thing")  # already committed at step 10, so inert
         (repo / "openspec" / "changes" / "second-thing").mkdir(parents=True)
         write_tasks(repo, done=True, change="second-thing")
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(empty_transcript)})
-        check("mixed: blocks only the fresh change", "second-thing" in out and out.count("decision") == 1, out)
+        out = stop(repo, cfg)
+        check("mixed: blocks only the fresh change", "second-thing" in out and "add-thing" not in out, out)
 
-        # 14. substring collision: committed "thing" must not be re-flagged because "add-thing" is dirty
         collide = make_repo(tmp, "collide")
         (collide / "openspec" / "changes" / "thing").mkdir()
         write_tasks(collide, done=True, change="thing")
         git(collide, "add", "-A")
         git(collide, "commit", "-q", "-m", "thing reviewed and committed")
-        write_tasks(collide, done=True, change="add-thing")  # untracked, complete
-        out = run_hook(REVIEW_HOOK, {"cwd": str(collide), "transcript_path": str(empty_transcript)})
-        check("substring collision: only add-thing is flagged", "[add-thing]" in out and "thing]" in out and "[add-thing, thing]" not in out, out)
+        write_tasks(collide, done=True, change="add-thing")
+        out = stop(collide, cfg)
+        check("substring collision: only add-thing is flagged", "[add-thing]" in out, out)
+
+        # a task of this session in a finishing status: block once listing what is missing, then PARTIAL
+        work = make_repo(tmp, "work")
+        sys.path.insert(0, str(HOOKS))
+        os.environ["CLAUDE_CONFIG_DIR"] = str(cfg)
+        try:
+            import groundwork_tasks as gt
+            root = gt.repo_root(str(work))
+            gt.intake(root, "GW-7: fix the typo in README", "s1")
+            check("STANDARD task authorized by the request, nothing done yet: allow, even with a claim",
+                  stop(work, cfg, last_assistant_message="Done.") == "")
+            gt.mark_executing(root, "GW-7")  # the first in-scope write
+            check("executing without a claim: allow", stop(work, cfg) == "")
+            out = stop(work, cfg, last_assistant_message="All done, the fix is complete.")
+            check("a completion claim while executing blocks once naming the missing note",
+                  '"decision": "block"' in out and "GW-7" in out and "no note reference" in out, out)
+            out = stop(work, cfg, last_assistant_message="All done, the fix is complete.")
+            task = gt.load_task(root, "GW-7")
+            check("the same state at the next stop is allowed and recorded PARTIAL, not DONE",
+                  out == "" and task["outcome"] == gt.PARTIAL and task["state"] == "open", out + str(task.get("outcome")))
+            gt.set_blocker(root, "GW-7", "waiting for the owner")
+            check("a BLOCKED task never blocks the stop",
+                  stop(work, cfg, last_assistant_message="Done.") == "")
+            check("another session's task does not block this session",
+                  stop(work, cfg, session="s9", last_assistant_message="Done.") == "")
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
     finish()
 
 
-# ------------------------------------------------- review gate, strengthened (2.0, Decision D3)
-
-def test_review_gate_must_fix_strengthening() -> None:
-    print("require_material_review.py — MUST FIX -> fresh re-review (2.0)")
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmp = Path(tmpdir)
-
-        def fresh_repo():
-            repo = make_repo(tmp, f"repo-{fresh_repo.n}")
-            fresh_repo.n += 1
-            write_tasks(repo, done=True)
-            return repo
-        fresh_repo.n = 0
-
-        def clean_result(repo):
-            return f"Looks good.\n\nREVIEW RESULT\nVerdict: approve\nMust-fix: 0\nReviewed: {repo_fp(repo)}\n"
-        problem_result = "Found issues.\n\nREVIEW RESULT\nVerdict: changes-required\nMust-fix: 2\nFindings: null check, timeout\n"
-
-        # 1. Single review, structured block, Must-fix: 0 -> allow (explicit structured case,
-        #    distinct from the legacy no-block cases already covered in test_review_gate).
-        repo = fresh_repo()
-        t = write_review_events(tmp, "clean.jsonl", [
-            {"kind": "review", "id": "r1", "result": clean_result(repo)},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("structured Must-fix: 0 -> allow", out == "", out)
-
-        # 2. MUST FIX found, nothing at all afterward -> BLOCK, message says so plainly.
-        repo = fresh_repo()
-        t = write_review_events(tmp, "mf-nothing.jsonl", [
-            {"kind": "review", "id": "r1", "result": problem_result},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("MUST FIX, no follow-up at all -> block", '"decision": "block"' in out and "2 unresolved MUST FIX" in out
-              and "no follow-up edit has been observed yet" in out and "validation has not been re-run yet" in out, out)
-
-        # 3. MUST FIX found, edit made, but no validation re-run and NO fresh review -> still BLOCK
-        #    (this is the exact first-pass weakness the owner flagged: edit alone is not enough).
-        repo = fresh_repo()
-        t = write_review_events(tmp, "mf-edit-only.jsonl", [
-            {"kind": "review", "id": "r1", "result": problem_result},
-            {"kind": "edit"},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("MUST FIX, edit only, no re-review -> block", '"decision": "block"' in out
-              and "a follow-up edit was observed" in out and "validation has not been re-run yet" in out, out)
-
-        # 4. MUST FIX found, edit + validation re-run, but still NO fresh independent review ->
-        #    still BLOCK. This is the core strengthening: "Edit -> Test alone is NOT sufficient
-        #    evidence of resolution" (owner's exact wording) — the most recent review call in the
-        #    transcript is still the one that reported 2 unresolved findings.
-        repo = fresh_repo()
-        t = write_review_events(tmp, "mf-edit-test-no-rereview.jsonl", [
-            {"kind": "review", "id": "r1", "result": problem_result},
-            {"kind": "edit"},
-            {"kind": "test"},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("MUST FIX, edit + validation re-run, no fresh review -> still block", '"decision": "block"' in out
-              and "the affected validation was re-run" in out
-              and "a follow-up edit was observed" in out, out)
-
-        # 5. MUST FIX found, edit + test + a FRESH independent review whose own result shows
-        #    Must-fix: 0 -> allow. This is the full strengthened contract satisfied end to end.
-        repo = fresh_repo()
-        t = write_review_events(tmp, "mf-then-clean-rereview.jsonl", [
-            {"kind": "review", "id": "r1", "result": problem_result},
-            {"kind": "edit"},
-            {"kind": "test"},
-            {"kind": "review", "id": "r2", "result": clean_result(repo)},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("MUST FIX -> edit -> test -> fresh clean review -> allow", out == "", out)
-
-        # 6. MUST FIX found, then a SECOND review that ALSO reports Must-fix > 0 -> still block,
-        #    with the updated (smaller) count, proving the gate always looks at the *most recent*
-        #    review's own verdict, not just "a second review happened at all".
-        repo = fresh_repo()
-        second_problem = "REVIEW RESULT\nVerdict: changes-required\nMust-fix: 1\nFindings: one remains\n"
-        t = write_review_events(tmp, "mf-then-still-mf.jsonl", [
-            {"kind": "review", "id": "r1", "result": problem_result},
-            {"kind": "edit"},
-            {"kind": "test"},
-            {"kind": "review", "id": "r2", "result": second_problem},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("MUST FIX -> fresh review still finds 1 -> block with updated count", '"decision": "block"' in out and "1 unresolved MUST FIX" in out, out)
-
-        # 7. Reviewer does not emit a REVIEW RESULT block at all -> block: a review that names
-        #    no fingerprint cannot be tied to the current code.
-        repo = fresh_repo()
-        t = write_review_events(tmp, "no-block-at-all.jsonl", [
-            {"kind": "review", "id": "r1", "result": "Looks fine to me, no notes."},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("reviewer emits no REVIEW RESULT block -> block, presence alone is not proof",
-              '"decision": "block"' in out and "no REVIEW RESULT block" in out, out)
-
-        # 8. Reviewer's tool_result never appears in the transcript at all (e.g. truncated/lag) ->
-        #    block with the same correctable message, never a crash.
-        repo = fresh_repo()
-        t = write_review_events(tmp, "no-result-at-all.jsonl", [
-            {"kind": "review", "id": "r1", "result": None},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("review call with no tool_result at all -> block, no crash",
-              '"decision": "block"' in out and "no REVIEW RESULT block" in out, out)
-
-        # 9. A non-test Bash command after a MUST FIX finding must NOT count as "validation re-run".
-        repo = fresh_repo()
-        t = write_review_events(tmp, "mf-irrelevant-bash.jsonl", [
-            {"kind": "review", "id": "r1", "result": problem_result},
-            {"kind": "edit"},
-            {"kind": "bash", "command": "git status"},
-        ])
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("MUST FIX, edit + unrelated bash (not a test) -> still says validation not re-run", '"decision": "block"' in out
-              and "validation has not been re-run yet" in out, out)
-
-        # 10. Hook stdin is valid JSON but not an object (a list/string/number/null) -> fail open,
-        #     never a crash. Found by independent review of this phase: `data.get("cwd")` on a
-        #     non-dict raised AttributeError, an uncaught exception and exit 1 (a hard crash, not
-        #     the fail-open behavior this hook's own docstring promises).
-        for bad_stdin in ("[1,2,3]", '"a string"', "null", "42", "true"):
-            result = subprocess.run(["python3", str(REVIEW_HOOK)], input=bad_stdin,
-                                     capture_output=True, text=True, timeout=15)
-            check(f"non-dict JSON stdin ({bad_stdin}) -> fail open, no crash",
-                  result.returncode == 0 and result.stdout.strip() == "" and result.stderr == "",
-                  f"exit={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}")
-
-        # 11. A MUST FIX finding is correctly parsed, but a later transcript line is valid JSON
-        #     that is not an object (e.g. a stray array) — this must NOT wipe out the already-
-        #     parsed finding and silently fail open to allow. Found by independent review: the
-        #     scan's outer try/except caught the AttributeError from calling .get() on a non-dict
-        #     entry and discarded every review already parsed, defaulting to allow — the unsafe
-        #     direction, and a regression versus the pre-2.0 gate's safer default-block behavior.
-        repo = fresh_repo()
-        t = write_review_events(tmp, "mf-then-anomalous-line.jsonl", [
-            {"kind": "review", "id": "r1", "result": problem_result},
-        ])
-        with open(t, "a") as f:
-            f.write(json.dumps([1, 2, 3]) + "\n")
-        out = run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
-        check("MUST FIX finding survives a later anomalous (non-dict) transcript line -> still block",
-              '"decision": "block"' in out and "2 unresolved MUST FIX" in out, out)
-    finish()
 
 
 # --------------------------------------------------------------------------- push guard
@@ -1582,10 +1345,14 @@ def test_settings_merge() -> None:
         plugin = json.loads(r_plugin.stdout)["hooks"]
         events = ("PreToolUse", "Stop", "SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "PreCompact")
         cmds = [h["command"] for ev in events for g in plugin.get(ev, []) for h in g["hooks"]]
-        check("plugin: fourteen hook entries (telemetry three times, task gate four times, brief three times, no reply check)",
+        check("plugin: fourteen hook entries on the M1 events (telemetry three times, task gate four times, brief three times, no reply check)",
               len(cmds) == 14 and sum(1 for c in cmds if 'groundwork_health.py" --session-start' in c) == 1 and sum(1 for c in cmds if "telemetry" in c) == 3 and sum(1 for c in cmds if "task_gate" in c) == 4
               and not any("reply_check" in c for c in cmds) and sum(1 for c in cmds if "groundwork_brief" in c) == 3
               and any("snapshot" in c for c in cmds) and "UserPromptExpansion" not in plugin, r_plugin.stdout)
+        m2 = ("SubagentStart", "SubagentStop", "TaskCompleted")
+        check("plugin: M2 registers the task gate once on each of SubagentStart, SubagentStop, TaskCompleted",
+              all(len(plugin.get(ev, [])) == 1 and "task_gate" in plugin[ev][0]["hooks"][0]["command"] for ev in m2),
+              json.dumps({ev: plugin.get(ev) for ev in m2}))
         check("plugin: every command starts through the pinned-interpreter launcher",
               all(c.startswith('"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh" ') for c in cmds), "\n".join(cmds))
         check("plugin: committed hooks/hooks.json equals the generated document",
@@ -1864,7 +1631,7 @@ if __name__ == "__main__":
     if shutil.which("git") is None:
         print("git not found on PATH — cannot run these tests")
         sys.exit(1)
-    for test in (test_review_gate, test_review_gate_must_fix_strengthening, test_push_guard, test_session_snapshot, test_snapshot_worktrees, test_snapshot_worktrees_edge_cases, test_investigation_continuity, test_settings_merge, test_legacy_migration):
+    for test in (test_review_gate, test_push_guard, test_session_snapshot, test_snapshot_worktrees, test_snapshot_worktrees_edge_cases, test_investigation_continuity, test_settings_merge, test_legacy_migration):
         try:
             test()
         except AssertionError:

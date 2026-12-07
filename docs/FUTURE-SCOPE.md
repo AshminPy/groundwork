@@ -165,3 +165,16 @@ None of these were marked high-priority in the 2.1 brief; building all of them u
 | Safety | Git guard, review gate, deny lists, data framing | more deterministic guards, one per proven gap |
 | Reproducibility | Groundwork versioned; toolkit mirrors user config | one reproducible harness definition |
 | Evolution | — | validation-driven, SRE pilot first |
+
+## 15. Engineering skills to evaluate after GW-3.0 Core (recorded 2026-12-06)
+
+Owner request: record these for evaluation, but do not implement them during M2 or Core. Use the same bar as §13: verify the source, licence, maintenance, context cost and trigger behaviour before adopting anything. No third-party skill becomes a mandatory Groundwork dependency.
+
+| Candidate | What to evaluate | Possible Groundwork fit |
+|---|---|---|
+| Matt Pocock's complete Grill-with-docs | Whether stress-testing a plan against the repository's documents improves plans before approval | Pre-approval challenge step inside `plan`/`clarify` |
+| Domain modelling | Whether challenging terms and edge cases sharpens contracts | OpenSpec proposal and design phase |
+| Shared glossary (`GLOSSARY.md`) | Whether one maintained vocabulary cuts ambiguity across sessions and agents | Context continuity (C08) |
+| Architecture Decision Records | Whether ADRs work better than design-doc decisions for durable choices | Decisions in OpenSpec `design.md`; repo `docs/adr/` |
+
+**Observed locally, provenance unverified:** the owner's `~/.claude/skills/` already has `grilling` and `domain-modeling`. The `domain-modeling` skill ships `ADR-FORMAT.md` and `GLOSSARY-FORMAT.md`. At evaluation, confirm whether these are Matt Pocock's versions, and compare them with the upstream repository.

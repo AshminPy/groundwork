@@ -341,6 +341,26 @@ def test_events() -> None:
         telemetry(home, "s5", 3)
         r = run({**stop, "session_id": "s5", "stop_hook_active": True}, home)
         check("never asks when stop_hook_active", r.stdout.strip() == "", r.stdout)
+        seed = ("import sys; sys.path.insert(0, sys.argv[1]); import groundwork_tasks as gt; "
+                "t = gt.intake(sys.argv[2], 'COR-9: deploy a VM in GCP with terraform', 's5b')['tasks'][0]; "
+                "gt.update_task(gt.repo_root(sys.argv[2]), t['key'], lambda r: r.__setitem__('note_ref', sys.argv[3]))")
+        subprocess.run(["python3", "-c", seed, str(HOOK.parent), str(repo), str(tmp / "COR-9.md")], check=True,
+                       env={**os.environ, "CLAUDE_CONFIG_DIR": str(home)}, capture_output=True, text=True, timeout=30)
+        telemetry(home, "s5b", 3)
+        r = run({**stop, "session_id": "s5b"}, home)
+        check("session whose Groundwork task records its task note: no ask (M2)", r.stdout.strip() == "", r.stdout)
+        seed_open = ("import sys; sys.path.insert(0, sys.argv[1]); import groundwork_tasks as gt; "
+                     "gt.intake(sys.argv[2], 'COR-10: migrate the CloudSQL database to a new region', 's5d')")
+        subprocess.run(["python3", "-c", seed_open, str(HOOK.parent), str(repo)], check=True,
+                       env={**os.environ, "CLAUDE_CONFIG_DIR": str(home)}, capture_output=True, text=True, timeout=30)
+        telemetry(home, "s5d", 3)
+        r = run({**stop, "session_id": "s5d"}, home)
+        check("session bound to an open Groundwork task, note not yet recorded: no ask (M2 R3-5)",
+              r.stdout.strip() == "", r.stdout)
+        telemetry(home, "s5c", 3)
+        r = run({**stop, "session_id": "s5c"}, home)
+        check("negative: an unbound session (no Groundwork task): still asks (M0 behaviour)", json.loads(r.stdout or "{}").get("decision") == "block",
+              r.stdout)
         path.write_text(path.read_text().replace("## Goal\n", "## Goal\nShip it.\n"))
         telemetry(home, "s6", 3)
         r = run({**stop, "session_id": "s6"}, home)

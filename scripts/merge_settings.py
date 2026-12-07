@@ -88,9 +88,12 @@ REVIEW_CMD = f"{GUARD} --stop {hook_path('require_material_review.py')}{REVIEW_F
 SNAPSHOT_CMD = f"{RUN} {hook_path('groundwork_session_snapshot.py')}"
 HEALTH_CMD = f"{RUN} {hook_path('groundwork_health.py')} --session-start"
 TELEMETRY_CMD = f"{RUN} {hook_path('groundwork_telemetry.py')}"
-# Task tracking (openspec/changes/add-task-lifecycle-gate/): one script on four events. UserPromptSubmit records the
-# task; PreToolUse asks the owner before a sensitive action (matcher "" so a new tool cannot slip past); PostToolUse
-# and PostToolUseFailure record evidence. Older installs also registered UserPromptExpansion; merge removes it.
+# Task tracking (openspec/changes/add-task-lifecycle-gate/, m2-authority-state-enforcement-planning/): one script.
+# UserPromptSubmit records the task; PreToolUse asks the owner before a sensitive action and checks plan approval
+# and pull-request routes (matcher "" so a new tool cannot slip past); PostToolUse and PostToolUseFailure record
+# evidence, plan approval (ExitPlanMode) and reviewer hand-back (SubagentHandback) through the same "" matcher;
+# SubagentStart binds a subagent to its task, SubagentStop captures its report; TaskCompleted checks native
+# `<KEY>: <checkpoint>` items against the ledger. Older installs also registered UserPromptExpansion; merge removes it.
 TASK_GATE_CMD = f"{RUN} {hook_path('groundwork_task_gate.py')}"
 TASK_GATE_GUARDED_CMD = f"{GUARD} {hook_path('groundwork_task_gate.py')}"  # its PreToolUse entry
 TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
@@ -98,6 +101,9 @@ TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
     ("PostToolUse", "", 20, "Groundwork task evidence..."),
     ("PostToolUseFailure", "Bash", 20, "Groundwork task evidence..."),
+    ("SubagentStart", None, 10, "Groundwork agent binding..."),
+    ("SubagentStop", None, 20, "Groundwork review capture..."),
+    ("TaskCompleted", None, 10, "Groundwork checkpoint check..."),
 )
 RETIRED_TASK_GATE_EVENTS = ("UserPromptExpansion",)
 # Reply format check (feature 6 of openspec/changes/core-evidence-continuity): no longer registered. It enforced the
@@ -148,6 +154,15 @@ GROUNDWORK_ENV_DEFAULTS = {
 }
 
 AGENT_TEAMS_ENV = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+def live_claude_md_exclude() -> str | None:
+    """For an install into a config directory other than ~/.claude: the absolute path of the default profile's
+    CLAUDE.md, which Claude Code would otherwise load as project instructions for any cwd under $HOME (M2 design
+    decision 9). None for the default profile."""
+    if config_prefix() == "~/.claude":
+        return None
+    return os.path.join(os.path.realpath(os.path.expanduser("~")), ".claude", "CLAUDE.md")
+
+
 PROFILE_ENV = "GROUNDWORK_PROFILE"  # machine-specific label recorded by telemetry; set via --profile, never shipped
 
 
@@ -360,6 +375,13 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> 
     if "outputStyle" not in data:
         data["outputStyle"] = OUTPUT_STYLE_VALUE
         changed.append(f"outputStyle={OUTPUT_STYLE_VALUE}")
+
+    exclude = live_claude_md_exclude()
+    if exclude:
+        excludes = data.setdefault("claudeMdExcludes", [])
+        if isinstance(excludes, list) and exclude not in excludes:
+            excludes.append(exclude)
+            changed.append(f"claudeMdExcludes: {exclude}")
 
     return changed
 

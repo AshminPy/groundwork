@@ -91,6 +91,7 @@ def test_guidance() -> None:
 
     found = sorted(p.parent.name for p in (REPO_ROOT / "skills").glob("*/SKILL.md"))
     check("exactly the five Groundwork skills", found == sorted(SKILLS), found)
+    check("core tells Claude to follow the prompt hook's route line", "[Groundwork] Route:" in core)
     for s in SKILLS:
         fields, body = frontmatter(REPO_ROOT / "skills" / s / "SKILL.md")
         desc = fields.get("description", "")

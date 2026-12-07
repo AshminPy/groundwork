@@ -33,6 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
+    live_claude_md_exclude,
     AGENT_TEAMS_ENV,
     PROFILE_ENV,
     GROUNDWORK_DENY,
@@ -131,6 +132,14 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
             removed.append(f"{key}['{name}']")
             if not container:
                 del data[key]
+
+    exclude = live_claude_md_exclude()
+    excludes = data.get("claudeMdExcludes")
+    if exclude and isinstance(excludes, list) and exclude in excludes:
+        excludes.remove(exclude)
+        removed.append(f"claudeMdExcludes: {exclude}")
+        if not excludes:
+            del data["claudeMdExcludes"]
 
     if owns_output_style and data.get("outputStyle") == OUTPUT_STYLE_VALUE:
         del data["outputStyle"]

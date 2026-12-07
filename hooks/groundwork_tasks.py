@@ -11,9 +11,11 @@ plan and the source of truth. Groundwork adds what OpenSpec does not keep:
   - continuity:  one JSON record per task under $CLAUDE_CONFIG_DIR/groundwork/tasks/<repo key>/, outside the
                  repository, shown in every new session with phase, progress, evidence and next action
   - complete():  a MATERIAL task completes on evidence: tasks checked, each declared verification passed on the
-                 current code, and a review with zero MUST FIX
-There is no approval code and no scope gate: plans and implementation can change at any time. Sensitive actions
-ask the user through Claude Code's own permission prompt (groundwork_task_gate.py).
+                 current code, a verified independent review with zero MUST FIX, and a note reference
+  - authority:   status changes only through transition() (openspec/changes/m2-authority-state-enforcement-planning/
+                 design.md, C04 table); an approval is the owner's answer in Plan mode (or the owner's terminal), bound
+                 to the task, session, repository and approved worktree; sessions and subagents are bound to one task
+Sensitive actions ask the user through Claude Code's own permission prompt (groundwork_task_gate.py).
 
 Standard library only. Every git/openspec call has a timeout. CLI: python3 groundwork_tasks.py --help
 """
@@ -45,9 +47,19 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-SCHEMA = 2
+SCHEMA = 3
+KNOWN_SCHEMAS = (1, 2, 3)
 MATERIAL, STANDARD = "MATERIAL", "STANDARD"
 OPEN, COMPLETE, CANCELLED = "open", "complete", "cancelled"
+# Task status (C04). `state` (open/complete/cancelled) is kept in step for schema-2 readers.
+PLANNING, APPROVED, EXECUTING, CHECKING = "PLANNING", "APPROVED", "EXECUTING", "CHECKING"
+AWAITING_EXTERNAL, VERIFYING, DOCUMENTING = "AWAITING_EXTERNAL", "VERIFYING", "DOCUMENTING"
+DONE, BLOCKED, CANCELLED_STATUS = "DONE", "BLOCKED", "CANCELLED"
+STATUSES = (PLANNING, APPROVED, EXECUTING, CHECKING, AWAITING_EXTERNAL, VERIFYING, DOCUMENTING, DONE, BLOCKED,
+            CANCELLED_STATUS)
+PARTIAL = "PARTIAL"
+MAX_AGENTS = 30
+MAX_SESSIONS = 20
 CLOSED_STATES = (COMPLETE, CANCELLED)  # any other state (including schema-1 states) is open
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's well-known empty tree: base for a repo with no commits
 GIT_TIMEOUT = 5
@@ -102,15 +114,69 @@ def repo_root(path) -> str | None:
     return os.path.abspath(out) if out else None
 
 
-def repo_key(root: str) -> str:
+def _path_key(root: str) -> str:
     """Same scheme as groundwork_session_snapshot.investigation_path(): <slug>-<sha256(root)[:10]>."""
     root = os.path.abspath(root)
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", os.path.basename(root.rstrip("/"))).strip("-").lower() or "repo"
     return f"{slug}-{hashlib.sha256(root.encode('utf-8')).hexdigest()[:10]}"
 
 
+def main_root(root: str) -> str:
+    """The main work tree of the repository containing `root`: linked worktrees share one git common directory, and
+    with it one ledger. A bare or unusual layout falls back to `root`."""
+    common = (git(root, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip()
+    if common and os.path.basename(common.rstrip("/")) == ".git":
+        return os.path.abspath(os.path.dirname(common.rstrip("/")))
+    return os.path.abspath(root)
+
+
+def repo_key(root: str) -> str:
+    """Ledger key of the repository: the main work tree's path key. It only locates the ledger; authority comes from
+    the task bound to a session or agent (design decision 2)."""
+    return _path_key(main_root(root))
+
+
 def ledger_dir(root: str) -> Path:
     return tasks_root() / repo_key(root)
+
+
+def origin_url(root: str) -> str:
+    url = (git(root, "config", "--get", "remote.origin.url") or "").strip()
+    return re.sub(r"//[^/@]+@", "//", url)  # never store credentials embedded in a URL
+
+
+def repo_identity(root: str) -> dict:
+    return {"key": repo_key(root), "origin": origin_url(root)}
+
+
+def repo_name(root: str) -> str:
+    return os.path.basename(main_root(root).rstrip("/"))
+
+
+def origin_slug(root: str) -> str:
+    m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", origin_url(root))
+    return m.group(1) if m else ""
+
+
+def current_branch(root: str) -> str:
+    return (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+
+
+def _merge_worktree_ledger(root: str) -> None:
+    """Ledgers created from a linked worktree before M2 were keyed by the worktree path: move their records into the
+    repository's ledger (records already there win)."""
+    top = os.path.abspath(root)
+    if top == main_root(root):
+        return
+    old = tasks_root() / _path_key(top)
+    if not old.is_dir() or old == ledger_dir(root):
+        return
+    new = ledger_dir(root)
+    new.mkdir(parents=True, exist_ok=True)
+    for p in old.glob("*.json"):
+        if p.name != "repo.json" and not (new / p.name).exists():
+            with contextlib.suppress(OSError):
+                os.replace(p, new / p.name)
 
 
 KEY_SAFE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,7}$")
@@ -142,11 +208,9 @@ def clip(text, limit: int) -> str:
 
 
 @contextlib.contextmanager
-def locked(root: str):
-    """Serialise read-modify-write of one repository's ledger (parallel tool calls fire hooks in parallel)."""
-    d = ledger_dir(root)
-    d.mkdir(parents=True, exist_ok=True)
-    fh = open(d / ".lock", "a")
+def _flock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "a")
     try:
         if fcntl:
             fcntl.flock(fh, fcntl.LOCK_EX)
@@ -155,6 +219,25 @@ def locked(root: str):
         if fcntl:
             fcntl.flock(fh, fcntl.LOCK_UN)
         fh.close()
+
+
+@contextlib.contextmanager
+def locked(root: str):
+    """Serialise changes to one repository's ledger as a whole: task creation, key allocation, worktree merge."""
+    d = ledger_dir(root)
+    d.mkdir(parents=True, exist_ok=True)
+    with _flock(d / ".lock"):
+        _merge_worktree_ledger(root)
+        yield
+
+
+@contextlib.contextmanager
+def task_locked(root: str, key: str):
+    """Serialise read-modify-write of one task record (parallel tool calls fire hooks in parallel)."""
+    if not KEY_SAFE.match(key or ""):
+        raise ValueError(f"not a task key: {key!r}")
+    with _flock(ledger_dir(root) / f"{key}.lock"):
+        yield
 
 
 def _write_json(path: Path, data) -> None:
@@ -179,7 +262,66 @@ def load_task(root: str, key: str) -> dict | None:
         data = json.loads(path.read_text())
     except Exception:
         return None
-    return data if isinstance(data, dict) and data.get("key") == key else None
+    return normalize(data) if isinstance(data, dict) and data.get("key") == key else None
+
+
+def ledger_problems(root: str) -> list[str]:
+    """Records that cannot be trusted: unreadable, not a task, or written by a newer schema. Gates and completion
+    refuse while any is present (design component 1, recovery)."""
+    d = ledger_dir(root)
+    out = []
+    if not d.is_dir():
+        return out
+    for p in sorted(d.glob("*.json")):
+        if p.name == "repo.json" or not KEY_SAFE.match(p.stem):
+            continue
+        try:
+            data = json.loads(p.read_text())
+            ok = isinstance(data, dict) and data.get("key") == p.stem
+        except Exception:
+            ok, data = False, None
+        if not ok:
+            out.append(f"{p.name}: unreadable or not a task record")
+        elif data.get("schema") not in KNOWN_SCHEMAS:
+            out.append(f"{p.name}: schema {data.get('schema')!r} is not known to this Groundwork version")
+    return out
+
+
+def _derived_status(task: dict) -> str:
+    """Status of a record written before schema 3."""
+    state = task.get("state")
+    if state == COMPLETE:
+        return DONE
+    if state == CANCELLED:
+        return CANCELLED_STATUS
+    if task.get("tier") == STANDARD:
+        return EXECUTING
+    return PLANNING  # a MATERIAL plan written before M2 has no recorded approval
+
+
+def normalize(task: dict) -> dict:
+    """Schema-3 defaults for a record of any known schema (in memory; written back on the next save)."""
+    if task.get("schema") not in KNOWN_SCHEMAS:
+        task["_unknown_schema"] = True
+        return task
+    if task.get("schema", 1) < 3:
+        task["_migrated_from"] = task.get("schema", 1)
+    task.setdefault("status", _derived_status(task))
+    task.setdefault("outcome", None)
+    task.setdefault("approvals", [])
+    task.setdefault("reviews", [])
+    task.setdefault("agents", [])
+    task.setdefault("routing", [])
+    task.setdefault("failures", {})
+    task.setdefault("note_ref", None)
+    task.setdefault("last_stop_block", None)
+    task.setdefault("checkpoints", {})
+    task.setdefault("sessions", [task["session_id"]] if task.get("session_id") else [])
+    task.setdefault("blockers", [])
+    task.setdefault("evidence", {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0})
+    if task.get("tier") == STANDARD and not task["approvals"] and task["status"] not in (DONE, CANCELLED_STATUS):
+        task["approvals"].append({"source": "request", "ts": task.get("created_at", 0), "migrated": True})
+    return task
 
 
 def load_tasks(root: str) -> list[dict]:
@@ -202,12 +344,26 @@ def open_tasks(root: str) -> list[dict]:
 
 
 def save_task(root: str, task: dict) -> None:
+    if task.get("_unknown_schema"):
+        raise ValueError(f"{task.get('key')}: record written by an unknown schema; not overwritten")
+    path = task_file(root, task["key"])
+    if task.pop("_migrated_from", None) is not None:
+        bak = path.with_name(path.stem + ".schema2.bak")
+        if path.is_file() and not bak.exists():
+            shutil.copyfile(path, bak)  # once: the record as the previous schema wrote it
+    task["schema"] = SCHEMA
+    task["state"] = {DONE: COMPLETE, CANCELLED_STATUS: CANCELLED}.get(task.get("status"), OPEN)
     task["updated_at"] = now()
     task["history"] = task.get("history", [])[-MAX_HISTORY:]
+    task["agents"] = task.get("agents", [])[-MAX_AGENTS:]
+    task["sessions"] = task.get("sessions", [])[-MAX_SESSIONS:]
+    task["approvals"] = task.get("approvals", [])[-MAX_EVIDENCE:]
+    task["reviews"] = task.get("reviews", [])[-MAX_EVIDENCE:]
+    task["routing"] = task.get("routing", [])[-MAX_EVIDENCE:]
     repo_meta = ledger_dir(root) / "repo.json"
     if not repo_meta.exists():
-        _write_json(repo_meta, {"root": os.path.abspath(root)})
-    _write_json(task_file(root, task["key"]), task)
+        _write_json(repo_meta, {"root": main_root(root), "origin": origin_url(root)})
+    _write_json(path, task)
 
 
 def add_history(task: dict, event: str, detail: str = "") -> None:
@@ -215,14 +371,15 @@ def add_history(task: dict, event: str, detail: str = "") -> None:
 
 
 def update_task(root: str, key: str, fn):
-    """Locked load -> fn(task) -> save. Returns True, or None when the task does not exist."""
-    with locked(root):
+    """Locked load -> fn(task) -> save. Returns fn's result (True when it returns None), or None when the task does
+    not exist or its record cannot be trusted."""
+    with task_locked(root, key):
         task = load_task(root, key)
-        if task is None:
+        if task is None or task.get("_unknown_schema"):
             return None
-        fn(task)
+        res = fn(task)
         save_task(root, task)
-        return True
+        return True if res is None else res
 
 
 # ---------------------------------------------------------------------------------------------- intake
@@ -304,6 +461,17 @@ OPENSPEC_WORD_RE = re.compile(r"\b(?:openspec|opsx|change|specs?)\b", re.IGNOREC
 def housekeeping(text: str) -> bool:
     """Native OpenSpec housekeeping on a task's change (archive it, sync its specs), not new work."""
     return bool(HOUSEKEEPING_RE.search(text or "") and OPENSPEC_WORD_RE.search(text or ""))
+
+
+CONTINUATION_RE = re.compile(
+    r"^\W*(?:[A-Z][A-Z0-9]{1,9}-\d{1,7}\W*)?(?:continue|continuing|resume|resuming|finish|finishing|carry on|"
+    r"keep going|proceed|pick up|wrap up|check (?:on|for|back|in|whether|if))\b", re.IGNORECASE)
+
+
+def continuation(text: str, task: dict) -> bool:
+    """A delayed reminder, duplicate event or continuation request for an existing task, not new work."""
+    norm = " ".join(clip(text, MAX_MISSION).split()).lower()
+    return bool(CONTINUATION_RE.match(text or "")) or norm == " ".join((task.get("mission") or "").split()).lower()
 
 
 def work_key(text: str, key: str) -> bool:
@@ -437,13 +605,20 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         primary = next((k for k in new if work_key(text, k)), None) or next(iter(opened), None) or \
             next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
     current = load_task(root, primary) if primary else None
+    if current and not is_open(current):
+        # Work already continuing a closed ticket under its own key is that open task.
+        successor = next((t for t in open_tasks(root) if t.get("follows") == primary), None)
+        if successor:
+            primary, current = successor["key"], successor
+            existing = [successor] + [t for t in existing if t["key"] != successor["key"]]
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action"):
         return _escalate(root, current, cls, text)
-    # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
-    # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
+    # A closed task is never reopened or replaced. New work on its ticket is a new task under a new key when the
+    # prompt names the ticket as the work and asks for work that is neither native OpenSpec housekeeping ("archive
+    # the COR-1 change") nor a reminder, duplicate or continuation of the closed task.
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
-        work_key(text, primary) and not housekeeping(text)
+        work_key(text, primary) and not housekeeping(text) and not continuation(text, current)
     if not is_task or (current and not reopen):
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
     if cls["tier"] == STANDARD and not cls["keys"]:
@@ -453,32 +628,51 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
         if active:
             return {"action": "existing", "tasks": active, "root": root, "suppressed": True}
+        # Otherwise a keyless reminder, duplicate or continuation of a task this session closed is not new work.
+        closed = [t for t in load_tasks(root) if not is_open(t) and session_id and session_id in t.get("sessions", [])
+                  and continuation(text, t)]
+        if closed:
+            return {"action": "existing", "tasks": [closed[-1]], "root": root}
     with locked(root):
-        key = primary or next_gw_key(root)
-        current = load_task(root, key)
-        if current and not is_open(current):
-            # Follow-up work on a closed ticket is a new task: keep the old record under a name never loaded as a task.
-            os.replace(task_file(root, key), ledger_dir(root) / f"{key}.closed-{int(now())}.json")
-        elif current:  # created concurrently
-            return {"action": "existing", "tasks": [current], "root": root}
-        title = (current or {}).get("title") or title_of(text, [key])  # a follow-up keeps the ticket's title
-        task = {
-            "schema": SCHEMA, "key": key, "title": title, "mission": clip(text, MAX_MISSION),
-            "tier": cls["tier"], "risk": {"level": cls["level"], "categories": cls["categories"],
-                                          "signals": cls["signals"]},
-            "checklist": cls["checklist"], "repo_root": os.path.abspath(root), "session_id": session_id,
-            "state": OPEN, "created_at": now(), "blockers": [],
-            "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
-        }
-        status = None
-        if cls["tier"] == MATERIAL:
-            task["change"] = _new_change_name(root, key, title)
-            status = ensure_openspec_change(root, task["change"])
-            task["openspec_intake"] = status
-        head = (git(root, "rev-parse", "HEAD") or "").strip()
-        task["base_commit"] = head or EMPTY_TREE
-        add_history(task, "intake", f"{task['tier']} task recorded from a prompt")
-        save_task(root, task)
+        follows = current if current and reopen else None
+        key = next_gw_key(root) if follows or not primary else primary
+        with task_locked(root, key):
+            return _create(root, key, cls, text, session_id, follows)
+
+
+def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows: dict | None = None) -> dict:
+    current = load_task(root, key)
+    if current:  # created concurrently
+        return {"action": "existing", "tasks": [current], "root": root}
+    title = (follows or {}).get("title") or title_of(text, [key])  # a follow-up keeps the ticket's title
+    task = {
+        "schema": SCHEMA, "key": key, "title": title, "mission": clip(text, MAX_MISSION),
+        "tier": cls["tier"], "risk": {"level": cls["level"], "categories": cls["categories"],
+                                      "signals": cls["signals"]},
+        "checklist": cls["checklist"], "repo_root": os.path.abspath(root), "session_id": session_id,
+        "state": OPEN, "created_at": now(), "blockers": [],
+        "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
+        "status": PLANNING, "repo": repo_identity(root), "sessions": [session_id] if session_id else [],
+    }
+    if follows:
+        task["follows"] = follows["key"]
+    normalize(task)
+    if cls["tier"] == STANDARD:
+        # D3: the user's explicit request authorizes a bounded small task (re-checked at every covered operation).
+        task["approvals"] = [{"source": "request", "ts": now(), "session": session_id,
+                              "worktree": os.path.abspath(root), "branch": current_branch(root),
+                              "repo": task["repo"]}]
+        task["status"] = APPROVED
+    status = None
+    if cls["tier"] == MATERIAL:
+        task["change"] = _new_change_name(root, task.get("follows") or key, title)
+        status = ensure_openspec_change(root, task["change"])
+        task["openspec_intake"] = status
+    head = (git(root, "rev-parse", "HEAD") or "").strip()
+    task["base_commit"] = head or EMPTY_TREE
+    add_history(task, "intake", f"{task['tier']} task recorded from a prompt" +
+                (f" (new work on {follows['key']}, which stays {follows.get('status')})" if follows else ""))
+    save_task(root, task)
     return {"action": "created", "tasks": [task], "root": root, "openspec": status}
 
 
@@ -493,12 +687,22 @@ def _new_change_name(root: str, key: str, title: str) -> str:
     return name if n == 1 else f"{name}-{n}"
 
 
+def escalate(root: str, key: str, reason: str) -> None:
+    """A STANDARD task attempting a MATERIAL operation becomes MATERIAL (D3 anti-bypass): its request authorization
+    is void and it returns to PLANNING with an OpenSpec change."""
+    t = load_task(root, key)
+    if t and t.get("tier") == STANDARD and is_open(t):
+        _escalate(root, t, {"level": "medium", "categories": ["operation"], "signals": [], "checklist": []}, reason)
+
+
 def _escalate(root: str, task: dict, cls: dict, text: str) -> dict:
     """An open STANDARD task whose key returns with MATERIAL signals becomes MATERIAL and gets an OpenSpec change."""
-    with locked(root):
+    with locked(root), task_locked(root, task["key"]):
         t = load_task(root, task["key"])
         if not t or t.get("tier") != STANDARD or not is_open(t):
             return {"action": "existing", "tasks": [t] if t else [], "root": root}
+        _void_approvals(t, "escalated to MATERIAL: a plan approval is required")
+        t["status"] = PLANNING
         t.update({"tier": MATERIAL,
                   "risk": {"level": cls["level"], "categories": cls["categories"], "signals": cls["signals"]},
                   "checklist": [i for i in t.get("checklist", []) if i not in cls["checklist"]] + cls["checklist"]})
@@ -554,15 +758,29 @@ def _simple_command(cmd: str) -> bool:
         not any(t.startswith("#") for t in tokens)
 
 
+def _plan_roots(root: str, task: dict) -> list[str]:
+    """Where the task's plan is read: its approved worktree, then the worktree it was recorded in, then the caller's.
+    A subagent's worktree never supplies a different copy of the approved plan (design decision 2)."""
+    out = []
+    for r in ((current_approval(task) or {}).get("worktree"), task.get("repo_root"), root):
+        if r and os.path.isdir(r) and r not in out:
+            out.append(r)
+    return out or [root]
+
+
 def change_dir(root: str, task: dict) -> Path:
     """The task's OpenSpec change directory; after a native `openspec archive` it is the archived copy."""
     name = task.get("change", "")
-    changes = changes_root(root)
-    live = changes / name
-    if not name or live.is_dir():
-        return live
-    archived = sorted((changes / "archive").glob(f"????-??-??-{name}"))
-    return archived[-1] if archived else live
+    if not name:
+        return changes_root(root) / name
+    for base in _plan_roots(root, task):
+        changes = changes_root(base)
+        if (changes / name).is_dir():
+            return changes / name
+        archived = sorted((changes / "archive").glob(f"????-??-??-{name}"))
+        if archived:
+            return archived[-1]
+    return changes_root(root) / name
 
 
 def is_archived(root: str, task: dict) -> bool:
@@ -702,26 +920,25 @@ def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
     return tree[:16] or None
 
 
-def record_verification(root: str, key: str, cmd: str, ok: bool, detail: str = "") -> None:
+def record_verification(root: str, key: str, cmd: str, ok: bool, detail: str = "") -> int:
+    """Record a declared verification run at the current fingerprint. Returns the consecutive failure count of this
+    check: a failing run at a new fingerprint is one more failed fix attempt; a pass resets it (decision 16)."""
+    fp = fingerprint(root, {})
+
     def apply(t):
         ev = t.setdefault("evidence", {})
         ev["verifications"] = (ev.get("verifications", []) + [
-            {"cmd": cmd, "ok": bool(ok), "ts": now(), "fp": fingerprint(root, t), "detail": clip(detail, 200)}])[-MAX_EVIDENCE:]
+            {"cmd": cmd, "ok": bool(ok), "ts": now(), "fp": fp, "detail": clip(detail, 200)}])[-MAX_EVIDENCE:]
+        fails = t.setdefault("failures", {})
+        f = fails.get(cmd, {"count": 0, "fp": ""})
+        if ok:
+            fails.pop(cmd, None)
+        elif f.get("fp") != fp:
+            fails[cmd] = {"count": int(f.get("count", 0)) + 1, "fp": fp}
         add_history(t, "verification", f"{'passed' if ok else 'FAILED'}: {cmd}")
-    update_task(root, key, apply)
-
-
-def record_review(root: str, key: str, reviewer: str, result: dict) -> None:
-    def apply(t):
-        ev = t.setdefault("evidence", {})
-        must_fix = result.get("must_fix")
-        if must_fix is None and result.get("verdict") == "approve":
-            must_fix = 0
-        ev["reviews"] = (ev.get("reviews", []) + [{"reviewer": clip(reviewer, 80), "must_fix": must_fix,
-                                                   "verdict": result.get("verdict"), "ts": now(),
-                                                   "fp": fingerprint(root, t)}])[-MAX_EVIDENCE:]
-        add_history(t, "review", f"{reviewer}: must_fix={must_fix}")
-    update_task(root, key, apply)
+        return int(fails.get(cmd, {}).get("count", 0)) or 0
+    res = update_task(root, key, apply)
+    return res if isinstance(res, int) and not isinstance(res, bool) else 0
 
 
 def record_operation(root: str, key: str, cmd: str) -> None:
@@ -734,11 +951,12 @@ def record_operation(root: str, key: str, cmd: str) -> None:
     update_task(root, key, apply)
 
 
-def evidence_state(root: str, task: dict, plan: dict | None = None) -> dict:
-    """Each declared verification: passed / failed / stale / not run, on the current code; and the latest review."""
+def evidence_state(root: str, task: dict, plan: dict | None = None, fp: str | None = None) -> dict:
+    """Each declared verification: passed / failed / stale / not run, at fingerprint `fp` (default: the current
+    working tree); and the latest verified review of that fingerprint."""
     plan = plan or read_plan(root, task)
     ev = task.get("evidence") or {}
-    fp = fingerprint(root, task)
+    fp = fp or fingerprint(root, task)
     last_op = float(ev.get("last_op_ts") or 0)
     verify = {}
     for cmd in plan["verify"]:
@@ -749,10 +967,502 @@ def evidence_state(root: str, task: dict, plan: dict | None = None) -> dict:
             verify[cmd] = "passed" if current[-1].get("ok") else "failed"
         else:
             verify[cmd] = "stale" if runs else "not run"
-    # The latest review with a parseable result decides; one without a REVIEW RESULT block neither approves nor
-    # masks an earlier result.
-    current = [r for r in ev.get("reviews", []) if r.get("fp") == fp and r.get("must_fix") is not None]
+    # The latest verified review of this fingerprint decides (decisions 6, 8). Reviews captured before M2 (no
+    # provenance) and invalid ones never count.
+    current = [r for r in task.get("reviews", []) if r.get("fp") == fp and r.get("valid")
+               and r.get("must_fix") is not None]
     return {"verify": verify, "review": current[-1]["must_fix"] if current else None}
+
+
+# ---------------------------------------------------------------------------------------------- authority (M2)
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def current_approval(task: dict) -> dict | None:
+    live = [a for a in task.get("approvals", []) if not a.get("voided")]
+    return live[-1] if live else None
+
+
+def approval_problem(root: str, task: dict) -> str | None:
+    """Why the task has no current approval, or None. MATERIAL: an approval recorded for this task in this
+    repository (design revision 3: it lasts until cancel, revoke or a newer approval). STANDARD: the user's request
+    (bounded; re-checked per operation by the gate)."""
+    key = task.get("key", "this task")
+    a = current_approval(task)
+    if not a:
+        return (f"{key} has no plan approval yet (present the plan with ExitPlanMode naming {key} and wait for the "
+                "owner's approval in Plan mode)" if task.get("tier") == MATERIAL else
+                f"{key} has no recorded authorization")
+    if a.get("source") == "request":
+        return None if task.get("tier") == STANDARD else f"{key} is MATERIAL and needs a plan approval"
+    if (a.get("repo") or {}).get("key") not in (None, repo_key(root)):
+        return f"the approval of {key} was given for another repository"
+    return None
+
+
+def _void_approvals(task: dict, why: str) -> None:
+    for a in task.get("approvals", []):
+        if not a.get("voided"):
+            a["voided"] = {"ts": now(), "why": clip(why, 200)}
+
+
+def _bind_session(task: dict, session_id: str) -> None:
+    if session_id and session_id not in task.setdefault("sessions", []):
+        task["sessions"].append(session_id)
+
+
+def bind_session(root: str, key: str, session_id: str) -> None:
+    if session_id:
+        update_task(root, key, lambda t: _bind_session(t, session_id))
+
+
+def record_plan_presented(root: str, key: str, tool_use_id: str, session_id: str, plan_text: str) -> None:
+    """PreToolUse ExitPlanMode in Plan mode: the plan about to be shown in the owner's approval dialog. This is not
+    an approval; record_approval accepts an ExitPlanMode approval only for a plan recorded here."""
+    def apply(t):
+        t["plan_presented"] = {"tool_use_id": tool_use_id, "session": session_id, "digest": _digest(plan_text),
+                               "ts": now()}
+    update_task(root, key, apply)
+
+
+def presented_problem(task: dict, tool_use_id: str, session_id: str, plan_text: str) -> str | None:
+    """Why an ExitPlanMode PostToolUse is not proof of the owner's answer, or None: the same tool call must have been
+    presented in Plan mode, in the same session, with the same plan text."""
+    pres = task.get("plan_presented") or {}
+    if not tool_use_id or pres.get("tool_use_id") != tool_use_id:
+        return "the plan was not presented in Plan mode in this call"
+    if pres.get("session") != session_id:
+        return "the plan was presented in another session"
+    if pres.get("digest") != _digest(plan_text):
+        return "the approved plan text differs from the presented plan"
+    return None
+
+
+def record_approval(root: str, key: str, source: str, session_id: str = "", permission_mode: str = "",
+                    plan_text: str = "") -> tuple[bool, str]:
+    """Record the owner's approval of the task's plan; moves the task to APPROVED. The plan digest is kept for audit;
+    a newer approval replaces the older one (design revision 3)."""
+    def apply(t):
+        if not is_open(t) or t.get("status") in (DONE, CANCELLED_STATUS):
+            return (False, f"{key} is {t.get('status')}; nothing to approve")
+        if t.get("tier") != MATERIAL:
+            return (False, f"{key} is a STANDARD task: the request authorizes it; no plan approval is recorded")
+        ts = now()
+        digest = _digest(plan_text) if plan_text else ""
+        _void_approvals(t, f"superseded by a {source} approval")
+        t["approvals"].append({"source": source, "ts": ts, "session": session_id,
+                               "revision": _digest(f"{source}|{ts}|{digest}"), "plan_digest": digest,
+                               "worktree": os.path.abspath(root), "branch": current_branch(root),
+                               "repo": repo_identity(root), "permission_mode": permission_mode})
+        t.pop("plan_presented", None)
+        _bind_session(t, session_id)
+        if t.get("status") in (PLANNING, APPROVED):
+            t["status"] = APPROVED
+        add_history(t, "approved", f"{source}; plan {digest or 'n/a'}; mode {permission_mode or 'n/a'}")
+        return (True, f"{key}: plan approved ({source}); implementation may start")
+    res = update_task(root, key, apply)
+    return res if isinstance(res, tuple) else (False, f"no task {key} in this repository's ledger")
+
+
+def revoke_approval(root: str, key: str, source: str) -> tuple[bool, str]:
+    def apply(t):
+        if not current_approval(t):
+            return (False, f"{key} has no current approval")
+        _void_approvals(t, f"revoked ({source})")
+        if is_open(t) and t.get("status") not in (BLOCKED,):
+            t["status"] = PLANNING
+        add_history(t, "approval-revoked", source)
+        return (True, f"{key}: approval revoked; the task is back in PLANNING")
+    res = update_task(root, key, apply)
+    return res if isinstance(res, tuple) else (False, f"no task {key} in this repository's ledger")
+
+
+# Subagents: bound at SubagentStart to the dispatching session's task (decision 17).
+
+def bind_agent(root: str, key: str, agent_id: str, agent_type: str, session_id: str, cwd: str) -> None:
+    def apply(t):
+        if any(a.get("agent_id") == agent_id for a in t["agents"]):
+            return
+        t["agents"].append({"agent_id": agent_id, "agent_type": clip(agent_type, 80), "session": session_id,
+                            "cwd": os.path.abspath(cwd) if cwd else "", "ts": now(), "writes": 0})
+        add_history(t, "agent-bound", f"{agent_type} {agent_id}")
+    update_task(root, key, apply)
+
+
+def agent_record(task: dict, agent_id: str) -> dict | None:
+    return next((a for a in task.get("agents", []) if a.get("agent_id") == agent_id), None)
+
+
+def note_agent_write(root: str, key: str, agent_id: str) -> None:
+    def apply(t):
+        a = agent_record(t, agent_id)
+        if a is not None:
+            a["writes"] = int(a.get("writes", 0)) + 1
+    update_task(root, key, apply)
+
+
+def task_worktrees(task: dict) -> set[str]:
+    """Worktrees where the task's authority holds: where it was recorded, the approved worktree, and worktrees its
+    own subagents entered (design decision 2)."""
+    out = {task.get("repo_root") or "", (current_approval(task) or {}).get("worktree") or ""}
+    for a in task.get("agents", []):
+        out.update(a.get("worktrees", []))
+    return {os.path.realpath(w) for w in out if w}
+
+
+def session_task_elsewhere(root: str, session_id: str, agent_id: str = "") -> dict | None:
+    """The open task bound to this session or agent in another repository's ledger (for the second-repository rule of
+    decision 5 and multi-repository scopes). Its `_ledger_root` names where it is recorded."""
+    if not session_id and not agent_id:
+        return None
+    here = repo_key(root)
+    for other in _all_roots():
+        if not os.path.isdir(other) or repo_key(other) == here:
+            continue
+        for t in open_tasks(other):
+            if (agent_id and agent_record(t, agent_id)) or (session_id and session_id in t.get("sessions", [])):
+                t["_ledger_root"] = other
+                return t
+    return None
+
+
+def note_agent_worktree(root: str, key: str, agent_id: str) -> None:
+    wt = os.path.realpath(root)
+
+    def apply(t):
+        a = agent_record(t, agent_id)
+        if a is not None and wt not in a.setdefault("worktrees", []):
+            a["worktrees"] = (a["worktrees"] + [wt])[-5:]
+            add_history(t, "agent-worktree", f"{agent_id} {wt}")
+    update_task(root, key, apply)
+
+
+def bound_task(root: str, session_id: str = "", agent_id: str = "") -> dict | None:
+    """The open task that authority comes from for this session or agent: the agent's binding, else the session's,
+    else the one open MATERIAL task recorded in this worktree (a continuation, as intake treats a keyless prompt).
+    Another worktree's task is never inherited by an unbound session (design decision 2)."""
+    tasks = open_tasks(root)
+    if agent_id:
+        for t in tasks:
+            if agent_record(t, agent_id):
+                return t
+    if session_id:
+        bound = [t for t in tasks if session_id in t.get("sessions", [])]
+        if bound:
+            return max(bound, key=lambda t: float(t.get("created_at", 0)))
+    here = os.path.abspath(root)
+    local = [t for t in tasks if t.get("tier") == MATERIAL and here in
+             {t.get("repo_root"), (current_approval(t) or {}).get("worktree")}]
+    return local[0] if len(local) == 1 else None
+
+
+# Transitions (C04 table in design.md). Status changes only here.
+
+OPEN_STATUSES = (PLANNING, APPROVED, EXECUTING, CHECKING, AWAITING_EXTERNAL, VERIFYING, DOCUMENTING, BLOCKED)
+EDGES = {
+    (PLANNING, APPROVED), (APPROVED, EXECUTING), (EXECUTING, CHECKING), (CHECKING, EXECUTING),
+    (CHECKING, AWAITING_EXTERNAL), (CHECKING, VERIFYING), (AWAITING_EXTERNAL, VERIFYING), (VERIFYING, EXECUTING),
+    (VERIFYING, DOCUMENTING), (DOCUMENTING, DONE), (AWAITING_EXTERNAL, EXECUTING), (DOCUMENTING, EXECUTING),
+} | {(s, BLOCKED) for s in OPEN_STATUSES if s != BLOCKED} | {(s, PLANNING) for s in OPEN_STATUSES if s != PLANNING} \
+  | {(s, CANCELLED_STATUS) for s in OPEN_STATUSES}
+
+
+def checks_problems(root: str, task: dict, fp: str | None = None, plan: dict | None = None) -> list[str]:
+    """What stands between the task and passed checks at fingerprint `fp` (default: the working tree): declared
+    verifications passed and, for MATERIAL work, a verified review with Must-fix 0."""
+    plan = plan if plan is not None else (read_plan(root, task) if task.get("change") else
+                                          {"verify": [], "problems": [], "sources": {}, "exists": False})
+    state = evidence_state(root, task, plan, fp=fp)
+    problems = list(plan.get("problems", []))
+    if task.get("tier") == MATERIAL and plan.get("exists") and not plan["verify"] and not plan["problems"]:
+        problems.append("no verification declared: add a `## Verification` section listing each command")
+    for cmd, seen in state["verify"].items():
+        if seen != "passed":
+            why = {"not run": "never run", "failed": "last run failed",
+                   "stale": "not re-run since the code or an operation changed"}[seen]
+            problems.append(f"verification `{cmd}` ({plan.get('sources', {}).get(cmd, 'plan')}) has no passing run on "
+                            f"the current code ({why})")
+    if task.get("tier") == MATERIAL:
+        if state["review"] is None:
+            problems.append("no verified independent review of the current code (dispatch groundwork:reviewer; its "
+                            "REVIEW RESULT must name the current fingerprint)")
+        elif state["review"] > 0:
+            problems.append(f"the latest verified review reported {state['review']} MUST FIX finding(s); fix them and "
+                            "get one fresh review")
+    return problems
+
+
+def _guard(root: str, task: dict, target: str, ctx: dict) -> list[str]:
+    status = task.get("status")
+    if task.get("_unknown_schema"):
+        return ["the record was written by an unknown schema; run `groundwork doctor`"]
+    if target == APPROVED:
+        why = approval_problem(root, task)
+        return [why] if why else []
+    if target == EXECUTING and status == APPROVED:
+        why = approval_problem(root, task)
+        return [why] if why else []
+    if target == CHECKING:
+        if task.get("tier") != MATERIAL:
+            return []
+        plan = read_plan(root, task)
+        if not plan["exists"] or plan["tasks_total"] == 0 or plan["tasks_done"] < plan["tasks_total"]:
+            return [f"tasks.md: {plan['tasks_done']}/{plan['tasks_total']} tasks checked"]
+        if not plan["verify"]:
+            return ["no verification declared: add a `## Verification` section listing each command"]
+        return list(plan["problems"])
+    if target in (AWAITING_EXTERNAL, VERIFYING) and status == CHECKING:
+        out = checks_problems(root, task, fp=ctx.get("fp"))
+        why = approval_problem(root, task)
+        return out + ([why] if why else [])
+    if target == VERIFYING and status == AWAITING_EXTERNAL:
+        return [] if task.get("external") else ["no external reference recorded"]
+    if target == DOCUMENTING:
+        plan = read_plan(root, task) if task.get("change") else {"verify": [], "problems": [], "sources": {}}
+        return [f"verification `{c}` is {s}" for c, s in evidence_state(root, task, plan)["verify"].items()
+                if s != "passed"]
+    if target == DONE:
+        return completion_problems(root, task)
+    if target == BLOCKED:
+        return [] if (ctx.get("reason") or "").strip() else ["a blocker needs a reason"]
+    return []
+
+
+def transition(root: str, key: str, target: str, reason: str = "", actor: str = "", **ctx) -> tuple[bool, list[str]]:
+    """Move a task to `target` when the edge exists and its guard holds; a refusal is recorded in history and
+    changes nothing else. Returns (moved, problems)."""
+    if target not in STATUSES:
+        return False, [f"unknown status {target}"]
+    pre = load_task(root, key)
+    if pre is None:
+        return False, [f"no task {key} in this repository's ledger"]
+    # Guards read the plan and compute fingerprints; they run before the record is locked.
+    edge_from = pre.get("status")
+    problems = [] if (edge_from, target) in EDGES else [f"{edge_from} → {target} is not an allowed transition"]
+    if not problems:
+        problems = _guard(root, pre, target, {"reason": reason, **ctx})
+
+    def apply(t):
+        if t.get("status") != edge_from:
+            return (False, [f"{key} changed concurrently ({edge_from} → {t.get('status')})"])
+        if problems:
+            add_history(t, "transition-refused", f"{edge_from} → {target}: {'; '.join(problems)[:240]}")
+            return (False, problems)
+        if target == BLOCKED:
+            t["blocked_from"] = edge_from
+            t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300)})
+        if target == CANCELLED_STATUS:
+            _void_approvals(t, "task cancelled")
+        if target == DONE:
+            t["completed_at"] = now()
+            t["outcome"] = None
+        if target == AWAITING_EXTERNAL and ctx.get("external"):
+            t.setdefault("external", []).append({"ts": now(), "ref": clip(ctx["external"], 200)})
+        t["status"] = target
+        add_history(t, "status", f"{edge_from} → {target}" + (f" ({actor})" if actor else "") +
+                    (f": {reason}" if reason else ""))
+        return (True, [])
+    res = update_task(root, key, apply)
+    return res if isinstance(res, tuple) else (False, [f"{key}: record cannot be updated"])
+
+
+def advance(root: str, key: str) -> str | None:
+    """Move the task forward (or back) as far as its evidence allows, one allowed edge at a time. Returns the final
+    status. A failed or stale check returns CHECKING..DOCUMENTING to EXECUTING (transitions #5, #9)."""
+    for _ in range(8):
+        t = load_task(root, key)
+        if t is None or not is_open(t):
+            return t.get("status") if t else None
+        st = t.get("status")
+        if st == APPROVED and _worked_since_approval(t):
+            if transition(root, key, EXECUTING, "evidence recorded after approval", "advance")[0]:
+                continue
+        if st in (CHECKING, AWAITING_EXTERNAL, VERIFYING, DOCUMENTING):
+            plan = read_plan(root, t) if t.get("change") else None
+            boxes_open = bool(plan) and t.get("tier") == MATERIAL and plan["tasks_done"] < plan["tasks_total"]
+            failed = st != AWAITING_EXTERNAL and plan is not None and any(
+                v in ("failed", "stale") for v in evidence_state(root, t, plan)["verify"].values())
+            if boxes_open or (failed and st != CHECKING) or (st == CHECKING and _check_failed(root, t, plan)):
+                if transition(root, key, EXECUTING, "a check failed or the code changed", "advance")[0]:
+                    continue
+        nxt = {EXECUTING: CHECKING if t.get("tier") == MATERIAL else None, CHECKING: VERIFYING,
+               VERIFYING: DOCUMENTING}.get(st)
+        if not nxt or not transition(root, key, nxt, "evidence", "advance")[0]:
+            return st
+    return load_task(root, key).get("status")
+
+
+def _worked_since_approval(task: dict) -> bool:
+    """Verification or review evidence recorded after the current approval: work happened outside a gated write."""
+    appr = current_approval(task)
+    if not appr:
+        return False
+    ev = task.get("evidence", {})
+    stamps = [v.get("ts", 0) for v in ev.get("verifications", [])] + [r.get("ts", 0) for r in task.get("reviews", [])]
+    return any(ts >= appr.get("ts", 0) for ts in stamps)
+
+
+def _check_failed(root: str, task: dict, plan: dict | None) -> bool:
+    plan = plan or {"verify": [], "problems": [], "sources": {}}
+    state = evidence_state(root, task, plan)
+    return any(v == "failed" for v in state["verify"].values()) or bool(state["review"])
+
+
+def mark_executing(root: str, key: str) -> None:
+    """First covered write after approval (transition #3)."""
+    t = load_task(root, key)
+    if t and t.get("status") == APPROVED:
+        transition(root, key, EXECUTING, "first in-scope write", "gate")
+
+
+# Reviews (decisions 6-8): captured from native subagent events by agent_id, verified, reused by fingerprint.
+
+DEFAULT_REVIEWERS = ("groundwork:reviewer",)
+READ_ONLY_TOOLS = {"Read", "Grep", "Glob"}
+MAX_REVIEW_ROUNDS = 2  # one review and one re-review per plan revision; a third MUST FIX blocks the task
+
+
+def reviewer_types() -> tuple[str, ...]:
+    extra = [t.strip() for t in os.environ.get("GROUNDWORK_REVIEWERS", "").split(",") if t.strip()]
+    return tuple(dict.fromkeys(list(DEFAULT_REVIEWERS) + extra))
+
+
+def _agent_files(agent_type: str) -> list[Path]:
+    plugin, _, name = agent_type.rpartition(":")
+    name = name or agent_type
+    here = Path(__file__).resolve().parent
+    cands = [here.parent / "agents" / f"{name}.md", claude_dir() / "groundwork" / "plugin" / "agents" / f"{name}.md"]
+    if not plugin:
+        cands.append(claude_dir() / "agents" / f"{name}.md")
+    return [c for c in cands if c.is_file() and not c.is_symlink()]
+
+
+def reviewer_definition_problem(agent_type: str) -> str | None:
+    """The allowlisted reviewer's definition must exist and grant read-only tools only (decision 6)."""
+    if agent_type not in reviewer_types():
+        return f"{agent_type or 'this agent'} is not an allowlisted reviewer ({', '.join(reviewer_types())})"
+    files = _agent_files(agent_type)
+    if not files:
+        return f"no agent definition found for {agent_type}, so its tools cannot be verified as read-only"
+    m = re.search(r"^tools:[ \t]*(.+)$", files[0].read_text(errors="replace").split("\n---", 1)[0], re.MULTILINE)
+    if not m:
+        return f"{agent_type} declares no `tools:` list, so it inherits write tools"
+    tools = {x.strip().strip("'\"[]") for x in m.group(1).split(",") if x.strip()}
+    extra = tools - READ_ONLY_TOOLS
+    return f"{agent_type} may use {', '.join(sorted(extra))} (not read-only)" if extra else None
+
+
+def record_subagent_review(root: str, key: str, agent_id: str, agent_type: str, text: str, source: str,
+                           parse) -> dict | None:
+    """Capture a reviewer's report once per agent_id (first complete report wins) and verify it. `parse` is
+    require_material_review.parse_review_result. Returns the stored record, or None when nothing was stored."""
+    result = parse(text or "")
+    if result.get("must_fix") is None and result.get("verdict") != "approve":
+        return None  # not a complete report; a later delivery of the same agent may carry it
+    fp = fingerprint(root, {})
+
+    def apply(t):
+        if any(r.get("agent_id") == agent_id for r in t["reviews"]):
+            return None
+        agent = agent_record(t, agent_id)
+        problems = []
+        why = reviewer_definition_problem(agent_type)
+        if why:
+            problems.append(why)
+        if not agent:
+            problems.append("no SubagentStart dispatch was recorded for this agent")
+        elif int(agent.get("writes", 0)):
+            problems.append(f"the reviewer attempted {agent['writes']} write call(s)")
+        if result.get("reviewed") != fp:
+            problems.append(f"Reviewed: {result.get('reviewed') or 'missing'} does not match the current fingerprint "
+                            f"{fp}")
+        mf = result.get("must_fix", 0 if result.get("verdict") == "approve" else None)
+        a = current_approval(t) or {}
+        rec = {"agent_id": agent_id, "agent_type": clip(agent_type, 80), "source": source, "ts": now(), "fp": fp,
+               "must_fix": mf, "verdict": result.get("verdict"), "valid": not problems,
+               "reason": "; ".join(problems), "revision": a.get("revision", ""), "digest": _digest(text or "")}
+        t["reviews"].append(rec)
+        add_history(t, "review", f"{agent_type} {agent_id}: must_fix={mf} " +
+                    ("valid" if not problems else "INVALID: " + rec["reason"][:160]))
+        return rec
+    res = update_task(root, key, apply)
+    return res if isinstance(res, dict) else None
+
+
+def review_rounds(task: dict) -> int:
+    rev = (current_approval(task) or {}).get("revision", "")
+    return sum(1 for r in task.get("reviews", []) if r.get("valid") and r.get("revision", "") == rev
+               and (r.get("must_fix") or 0) > 0)
+
+
+# Verification failures per check (decision 16): a fix attempt is a failing run at a new fingerprint.
+
+def failure_count(task: dict, cmd: str) -> int:
+    return int((task.get("failures") or {}).get(cmd, {}).get("count", 0))
+
+
+# Note reference (transition #11).
+
+def note_ref_problem(task: dict) -> str | None:
+    key = task.get("key", "this task")
+    ref = task.get("note_ref")
+    if not ref:
+        return f"no note reference recorded ({task_cli()} note-ref {key} <path to the task note>)"
+    p = Path(os.path.expanduser(ref))
+    if not p.is_file():
+        return f"the note reference {ref} does not exist"
+    try:
+        text = p.read_text(errors="replace")[:2_000_000]
+    except OSError:
+        return f"the note reference {ref} cannot be read"
+    if key not in text and key not in p.name:
+        return f"the note {ref} does not name {key}"
+    return None
+
+
+def set_note_ref(root: str, key: str, ref: str) -> tuple[bool, str]:
+    ref = os.path.abspath(os.path.expanduser(ref))
+
+    def apply(t):
+        t["note_ref"] = ref
+        add_history(t, "note-ref", ref)
+    if update_task(root, key, apply) is None:
+        return False, f"no task {key} in this repository's ledger"
+    t = load_task(root, key)
+    why = note_ref_problem(t)
+    return True, f"{key}: note reference recorded ({ref})" + (f"; not usable yet: {why}" if why else "")
+
+
+# Checkpoints mirrored in the native task list (decision 14).
+
+def checkpoints(root: str, task: dict) -> list[tuple[str, bool]]:
+    plan = read_plan(root, task) if task.get("change") else None
+    state = evidence_state(root, task, plan) if plan else {"verify": {}, "review": None}
+    out = [("plan approved", approval_problem(root, task) is None)]
+    if plan:
+        out.append(("implementation", plan["exists"] and plan["tasks_total"] > 0
+                    and plan["tasks_done"] == plan["tasks_total"]))
+    out += [(f"verify {cmd}", seen == "passed") for cmd, seen in state["verify"].items()]
+    if task.get("tier") == MATERIAL:
+        out.append(("review", state["review"] == 0))
+    out.append(("note", note_ref_problem(task) is None))
+    return out
+
+
+def checkpoint_satisfied(root: str, task: dict, name: str) -> bool | None:
+    name = name.strip().lower()
+    for n, ok in checkpoints(root, task):
+        if n.lower() == name or (name.startswith("verify") and n.lower().startswith(name)):
+            return ok
+    return None
+
+
+def record_routing(root: str, key: str, skill: str) -> None:
+    def apply(t):
+        t["routing"].append({"skill": clip(skill, 80), "ts": now()})
+    update_task(root, key, apply)
 
 
 # ---------------------------------------------------------------------------------------------- scope
@@ -850,31 +1560,30 @@ def scope_lines(root: str, task: dict, indent: str = "  ") -> list[str]:
 
 
 def completion_problems(root: str, task: dict, plan: dict | None = None, state: dict | None = None) -> list[str]:
-    """What a MATERIAL task still lacks to complete on evidence. STANDARD tasks complete when the user says so."""
+    """What the task still lacks to be DONE (transition #11). MATERIAL: current approval, every task checked, each
+    declared verification passed on the current code after the last sensitive operation, a verified review with
+    Must-fix 0, and a note reference that exists and names the task. STANDARD: declared verifications (if any) and
+    the note reference."""
+    if task.get("_unknown_schema"):
+        return ["the record was written by an unknown schema, so it can never be DONE here; run `groundwork doctor`"]
+    problems = [f"ledger: {p}" for p in ledger_problems(root)]
     if task.get("tier") != MATERIAL:
-        return []
+        if task.get("change"):
+            problems += checks_problems(root, task, plan=plan)
+        why = note_ref_problem(task)
+        return problems + ([why] if why else [])
     plan = plan or read_plan(root, task)
-    problems = []
+    why = approval_problem(root, task)
+    if why:
+        problems.append(why)
     if not plan["exists"]:
         problems.append(f"no OpenSpec change {plan_rel(root, task)}/ (create it: {openspec_cmd(root, 'new', 'change', task.get('change', ''))})")
     elif plan["tasks_total"] == 0 or plan["tasks_done"] < plan["tasks_total"]:
         problems.append(f"tasks.md: {plan['tasks_done']}/{plan['tasks_total']} tasks checked")
-    problems += plan["problems"]
-    if plan["exists"] and not plan["verify"] and not plan["problems"]:
-        problems.append("no verification declared: add a `## Verification` section (design.md, proposal.md or "
-                        "tasks.md) listing each command that proves the change on its own line, in backticks")
-    state = state or evidence_state(root, task, plan)
-    for cmd, seen in state["verify"].items():
-        if seen != "passed":
-            why = {"not run": "never run", "failed": "last run failed",
-                   "stale": "not re-run since the code or an operation changed"}[seen]
-            problems.append(f"verification `{cmd}` ({plan['sources'].get(cmd, 'plan')}) has no passing run on the "
-                            f"current code ({why})")
-    if state["review"] is None:
-        problems.append("no independent review of the current code (a foreground review subagent whose response ends "
-                        "with a REVIEW RESULT block: Verdict / Must-fix)")
-    elif state["review"] > 0:
-        problems.append(f"the latest review reported {state['review']} MUST FIX finding(s); fix them and get a fresh review")
+    problems += checks_problems(root, task, plan=plan)
+    why = note_ref_problem(task)
+    if why:
+        problems.append(why)
     return problems
 
 
@@ -884,26 +1593,50 @@ def complete(root: str, key: str) -> tuple[bool, str]:
         return False, f"no task {key} in this repository's ledger"
     if not is_open(task):
         return False, f"{key} is already {task.get('state')}"
-    problems = completion_problems(root, task)
-    if problems:
+    if task.get("status") == BLOCKED:
+        return False, f"{key} is BLOCKED ({clip((task.get('blockers') or [{}])[-1].get('reason'), 160)}); clear the blocker first"
+    if task.get("tier") == STANDARD and task.get("status") in (APPROVED, EXECUTING):
+        if task.get("status") == APPROVED:
+            transition(root, key, EXECUTING, "request", "complete")
+        transition(root, key, CHECKING, "completion requested", "complete")
+    advance(root, key)
+    task = load_task(root, key)
+    if task.get("status") != DOCUMENTING:
+        problems = completion_problems(root, task) or [f"status is {task.get('status')}, not DOCUMENTING"]
         update_task(root, key, lambda t: add_history(t, "completion-refused", f"{len(problems)} unmet condition(s)"))
+        return False, f"{key} is not complete yet ({task.get('status')}):\n" + "\n".join(f"  - {p}" for p in problems)
+    moved, problems = transition(root, key, DONE, "evidence passed", "complete")
+    if not moved:
         return False, f"{key} is not complete yet:\n" + "\n".join(f"  - {p}" for p in problems)
-
-    def apply(t):
-        t["state"] = COMPLETE
-        t["completed_at"] = now()
-        add_history(t, "complete", "evidence passed" if t.get("tier") == MATERIAL else "marked complete")
-    update_task(root, key, apply)
-    lines = [f"{key} is complete."]
+    lines = [f"{key} is DONE."]
     lines += scope_lines(root, task)
     if task.get("tier") == MATERIAL:
         lines += [f"  verified: `{cmd}` passed on the final code" for cmd in read_plan(root, task)["verify"]]
-        reviews = (task.get("evidence") or {}).get("reviews", [])
+        reviews = [r for r in task.get("reviews", []) if r.get("valid")]
         if reviews:
-            lines.append(f"  reviewed: {reviews[-1].get('reviewer')}, 0 MUST FIX")
+            lines.append(f"  reviewed: {reviews[-1].get('agent_type')} ({reviews[-1].get('agent_id')}), 0 MUST FIX")
         if not is_archived(root, task):
             lines.append(f"  next: archive the change natively when ready ({openspec_cmd(root, 'archive', task.get('change', ''))})")
+    lines.append(f"  note: {task.get('note_ref')}")
     return True, "\n".join(lines)
+
+
+def check(root: str, key: str, external_done: bool = False) -> tuple[bool, str]:
+    """`groundwork task check`: advance the task as far as its evidence allows (transitions #3-#10)."""
+    task = load_task(root, key)
+    if not task:
+        return False, f"no task {key} in this repository's ledger"
+    if task.get("tier") == STANDARD and task.get("status") in (APPROVED, EXECUTING):
+        if task.get("status") == APPROVED:
+            transition(root, key, EXECUTING, "request", "check")
+        transition(root, key, CHECKING, "check requested", "check")
+    if external_done and task.get("status") == AWAITING_EXTERNAL:
+        transition(root, key, VERIFYING, "external dependency recorded as done", "check")
+    st = advance(root, key)
+    task = load_task(root, key)
+    left = completion_problems(root, task) if st == DOCUMENTING else checks_problems(root, task) if st in (
+        CHECKING, VERIFYING) else []
+    return True, f"{key}: {st}" + ("".join(f"\n  - {p}" for p in left) if left else "")
 
 
 def cancel(root: str, key: str) -> tuple[bool, str]:
@@ -912,25 +1645,47 @@ def cancel(root: str, key: str) -> tuple[bool, str]:
         return False, f"no task {key} in this repository's ledger"
     if not is_open(task):
         return False, f"{key} is already {task.get('state')}"
-
-    def apply(t):
-        t["state"] = CANCELLED
-        add_history(t, "cancelled", "cancelled")
-    update_task(root, key, apply)
-    return True, f"{key} cancelled."
+    moved, problems = transition(root, key, CANCELLED_STATUS, "cancelled", "cli")
+    return (True, f"{key} cancelled; its approvals are void.") if moved else (False, "; ".join(problems))
 
 
-def set_blocker(root: str, key: str, reason: str | None) -> tuple[bool, str]:
-    def apply(t):
-        if reason:
-            t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300)})
-            add_history(t, "blocked", reason)
-        else:
-            t["blockers"] = []
-            add_history(t, "unblocked", "")
-    if update_task(root, key, apply) is None:
+def set_blocker(root: str, key: str, reason: str | None, partial: bool = False) -> tuple[bool, str]:
+    """Record a blocker (transition #12; status BLOCKED, last status kept), or clear it (#13: back to the last
+    status, or PLANNING when the approval is no longer current). `partial` also records the outcome PARTIAL."""
+    task = load_task(root, key)
+    if task is None:
         return False, f"no task {key} in this repository's ledger"
-    return True, f"{key}: blocker {'recorded' if reason else 'cleared'}"
+    if not is_open(task):
+        return False, f"{key} is {task.get('status')}"
+    if reason:
+        if task.get("status") == BLOCKED:
+            def more(t):
+                t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300)})
+                t["outcome"] = PARTIAL if partial else t.get("outcome")
+                add_history(t, "blocked", reason)
+            update_task(root, key, more)
+            return True, f"{key}: blocker recorded (already BLOCKED)"
+        moved, problems = transition(root, key, BLOCKED, reason, "cli")
+        if not moved:
+            return False, "; ".join(problems)
+        if partial:
+            update_task(root, key, lambda t: t.update(outcome=PARTIAL))
+        return True, f"{key}: BLOCKED ({clip(reason, 120)}); last status {task.get('status')} kept" + \
+            ("; outcome PARTIAL" if partial else "")
+    if task.get("status") != BLOCKED:
+        if task.get("blockers"):
+            update_task(root, key, lambda t: (t.update(blockers=[]), add_history(t, "unblocked", "")))
+        return True, f"{key}: no blocker to clear"
+    back = task.get("blocked_from") or PLANNING
+    if approval_problem(root, task) and back not in (PLANNING,):
+        back = PLANNING
+
+    def apply(t):
+        t["blockers"] = []
+        t["status"] = back
+        add_history(t, "unblocked", f"BLOCKED → {back}")
+    update_task(root, key, apply)
+    return True, f"{key}: blocker cleared; status {back}"
 
 
 # ---------------------------------------------------------------------------------------------- status
@@ -940,15 +1695,18 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
     key = task["key"]
     if not is_open(task):
         return "none"
-    if task.get("blockers"):
-        return f"blocked: {clip(task['blockers'][-1].get('reason'), 160)}"
+    if task.get("status") == BLOCKED or task.get("blockers"):
+        return f"blocked: {clip((task.get('blockers') or [{}])[-1].get('reason'), 160)}"
     if task.get("tier") != MATERIAL:
-        return f"implement and test; then: {task_cli()} complete {key}"
+        return f"implement and test; record the note ({task_cli()} note-ref {key} <path>); then: {task_cli()} complete {key}"
     plan = plan or read_plan(root, task)
     ph = phase(root, task, plan)
-    if ph == "planning":
-        return (f"plan it with OpenSpec in {plan_rel(root, task)}/ (proposal, design with a ## Verification section, "
-                "specs, tasks; /opsx:propose), then implement (/opsx:apply)")
+    if ph == "planning" or task.get("status") == PLANNING:
+        return (f"plan it with OpenSpec in {plan_rel(root, task)}/ (proposal, design with a ## Verification "
+                "section, specs, tasks), then get the plan approved in Plan mode; implementation starts after "
+                "approval")
+    if task.get("status") == AWAITING_EXTERNAL:
+        return f"waiting on an external step ({', '.join(e.get('ref', '') for e in task.get('external', [])[-2:])}); then: {task_cli()} check {key} --external-done"
     if ph == "implementing":
         return f"implement the next unchecked task in {plan_rel(root, task)}/tasks.md (/opsx:apply)"
     problems = completion_problems(root, task, plan, state)
@@ -958,7 +1716,7 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
 def evidence_summary(root: str, task: dict, plan: dict | None = None, state: dict | None = None) -> str:
     ev = task.get("evidence") or {}
     if task.get("tier") != MATERIAL or not task.get("change"):
-        return f"{len(ev.get('verifications', []))} check run(s), {len(ev.get('reviews', []))} review(s)"
+        return f"{len(ev.get('verifications', []))} check run(s), {len(task.get('reviews', []))} review(s)"
     state = state or evidence_state(root, task, plan)
     passed = sum(1 for v in state["verify"].values() if v == "passed")
     review = "none" if state["review"] is None else f"{state['review']} must-fix"
@@ -971,22 +1729,31 @@ def render(root: str, task: dict, detail: bool = False) -> str:
     # One fingerprint per render: it is the expensive part (git hashes changed files).
     state = evidence_state(root, task, plan) if plan and task.get("tier") == MATERIAL else None
     progress = f" · {plan['tasks_done']}/{plan['tasks_total']} tasks" if plan and plan["exists"] else ""
-    lines = [f"{task['key']}  {task.get('title')}",
-             f"  {phase(root, task, plan)}{progress} · evidence: {evidence_summary(root, task, plan, state)}",
+    outcome = f" ({task.get('outcome')})" if task.get("outcome") else ""
+    lines = [f"{task['key']}  {task.get('title')}" + (f"  (follows {task['follows']})" if task.get("follows") else ""),
+             f"  {task.get('status')}{outcome} · {phase(root, task, plan)}{progress} · evidence: "
+             f"{evidence_summary(root, task, plan, state)}",
              f"  next: {next_action(root, task, plan, state)}"]
     if not detail:
         return "\n".join(lines)
     risk = task.get("risk") or {}
     lines.insert(1, f"  {task.get('tier')}, risk {risk.get('level')}" +
                  (f" ({', '.join(risk.get('categories', []))})" if risk.get("categories") else ""))
+    a = current_approval(task)
+    if a:
+        why = approval_problem(root, task)
+        lines.append(f"  approval: {a.get('source')} at {iso(a.get('ts'))}" + (f" — {why}" if why else " — current"))
+    if task.get("note_ref"):
+        lines.append(f"  note: {task['note_ref']}")
     if plan:
         lines.append(f"  plan: {plan_rel(root, task)}/")
         lines += [f"  verify: `{cmd}` — {seen}" for cmd, seen in (state or evidence_state(root, task, plan))["verify"].items()]
         lines += [f"  plan problem: {p}" for p in plan["problems"]]
     ev = task.get("evidence") or {}
-    if ev.get("reviews"):
-        r = ev["reviews"][-1]
-        lines.append(f"  review: {r.get('reviewer')} — must-fix {r.get('must_fix')} at {iso(r.get('ts'))}")
+    if task.get("reviews"):
+        r = task["reviews"][-1]
+        lines.append(f"  review: {r.get('agent_type')} — must-fix {r.get('must_fix')} at {iso(r.get('ts'))}" +
+                     ("" if r.get("valid") else f" — not valid: {r.get('reason')}"))
     if ev.get("operations"):
         op = ev["operations"][-1]
         lines.append(f"  last sensitive operation: {op.get('cmd')} at {iso(op.get('ts'))}")
@@ -1049,7 +1816,8 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("list", help="open tasks in this repository (--all: every repository, every state)")
     s.add_argument("--all", action="store_true")
-    sub.add_parser("status", help="same as list")
+    s = sub.add_parser("status", help="open tasks, or one task's status and checkpoints")
+    s.add_argument("key", nargs="?")
     s = sub.add_parser("show", help="one task in full")
     s.add_argument("key")
     s = sub.add_parser("intake", help="record a task from a description (normally done by the prompt hook)")
@@ -1058,10 +1826,20 @@ def main(argv=None) -> int:
     s.add_argument("key")
     s = sub.add_parser("cancel", help="drop a task")
     s.add_argument("key")
-    s = sub.add_parser("block", help="record a blocker (or --clear)")
+    s = sub.add_parser("block", help="record a blocker: status BLOCKED, last status kept (or --clear)")
     s.add_argument("key")
     s.add_argument("reason", nargs="*")
     s.add_argument("--clear", action="store_true")
+    s.add_argument("--partial", action="store_true", help="also record the outcome PARTIAL")
+    s = sub.add_parser("check", help="advance the task as far as its evidence allows")
+    s.add_argument("key")
+    s.add_argument("--external-done", action="store_true", help="the declared external step (PR merge) happened")
+    s = sub.add_parser("note-ref", help="record the task note that completion requires")
+    s.add_argument("key")
+    s.add_argument("path")
+    s = sub.add_parser("approve", help="owner only, from the owner's own terminal: approve the task's current plan")
+    s.add_argument("key")
+    s.add_argument("--revoke", action="store_true")
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
@@ -1108,6 +1886,16 @@ def main(argv=None) -> int:
     if not root:
         print("not inside a git repository: tasks are recorded per repository", file=sys.stderr)
         return 2
+    if a.cmd == "status" and a.key:
+        key = a.key.upper()
+        t = load_task(root, key) if KEY_SAFE.match(key) else None
+        if not t:
+            print(f"no task {key} in {root}", file=sys.stderr)
+            return 1
+        print(render(root, t))
+        for name, ok in checkpoints(root, t):
+            print(f"  [{'x' if ok else ' '}] {key}: {name}")
+        return 0
     if a.cmd in ("list", "status"):
         tasks = open_tasks(root)
         print("\n".join(render(root, t) for t in tasks) if tasks else f"no open tasks in {root}")
@@ -1139,11 +1927,20 @@ def main(argv=None) -> int:
         ok, msg = complete(root, key)
     elif a.cmd == "cancel":
         ok, msg = cancel(root, key)
+    elif a.cmd == "check":
+        ok, msg = check(root, key, a.external_done)
+    elif a.cmd == "note-ref":
+        ok, msg = set_note_ref(root, key, a.path)
+    elif a.cmd == "approve":
+        if os.environ.get("CLAUDECODE"):
+            print("approve runs only in the owner's own terminal, not inside a Claude Code session", file=sys.stderr)
+            return 2
+        ok, msg = revoke_approval(root, key, "owner-cli") if a.revoke else record_approval(root, key, "owner-cli")
     else:
         if not a.clear and not a.reason:
             print("give a reason, or --clear", file=sys.stderr)
             return 2
-        ok, msg = set_blocker(root, key, None if a.clear else " ".join(a.reason))
+        ok, msg = set_blocker(root, key, None if a.clear else " ".join(a.reason), a.partial)
     print(msg, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
 

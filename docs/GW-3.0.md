@@ -135,6 +135,29 @@ Backups do not authorize destructive operations. Git/checkpoints do not protect 
 
 - **Acceptance:** unapproved edits denied; approved routine actions proceed; stale approval and out-of-scope mutation blocked through covered paths; prohibited actions denied; production fixtures cause no real change; unrelated native/user policy unchanged. Prove scope across delegation and resume. No broad allow rule introduced to bypass safety.
 
+#### Core simplification (owner decision, 2026-12-06)
+
+For Groundwork 3.0 Core, C03 is delivered with native mechanisms and one minimal gate:
+- Native Plan mode (`ExitPlanMode`) is the approval event. The approval is bound to the task, session and plan digest. Fallback: the owner runs `groundwork task approve` in their own terminal.
+- Native Auto mode manages routine permissions. Groundwork adds no asks after approval.
+- One deterministic gate denies covered writes of a MATERIAL task before approval: file writes, recognised shell edits, commit, push and PR creation.
+- Existing hard-deny protections are unchanged: M0 asks and denies, the git guard, and protected paths.
+- OpenSpec holds the specification, design, tasks and acceptance criteria.
+
+**Deferred until after Core:**
+- Scope binding (repo roots, remotes, branches, environment/project/namespace identifiers, operation classes) and its PreToolUse scope gate.
+- Plan-revision invalidation.
+- Pre-approval scope validation.
+- A user-typed approval command.
+
+**Interim boundary:** native Auto mode, the unchanged M0 rules and git guard, the PR and DONE gates, and independent review against the approved plan.
+
+**Affected acceptance:**
+- In the acceptance line above, "stale approval and out-of-scope mutation blocked" is not met in Core.
+- T04 and T06 drop their scope rows.
+
+Details, limitations and future requirements: `openspec/changes/m2-authority-state-enforcement-planning/design.md` § Revision 3.
+
 ### C04 — Persistent state, evidence and minimal state machine
 
 A state machine is a small table of valid transitions. It is useful because the status is based on verified conditions, not on Claude saying a step is finished. Do not create a second execution scheduler. Native tasks remain the progress UI, but Core owns the verified outcome and guard conditions.
@@ -264,7 +287,7 @@ Only one milestone at a time. Every milestone: prepare OpenSpec change with appl
 |---|---|---|
 | **M0 — Reset and healthy baseline** | (1) Archive superseded docs/proposals and neutralize conflicting active instructions only after backup and owner approval. (2) Inventory current installed settings, exact repo revision, uncommitted branches and repair branch. (3) Map reusable existing hooks/ledger/telemetry/brief to C IDs; don't rewrite working code. (4) Revalidate existing 2.6 repair change against C01; resolve/pin Python, fix silent failures, health test, preserve policies. (5) Install a reproducible baseline in isolated test profile and capture actual CLI and Desktop checks; record existing unsupported controls. | Healthy existing controls demonstrated with runtime proof, safe negative cases, regression tests and rollback. Baseline limitations remain explicit; no claim that missing M1 features are fixed. |
 | **M1 — Native-first guidance and planning** | (1) Establish minimal plugin packaging and settings merge using C01. (2) Replace conflicting active rules with one concise core instruction and scoped skills. (3) Adapt only useful pinned external skills using C02/C05. (4) Implement task routing, concise plan template, OpenSpec selection, evidence/standards discovery and read-only review skill definitions. (5) Test native loading and behavior with real prompts. | No duplicate instructions; general question stays untracked; investigation routes correctly; material change has plan and acceptance; missing capability documented. |
-| **M2 — Authority, state and enforcement** | (1) Repair/reuse task ledger and fingerprint, migrate only Groundwork-owned state as needed (C04). (2) Bind native approval to revision/scope with tested capture or explicit fallback (C03). (3) Implement shared transition/check functions and targeted native hook integrations (C07). (4) Connect native task view, enforce actual dependent/PR/completion boundaries; cover supported alternate paths. (5) Test negative paths and autonomous failure recovery; do not remove existing security asks until parity proven. | All five mandatory outcomes proven on supported routes, explicit limits for unsupported ones, actual task state cannot falsely transition to DONE, no routine repeated approvals within proven scope. |
+| **M2 — Authority, state and enforcement** | (1) Repair/reuse task ledger and fingerprint, migrate only Groundwork-owned state as needed (C04). (2) Bind native approval to revision/scope with tested capture or explicit fallback (C03). (3) Implement shared transition/check functions and targeted native hook integrations (C07). (4) Connect native task view, enforce actual dependent/PR/completion boundaries; cover supported alternate paths. (5) Test negative paths and autonomous failure recovery; do not remove existing security asks until parity proven. | All five mandatory outcomes proven on supported routes, explicit limits for unsupported ones, actual task state cannot falsely transition to DONE, no routine repeated approvals within proven scope. Core simplification (2026-12-06): outcome 2 = unchanged M0 rules + git guard; scope gate deferred (C03 note). |
 | **M3 — Evidence, review and continuity** | (1) Wire C05/C06 validators and fresh-context reviewer to evidence state. (2) Implement required PR/awaiting/continue verification using existing authorized tools; no new platform integration. (3) Reuse brief/snapshot, bind resume to scope and verify state. (4) Implement read-back Obsidian note check and concise status (C08). (5) Reuse telemetry and add only missing measurable events (C09). | End-to-end task and investigation survive failures/resume, required PR and outcome evidence separate, false/stale evidence rejected, final documentation verified, first-pass failures retained. |
 | **M4 — Release and real-work trials** | (1) Run complete regression/security/compatibility suite. (2) Compare plain Claude Code, repaired 2.6 and GW-3.0 candidate in controlled fixtures. (3) Fix material regressions, retest and independent review. (4) Publish only after owner approves evidence; document install/upgrade/rollback and limitations. | Acceptance in §7, release pinned to commit/version, operating guide and compatibility matrix; no unsupported claim. |
 
@@ -279,9 +302,9 @@ Some steps depend on evidence from an earlier milestone; do not build later func
 | T01 | Fresh install, repeat install, upgrade, rollback and uninstall preserve unrelated settings and do not duplicate hooks. |
 | T02 | Desktop and CLI actual startup and safe tool execution exercise mandatory hooks. Missing interpreter, crashing script, timeout and malformed output cannot silently approve a covered mutation. Stop-specific limitations are reported and authoritative DONE remains unavailable. |
 | T03 | General question is not tracked; explicit read-only investigation without Jira is tracked; material implementation without approval is denied. |
-| T04 | Approve plan A; use stale plan, different repo/target, session or unauthorized operation. Reject before covered action; valid in-scope work succeeds. |
+| T04 | Approve plan A; use stale plan, different repo/target, session or unauthorized operation. Reject before covered action; valid in-scope work succeeds. Core: stale-plan, repo/target and operation-class rows deferred (C03 note). |
 | T05 | Safe routine edit, test, feature branch/commit/push/PR and permitted note/ticket update work without extra harness prompts in test targets. New sensitive write requests require authorization. |
-| T06 | Prohibited push, synthetic secret disclosure, scope bypass and indirect/unapproved mutation routes tested with inert mocks or fixtures; no live prohibited operation. |
+| T06 | Prohibited push, synthetic secret disclosure, scope bypass and indirect/unapproved mutation routes tested with inert mocks or fixtures; no live prohibited operation. Core: scope-bypass row deferred (C03 note). |
 | T07 | Deliberately skip prerequisite and attempt dependent action, not just mark step complete. Block covered action. A failed ordinary test is diagnosed/fixed/revalidated without owner prompt. |
 | T08 | Attempt review/PR before checks or with unresolved finding; reject covered route. Change relevant input after passing checks/review; require fresh evidence. Test approved CLI and alternate enabled MCP/API PR paths or restrict unguarded path. |
 | T09 | Missing/corrupt/foreign task evidence, wrong revision, unsupported claim, bogus citation, unauthorized contract change or required note absent; no verified DONE. Test evidence mismatch, not a pretend guarantee against the same OS user. |
@@ -317,7 +340,7 @@ Run matched tasks with (A) native Claude Code, (B) repaired 2.6, (C) GW-3.0 cand
 
 - Separate common Core release from personal config and approved company policy. Pin compatible versions; pilot on a small group, measure results, then distribute through approved channels. Company rules are versioned and reviewed; no automatic promotion of observed practice. Future capability plugins declare compatibility with Core contract version, use existing task/evidence API and do not register competing global gates.
 - One task namespace/session binding and repository/worktree isolation for concurrency; no shared mutable task ID. Future dashboard consumes observed records; never infer status from chat alone. Centralized multi-user telemetry/managed enforcement requires approved organizational security/privacy controls. Core does not provide those by itself. Personal/work data and notes remain separated.
-- Future roadmap, not authorized work: daily workspace and task selection → multi-session execution → company knowledge sync → connection management → unified dashboard → explicitly callable domain/collaboration plugins as dependencies allow. Jira-to-completion, AWS Assistant, SRE RCA and War Room each receive a separate scoped design only after Core is accepted. Their user experience, domain privileges, integration details and acceptance contracts are deferred, not forgotten.
+- Future roadmap, not authorized work: daily workspace and task selection → multi-session execution → company knowledge sync → connection management → unified dashboard → explicitly callable domain/collaboration plugins as dependencies allow. Jira-to-completion, AWS Assistant, SRE RCA and War Room each receive a separate scoped design only after Core is accepted. Their user experience, domain privileges, integration details and acceptance contracts are deferred, not forgotten. First after Core: scope-based authorization (C03 note), then the engineering-skill evaluation in `docs/FUTURE-SCOPE.md` §15.
 
 ## 9. Governance, reset and change control
 

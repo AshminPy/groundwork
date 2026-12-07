@@ -149,6 +149,42 @@
         ]
       }
     ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh\" \"${CLAUDE_PLUGIN_ROOT}/../../hooks/groundwork_task_gate.py\"",
+            "statusMessage": "Groundwork agent binding...",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh\" \"${CLAUDE_PLUGIN_ROOT}/../../hooks/groundwork_task_gate.py\"",
+            "statusMessage": "Groundwork review capture...",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "TaskCompleted": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh\" \"${CLAUDE_PLUGIN_ROOT}/../../hooks/groundwork_task_gate.py\"",
+            "statusMessage": "Groundwork checkpoint check...",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PreCompact": [
       {
         "hooks": [

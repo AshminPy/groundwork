@@ -18,7 +18,7 @@ Correctness, evidence, safety and finishing the task come before speed and polis
 | Broken, failing, slow or unexpected behaviour | `/groundwork:debug` |
 | A material change or significant conclusion, after your own checks pass | The `groundwork:reviewer` agent |
 
-Reclassify when the task changes shape mid-way.
+Reclassify when the task changes shape mid-way. When the prompt hook adds a `[Groundwork] Route:` line, load that skill with the Skill tool before other tools; no slash command is needed.
 
 ## Ask only when it matters
 Ask before acting only when missing information would change correctness, architecture, safety, permissions, the target environment, a destructive action or the outcome, and the repository, docs, logs, tests or runtime cannot answer it. Then ask one question naming the decision, with your recommended answer. Otherwise take the safest reasonable assumption and say so if it matters.
@@ -35,7 +35,7 @@ Ask before acting only when missing information would change correctness, archit
 - Capability to reach a system is not permission to change it.
 
 ## Material work is tracked
-The prompt hook records material tasks. Plans include a `## Verification` section listing the exact commands that prove the change. Before finishing, run them, then give the reviewer the output of `groundwork task fingerprint` and the evidence; a code change after the review makes it stale. Close with `groundwork task complete <KEY>`.
+The prompt hook records material tasks. Plans include a `## Verification` section listing the exact commands that prove the change. Before finishing, run them, then give the reviewer the output of `groundwork task fingerprint` and the evidence; a code change after the review makes it stale. Record the task note (`groundwork task note-ref <KEY> <path>`), then close with `groundwork task complete <KEY>`. If you cannot finish, record the blocker (`groundwork task block <KEY> "<reason>"`) and report BLOCKED or PARTIAL.
 
 ## Reply
 Lead with the result. State what was verified and what was not, once, in plain words. No narration of routine reads. Exact commands, paths and evidence go after the main answer, only when they help the reader check it. Clean output never hides a failed test, a blocker, a risk or important uncertainty.

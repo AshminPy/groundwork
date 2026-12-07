@@ -124,11 +124,20 @@ def test_permission_boundaries() -> None:
             check(f"AUTONOMOUS: {cmd}", got == "allow", got)
 
         autonomous = ["ls -la","git status", "git diff", "python3 -m pytest -q", "git add -A", "git commit -m x",
-                      "git checkout -b feature/y", "git push origin feature/x", "gh pr create --draft -t t -b b",
+                      "git checkout -b feature/y", "git push origin feature/x",
                       "gh pr list", "rm -rf build", f"rm -rf {tmp}/scratch"]
         for cmd in autonomous:
             got = tier(repo, env, "Bash", {"command": cmd})
             check(f"AUTONOMOUS: {cmd}", got == "allow", got)
+        # M2 decision 11: a pull request, draft or not, needs a task whose checks passed at the head commit.
+        for cmd in ("gh pr create --draft -t t -b b", "gh pr new -t t", "gh pr ready 3",
+                    "gh api repos/o/r/pulls -f title=t -f head=x -f base=main",
+                    "curl -X POST https://api.github.com/repos/o/r/pulls -d @b.json"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"GATED (no task records the change): {cmd}", got == "deny", got)
+        for cmd in ("gh pr edit 3 --body x", "gh pr comment 3 -b x", "gh api repos/o/r/pulls"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"AUTONOMOUS (PR metadata or read): {cmd}", got == "allow", got)
         for tool in ("Read", "Edit"):
             got = tier(repo, env, tool, {"file_path": str(repo / "app.py"), "old_string": "1", "new_string": "2"})
             check(f"AUTONOMOUS: {tool} a repository file", got == "allow", got)

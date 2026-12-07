@@ -77,6 +77,7 @@ class Env:
         self.cfg.mkdir(parents=True)
         self.env = {**os.environ, **GIT_ENV, "CLAUDE_CONFIG_DIR": str(self.cfg)}
         self.env.pop("GROUNDWORK_TASK_GATE", None)
+        self.env.pop("CLAUDECODE", None)  # the CLI runs as the owner's terminal; Claude's shell is tested explicitly
 
     def hook(self, payload: dict, extra_env: dict | None = None) -> dict | None:
         r = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
@@ -107,9 +108,40 @@ class Env:
             return self.post(repo, "Bash", {"command": command, **tool_input}, tool_response={"stdout": "", "stderr": ""})
         return self.post(repo, "Bash", {"command": command, **tool_input}, event="PostToolUseFailure", error="Exit code 1")
 
-    def reviewed(self, repo: Path, text: str, status: str = "completed"):
-        return self.post(repo, "Agent", {"subagent_type": "ecc:code-reviewer", "prompt": "review the change"},
-                         tool_response={"status": status, "content": [{"type": "text", "text": text}]})
+    def reviewed(self, repo: Path, text: str, agent_type: str = "groundwork:reviewer", fingerprint: str | None = None,
+                 session: str = "s1"):
+        """A reviewer subagent as Claude Code reports it: SubagentStart, then SubagentStop with its final message.
+        A REVIEW RESULT block without `Reviewed:` gets the current fingerprint (or the one given)."""
+        self.agents = getattr(self, "agents", 0) + 1
+        agent_id = f"agent{self.agents:04d}"
+        if "REVIEW RESULT" in text and "Reviewed:" not in text:
+            fp = fingerprint or self._with_cfg(lambda: gt.fingerprint(gt.repo_root(repo), {}))
+            text = text.rstrip("\n") + f"\nReviewed:  {fp}\n"
+        base = {"cwd": str(repo), "session_id": session, "agent_id": agent_id, "agent_type": agent_type}
+        self.hook({"hook_event_name": "SubagentStart", **base})
+        self.hook({"hook_event_name": "SubagentStop", **base, "last_assistant_message": text, "stop_hook_active": False})
+        # the review note reaches the main session with its next tool result
+        return self.post(repo, "Read", {"file_path": str(repo / "README.md")})
+
+    def approve(self, repo: Path, key: str, session: str = "s1", plan: str | None = None):
+        """The owner approves the plan in Plan mode, as Claude Code reports it: PreToolUse of ExitPlanMode in Plan mode
+        (the dialog is shown), then PostToolUse of the same call after the owner's answer, out of Plan mode."""
+        plan = plan or f"# Plan for {key}\n\nImplement the change."
+        self.calls = getattr(self, "calls", 0) + 1
+        call = f"toolu_plan{self.calls:04d}"
+        base = {"cwd": str(repo), "session_id": session, "tool_name": "ExitPlanMode", "tool_input": {"plan": plan},
+                "tool_use_id": call}
+        pre = self.hook({"hook_event_name": "PreToolUse", **base, "permission_mode": "plan"})
+        if pre and (pre.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
+            return pre
+        return self.hook({"hook_event_name": "PostToolUse", **base, "permission_mode": "auto",
+                          "tool_response": {"plan": plan, "isAgent": False, "filePath": "/plans/p.md"}})
+
+    def note(self, repo: Path, key: str) -> subprocess.CompletedProcess:
+        path = self.cfg.parent / "notes" / f"{key}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# {key}\n\nTask note.\n")
+        return self.cli(repo, "note-ref", key, str(path))
 
     def _with_cfg(self, fn):
         old = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -171,6 +203,7 @@ The fixture team needs a GoldenGate replication VM in GCP so the source database
 ## Impact
 
 infra/goldengate/ only.
+
 """
 PLAN_DESIGN = """## Context
 
@@ -483,7 +516,7 @@ def test_shell_parser_regressions() -> None:
 
 
 def test_material_lifecycle() -> None:
-    print("MATERIAL task: intake -> native OpenSpec plan -> implement (no approvals) -> revise -> evidence -> complete -> archive")
+    print("MATERIAL task: intake -> plan approval in Plan mode -> OpenSpec plan -> implement -> revise -> evidence -> complete -> archive")
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         e = Env(tmp)
@@ -492,10 +525,11 @@ def test_material_lifecycle() -> None:
 
         # ---- intake
         ctx = context(e.prompt(repo, "COR-123: Deploy a GoldenGate VM in GCP."))
-        check("intake: MATERIAL task recorded; context points to the native OpenSpec flow",
-              "recorded COR-123 as a MATERIAL task" in ctx and f"openspec/changes/{change}/" in ctx and "/opsx:propose" in ctx
-              and "/opsx:apply" in ctx and "## Verification" in ctx and "permission prompt" in ctx, ctx[:500])
-        check("intake: no approval step anywhere in the instructions",
+        check("intake: MATERIAL task recorded; context points to the native OpenSpec flow and Plan-mode approval",
+              "recorded COR-123 as a MATERIAL task" in ctx and f"openspec/changes/{change}/" in ctx and "## Scope" not in ctx
+              and "ExitPlanMode" in ctx and "## Verification" in ctx and "refused until the owner approves" in ctx, ctx[:500])
+        check("intake: the route line names the plan skill", "[Groundwork] Route: load the groundwork:plan skill" in ctx, ctx)
+        check("intake: no approval code anywhere in the instructions",
               "approval code" not in ctx and "gw-approve" not in ctx and "request-approval" not in ctx, ctx)
         t = e.task(repo, key)
         check("intake: ledger record under CLAUDE_CONFIG_DIR, open, with the change name",
@@ -508,26 +542,39 @@ def test_material_lifecycle() -> None:
                   git(repo, "status", "--porcelain", "--untracked-files=all").strip().splitlines()),
               git(repo, "status", "--porcelain", "--untracked-files=all"))
         out = e.cli(repo, "status")
-        check("status before planning: phase planning, next action is the native propose step",
-              "COR-123" in out.stdout and "planning" in out.stdout and "/opsx:propose" in out.stdout, out.stdout)
+        check("status before planning: PLANNING, next action is the plan and its approval",
+              "COR-123" in out.stdout and "PLANNING" in out.stdout and "approved in Plan mode" in out.stdout
+              and "## Scope" not in out.stdout, out.stdout)
 
-        # ---- ordinary work never prompts, before or after the plan exists
+        # ---- before approval: investigation and planning flow; implementation is refused (M2 C03)
         quiet = [(tool, ti) for tool, ti in (
+            ("Write", {"file_path": str(repo / "openspec" / "changes" / change / "design.md"), "content": "x"}),
+            ("Bash", {"command": VERIFY}), ("Bash", {"command": "terraform plan -out tf.plan"}),
+            ("Bash", {"command": "gcloud compute instances list"}), ("Read", {"file_path": str(repo / "README.md")}),
+            ("Bash", {"command": "git log --oneline -3"}), ("mcp__github__get_me", {}),
+        ) if e.pre(repo, tool, ti) is not None]
+        check("before approval: plan edits, reads and read-only commands: no prompt and no denial", not quiet, str(quiet))
+        refused = [(tool, ti) for tool, ti in (
             ("Write", {"file_path": str(repo / "infra" / "goldengate" / "vm.json"), "content": "{}"}),
             ("Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"}),
-            ("Write", {"file_path": str(repo / "openspec" / "changes" / change / "design.md"), "content": "x"}),
-            ("Bash", {"command": VERIFY}), ("Bash", {"command": "git add -A && git commit -m wip"}),
-            ("Bash", {"command": "rm -rf build .pytest_cache"}), ("Bash", {"command": "terraform plan -out tf.plan"}),
-            ("Bash", {"command": "gcloud compute instances list"}), ("Read", {"file_path": str(repo / "README.md")}),
-            ("Bash", {"command": "sed -i 's/fixture/demo/' README.md"}), ("mcp__github__get_me", {}),
-        ) if e.pre(repo, tool, ti) is not None]
-        check("ordinary edits, commands, plan edits and reads: no prompt and no denial", not quiet, str(quiet))
+            ("Bash", {"command": "git add -A && git commit -m wip"}), ("Bash", {"command": "rm -rf build .pytest_cache"}),
+            ("Bash", {"command": "sed -i 's/fixture/demo/' README.md"}),
+        ) if "no plan approval yet" not in denied(e.pre(repo, tool, ti))]
+        check("before approval: implementation edits, shell edits and commits are denied naming the approval",
+              not refused, str(refused))
 
-        # ---- plan with native artifacts
+        # ---- plan with native artifacts, then the owner's approval in Plan mode
         plan = write_plan(repo, change)
         out = e.cli(repo, "status")
-        check("status after planning: implementing, 0/2 tasks, verification declared",
-              "implementing · 0/2 tasks" in out.stdout and "verify 0/1 passed" in out.stdout and "/opsx:apply" in out.stdout, out.stdout)
+        check("status after planning: PLANNING, 0/2 tasks, verification declared, approval next",
+              "PLANNING" in out.stdout and "0/2 tasks" in out.stdout and "verify 0/1 passed" in out.stdout
+              and "approved in Plan mode" in out.stdout, out.stdout)
+        ctx = context(e.approve(repo, key))
+        check("plan approval (the owner's answer in Plan mode) is recorded",
+              "COR-123: plan approved (exit-plan-mode)" in ctx and e.task(repo, key)["status"] == "APPROVED", ctx)
+        check("after approval: an implementation edit flows",
+              e.pre(repo, "Write", {"file_path": str(repo / "infra" / "goldengate" / "vm.json"), "content": "{}"}) is None
+              and e.task(repo, key)["status"] == "EXECUTING")
 
         # ---- sensitive action: Claude Code's own permission prompt
         reason = asked(e.bash(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
@@ -550,14 +597,24 @@ def test_material_lifecycle() -> None:
               and e.task(repo, key)["evidence"]["verifications"][-1]["ok"] is False, ctx)
         e.ran(repo, VERIFY)
 
-        # ---- the plan can be revised at any time without voiding anything
+        # ---- the plan can be revised: progress, context and routine corrections keep the approval (revision 3)
         (plan / "proposal.md").write_text(PLAN_PROPOSAL + "\n## Notes\n\nMachine type confirmed by the owner: e2-standard-8.\n")
         (plan / "design.md").write_text(PLAN_DESIGN.replace("e2-standard-4 (owner to confirm)", "e2-standard-8"))
+        (plan / "tasks.md").write_text(PLAN_TASKS.replace("- [ ] 1.1", "- [x] 1.1"))
+        check("checking a box and revising context sections keeps the approval (safeguard 2: routine progress)",
+              e.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"}) is None)
         (plan / "tasks.md").write_text(PLAN_TASKS.replace("- [ ] 1.1", "- [x] 1.1") + "- [ ] 1.3 Record the VM in the runbook\n")
+        out = e.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        check("adding a routine task keeps the approval: no re-approval for plan corrections (revision 3 R3-3)",
+              out is None and gt.current_approval(e.task(repo, key)) is not None, str(out))
         st = e.evidence(repo, key)
         check("revising proposal, design and tasks keeps earlier verification evidence valid", st["verify"] == {VERIFY: "passed"}, str(st))
         out = e.cli(repo, "show", key)
         check("show: the revised task list is read fresh (1/3)", "1/3 tasks" in out.stdout, out.stdout)
+        e.approve(repo, key)
+        check("a revised plan presented again replaces the approval, without losing progress",
+              len([a for a in e.task(repo, key)["approvals"] if not a.get("voided")]) == 1
+              and e.task(repo, key)["status"] in ("APPROVED", "EXECUTING"), e.task(repo, key)["status"])
 
         # ---- code change makes evidence stale; an authorized operation too
         (repo / "infra" / "goldengate" / "vm.json").write_text('{"name": "gg-vm-1", "disk": 200}\n')
@@ -591,8 +648,9 @@ def test_material_lifecycle() -> None:
 
         # ---- completion needs evidence
         out = e.cli(repo, "complete", key)
-        check("complete is refused while tasks, verification and review are missing", out.returncode == 1
-              and "1/3 tasks" in out.stderr and "not re-run" in out.stderr and "no independent review" in out.stderr, out.stderr)
+        check("complete is refused while tasks, verification, review and note are missing", out.returncode == 1
+              and "1/3 tasks" in out.stderr and "not re-run" in out.stderr and "independent review" in out.stderr
+              and "no note reference" in out.stderr, out.stderr)
         tick_all(plan)
         e.ran(repo, VERIFY)
         ctx = context(e.reviewed(repo, REVIEW_BAD))
@@ -601,22 +659,32 @@ def test_material_lifecycle() -> None:
         check("complete is refused while the latest review has MUST FIX findings", out.returncode == 1
               and "MUST FIX" in out.stderr, out.stderr)
         ctx = context(e.reviewed(repo, "Some notes but no result block."))
-        check("a review without a REVIEW RESULT block neither approves nor masks", "cannot count" in ctx
+        check("a review without a REVIEW RESULT block neither approves nor masks", "recorded" not in ctx
               and e.evidence(repo, key)["review"] == 1, ctx)
-        ctx = context(e.reviewed(repo, REVIEW_OK, status="async_launched"))
-        check("a background review is not captured", "not captured" in ctx and e.evidence(repo, key)["review"] == 1, ctx)
-        e.reviewed(repo, REVIEW_OK)
+        ctx = context(e.reviewed(repo, REVIEW_OK, agent_type="general-purpose"))
+        check("a non-allowlisted agent's PASS is recorded as not valid and does not count",
+              "not valid" in ctx and "not an allowlisted reviewer" in ctx and e.evidence(repo, key)["review"] == 1, ctx)
+        ctx = context(e.reviewed(repo, REVIEW_OK, fingerprint="0123456789abcdef"))
+        check("a review naming another fingerprint is not valid", "does not match the current fingerprint" in ctx
+              and e.evidence(repo, key)["review"] == 1, ctx)
+        ctx = context(e.reviewed(repo, REVIEW_OK))
+        check("a verified review (allowlisted, read-only definition, dispatched, current fingerprint) counts",
+              "verified review recorded" in ctx and e.evidence(repo, key)["review"] == 0, ctx)
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "feat: goldengate vm")
         check("review: staging and committing the verified code keeps the evidence",
               e.evidence(repo, key) == {"verify": {VERIFY: "passed"}, "review": 0}, str(e.evidence(repo, key)))
+        out = e.cli(repo, "complete", key)
+        check("complete is refused without the task note", out.returncode == 1 and "no note reference" in out.stderr,
+              out.stderr)
+        e.note(repo, key)
         out = e.cli(repo, "status")
         check("status: verifying, 3/3 tasks, evidence complete, next is complete",
               "verifying · 3/3 tasks" in out.stdout and "verify 1/1 passed, review 0 must-fix" in out.stdout
               and f"complete {key}" in out.stdout, out.stdout)
         out = e.cli(repo, "complete", key)
         check("complete succeeds on evidence and points to the native archive", out.returncode == 0
-              and "COR-123 is complete." in out.stdout and f"openspec archive {change}" in out.stdout, out.stdout + out.stderr)
+              and "COR-123 is DONE." in out.stdout and f"openspec archive {change}" in out.stdout, out.stdout + out.stderr)
         check("completed task leaves the open list", "no open tasks" in e.cli(repo, "list").stdout)
 
         # ---- native archive still works; the record follows the archived change
@@ -640,6 +708,7 @@ def test_archive_completes_and_recovery() -> None:
         e.prompt(repo, "COR-124: Deploy a Cloud SQL database in GCP production")
         change = e.task(repo, "COR-124")["change"]
         plan = write_plan(repo, change, "cloudsql")
+        e.approve(repo, "COR-124")
 
         # ---- recovery: a new session sees the task, phase, progress, evidence and next action
         snap = subprocess.run([sys.executable, str(SNAPSHOT)], input=json.dumps({"cwd": str(repo)}), capture_output=True,
@@ -668,33 +737,41 @@ def test_archive_completes_and_recovery() -> None:
         e.reviewed(repo, REVIEW_OK)
         check("evidence recorded after the archive is current", e.evidence(repo, "COR-124") == {"verify": {VERIFY: "passed"}, "review": 0},
               str(e.evidence(repo, "COR-124")))
+        e.note(repo, "COR-124")
         out = e.cli(repo, "complete", "COR-124")
         check("an archived task completes on its evidence", out.returncode == 0, out.stdout + out.stderr)
 
         e.prompt(repo, "COR-125: Deploy a GoldenGate VM in GCP.")
         change2 = e.task(repo, "COR-125")["change"]
         tick_all(write_plan(repo, change2, "goldengate-vm"))
+        e.approve(repo, "COR-125")
         e.ran(repo, VERIFY)
         e.reviewed(repo, REVIEW_OK)
+        e.note(repo, "COR-125")
         cmd = archive(repo, change2, native_move=True)
         ctx = context(e.ran(repo, cmd))
         check("the native /opsx:archive move completes a task whose evidence is in place",
-              "COR-125: change archived; COR-125 is complete." in ctx and e.task(repo, "COR-125")["state"] == "complete", ctx)
+              "COR-125: change archived; COR-125 is DONE." in ctx and e.task(repo, "COR-125")["state"] == "complete", ctx)
         ctx = context(e.prompt(repo, "Archive the COR-125 OpenSpec change the native way."))
         check("live run: housekeeping on a finished task does not reopen it",
               e.task(repo, "COR-125")["state"] == "complete" and not e.ledgers("COR-125.closed-*.json"), ctx[:200])
         ctx = context(e.prompt(repo, "COR-125: change of plan, deploy a second GoldenGate VM in europe-west1"))
-        t = e.task(repo, "COR-125")
+        t = e.task(repo, "GW-1") or {}
         check("live run: a follow-up on a closed ticket keeps its title and gets a change name unused by the archive",
-              t["state"] == "open" and t["title"] == "Deploy a GoldenGate VM in GCP." and t["change"] == f"{change2}-2"
-              and (repo / "openspec" / "changes" / f"{change2}-2").is_dir() or not HAS_OPENSPEC, str(t))
+              e.task(repo, "COR-125")["state"] == "complete" and t.get("follows") == "COR-125"
+              and t.get("state") == "open" and t.get("title") == "Deploy a GoldenGate VM in GCP."
+              and (t.get("change") == f"{change2}-2" and (repo / "openspec" / "changes" / f"{change2}-2").is_dir()
+                   or not HAS_OPENSPEC), str(t))
+        e.cli(repo, "cancel", "GW-1")
         e.prompt(repo, "COR-127: Migrate the orders database in GCP production")
         change4 = e.task(repo, "COR-127")["change"]
         plan4 = write_plan(repo, change4, "orders-db")
         (plan4 / "design.md").write_text("## Verification\n\n- `psql -h db -c 'select 1'`\n")
         tick_all(plan4)
+        e.approve(repo, "COR-127")
         ctx = context(e.ran(repo, "psql -h db -c 'select 1'"))
         e.reviewed(repo, REVIEW_OK)
+        e.note(repo, "COR-127")
         out = e.cli(repo, "complete", "COR-127")
         check("review MUST FIX 1: a declared verification that is itself sensitive counts once authorized and run",
               "recorded as PASSED" in ctx and "sensitive operation recorded" not in ctx and out.returncode == 0,
@@ -703,12 +780,115 @@ def test_archive_completes_and_recovery() -> None:
             e.prompt(repo, "COR-126: Deploy a Memorystore cache in GCP production")
             change3 = e.task(repo, "COR-126")["change"]
             tick_all(write_plan(repo, change3, "memorystore"))
+            e.approve(repo, "COR-126")
             e.ran(repo, VERIFY)
             e.reviewed(repo, REVIEW_OK)
+            e.note(repo, "COR-126")
             cmd = archive(repo, change3)
             ctx = context(e.ran(repo, cmd))
             check("`openspec archive NAME -y` completes the task too", e.task(repo, "COR-126")["state"] == "complete"
                   and not (repo / "openspec" / "changes" / change3).exists(), ctx)
+    finish()
+
+
+def test_closed_task_identity() -> None:
+    print("a DONE task is never reopened or replaced; new work on its ticket gets a new task identity")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        mission = "COR-300: Deploy a GoldenGate VM in GCP."
+        e.prompt(repo, mission)
+        change = e.task(repo, "COR-300")["change"]
+        tick_all(write_plan(repo, change))
+        e.approve(repo, "COR-300")
+        e.ran(repo, VERIFY)
+        e.reviewed(repo, REVIEW_OK)
+        e.note(repo, "COR-300")
+        out = e.cli(repo, "complete", "COR-300")
+        check("fixture: COR-300 completes on its evidence", out.returncode == 0, out.stdout + out.stderr)
+
+        def done_state() -> tuple:
+            t = e.task(repo, "COR-300") or {}
+            return (t.get("state"), t.get("status"), t.get("tier"), t.get("outcome"), t.get("completed_at"),
+                    json.dumps(t.get("evidence"), sort_keys=True), json.dumps(t.get("approvals"), sort_keys=True))
+        before = done_state()
+        for label, text in (
+                ("a delayed reminder (A1 attempt 4 wakeup)",
+                 "Continue COR-300: check for groundwork:reviewer result, address findings, then push branch, "
+                 "open PR, write note, record, complete."),
+                ("a duplicate of the original request", mission),
+                ("a key-first continuation", "COR-300: resume and finish the PR"),
+                ("a check-back request", "COR-300: check whether the PR checks passed and record the result")):
+            ctx = context(e.prompt(repo, text))
+            check(f"{label} leaves the DONE record and its evidence unchanged",
+                  done_state() == before and not e.ledgers("COR-300.closed-*.json") and not e.ledgers("GW-*.json"),
+                  ctx[:300])
+        check("a continuation of a DONE task shows it as DONE", "COR-300" in ctx and "DONE" in ctx, ctx[:300])
+
+        ctx = context(e.prompt(repo, "COR-300: change of plan, deploy a second GoldenGate VM in europe-west1"))
+        new = e.task(repo, "GW-1") or {}
+        check("explicit new work on a DONE ticket keeps the DONE record and its evidence",
+              done_state() == before and not e.ledgers("COR-300.closed-*.json"), ctx[:300])
+        check("explicit new work on a DONE ticket gets a new task identity that names the ticket",
+              new.get("state") == "open" and new.get("follows") == "COR-300" and new.get("tier") == "MATERIAL"
+              and new.get("title") == "Deploy a GoldenGate VM in GCP." and new.get("evidence", {}).get("reviews") == []
+              and "GW-1" in ctx, str(new)[:400])
+        check("the new task's change is named for the ticket and does not reuse the DONE task's change",
+              not HAS_OPENSPEC or (new.get("change") == f"{change}-2" and (repo / "openspec" / "changes" / f"{change}-2").is_dir()),
+              str(new.get("change")))
+        ctx = context(e.prompt(repo, "COR-300: also open port 443 on the second VM's firewall in GCP"))
+        check("later work naming the ticket continues the open follow-up task (no third task)",
+              not e.ledgers("GW-2.json") and "GW-1" in ctx and done_state() == before, ctx[:300])
+
+        # ---- review 9.2 MUST_FIX 1: a DONE task's change with uncommitted tasks.md edits is owned (Stop allows)
+        e.cli(repo, "cancel", "GW-1")
+        stop_hook = HOOKS / "require_material_review.py"
+
+        def stop(r: Path, **extra) -> str:
+            out = subprocess.run([sys.executable, str(stop_hook)], capture_output=True, text=True, timeout=60,
+                                 input=json.dumps({"cwd": str(r), "session_id": "s1", **extra}), env=e.env)
+            return out.stdout.strip()
+        tasks_md = repo / "openspec" / "changes" / change / "tasks.md"
+        if tasks_md.is_file():
+            tasks_md.write_text(tasks_md.read_text() + "\n- [x] 9.9 Follow-up note recorded after completion\n")
+        first, second = stop(repo, last_assistant_message="Done."), stop(repo, last_assistant_message="Done.")
+        check("after DONE, an uncommitted tick of the DONE task's tasks.md does not block Stop (turn 1 and turn 2)",
+              first == "" and second == "", f"{first[:200]} | {second[:200]}")
+        unowned = repo / "openspec" / "changes" / "stray-change"
+        unowned.mkdir(parents=True)
+        (unowned / "tasks.md").write_text("- [x] 1.1 Done\n")
+        check("negative: a complete change no task records still blocks Stop", '"decision": "block"' in
+              stop(repo, last_assistant_message="Done."))
+        shutil.rmtree(unowned)
+
+    # ---- review 9.2 MUST_FIX 2: keyless (GW-N) tasks are not replaced by a duplicate or reminder after DONE
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        keyless = "Deploy a Redis cache to the production GCP project"
+        e.prompt(repo, keyless)
+        change = (e.task(repo, "GW-1") or {}).get("change", "")
+        tick_all(write_plan(repo, change, "redis-cache"))
+        e.approve(repo, "GW-1")
+        e.ran(repo, VERIFY)
+        e.reviewed(repo, REVIEW_OK)
+        e.note(repo, "GW-1")
+        out = e.cli(repo, "complete", "GW-1")
+        check("fixture: keyless GW-1 completes", out.returncode == 0, out.stdout + out.stderr)
+        for label, text in (("a keyless duplicate of the request", keyless),
+                            ("a keyless delayed reminder", "Continue: check for the reviewer result, then deploy the "
+                                                           "Redis cache to production, open the PR and complete.")):
+            ctx = context(e.prompt(repo, text))
+            check(f"{label} after DONE creates no replacement task and leaves GW-1 DONE",
+                  not e.ledgers("GW-2.json") and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
+        ctx = context(e.prompt(repo, "Deploy a Memcached cluster to the production GCP project"))
+        check("new keyless MATERIAL work after DONE is still recorded as a new task",
+              len(e.ledgers("GW-2.json")) == 1 and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
+        ctx = context(e.prompt(repo, "Continue: deploy the Memcached cluster to production and open the PR."))
+        check("review round 2: with GW-1 DONE and GW-2 open, a keyless continuation continues GW-2 (no GW-3)",
+              "continues the open task" in ctx and "GW-2" in ctx and not e.ledgers("GW-3.json"), ctx[:300])
     finish()
 
 
@@ -721,9 +901,14 @@ def test_tracking_and_boundaries() -> None:
 
         # ---- STANDARD
         ctx = context(e.prompt(a, "COR-200: fix the typo in the README"))
-        check("STANDARD task recorded with a one-line instruction", "recorded COR-200 (STANDARD)" in ctx, ctx)
+        check("STANDARD task recorded with a one-line instruction, authorized by the request",
+              "recorded COR-200 (STANDARD, authorized by your request" in ctx and e.task(a, "COR-200")["status"] == "APPROVED", ctx)
         check("question: nothing recorded", e.prompt(a, "how does terraform state locking work?") is None)
-        check("keyless STANDARD request: not tracked", e.prompt(a, "fix the typo in the docs") is None and not e.ledgers("GW-*.json"))
+        check("keyless STANDARD request: not tracked (route line only)",
+              "recorded" not in context(e.prompt(a, "fix the typo in the docs")) and not e.ledgers("GW-*.json"))
+        out = e.cli(a, "complete", "COR-200")
+        check("STANDARD completion needs the task note", out.returncode == 1 and "no note reference" in out.stderr, out.stderr)
+        e.note(a, "COR-200")
         out = e.cli(a, "complete", "COR-200")
         check("STANDARD completes on request", out.returncode == 0 and e.task(a, "COR-200")["state"] == "complete", out.stdout + out.stderr)
 
@@ -744,12 +929,15 @@ def test_tracking_and_boundaries() -> None:
         out = e.cli(a, "cancel", "COR-201")
         check("cancel twice says so", out.returncode == 1 and "already cancelled" in out.stderr, out.stderr)
         ctx = context(e.prompt(a, "COR-201: redo it in europe-west1 and deploy it to production"))
-        check("new work on a closed key opens a fresh task; the old record is kept",
-              e.task(a, "COR-201")["state"] == "open" and len(e.ledgers("COR-201.closed-*.json")) == 1, ctx[:200])
-        out = e.cli(a, "block", "COR-201", "waiting", "for", "the", "network", "team")
+        follow = next((t for t in e._with_cfg(lambda: gt.load_tasks(gt.repo_root(a))) if t.get("follows") == "COR-201"), {})
+        check("new work on a closed key opens a fresh task under a new key; the old record is kept",
+              e.task(a, "COR-201")["state"] != "open" and follow.get("state") == "open"
+              and not e.ledgers("COR-201.closed-*.json"), ctx[:200])
+        fk = follow.get("key", "COR-201")
+        out = e.cli(a, "block", fk, "waiting", "for", "the", "network", "team")
         check("block records a blocker that becomes the next action", out.returncode == 0
               and "blocked: waiting for the network team" in e.cli(a, "status").stdout)
-        e.cli(a, "block", "COR-201", "--clear")
+        e.cli(a, "block", fk, "--clear")
         check("block --clear removes it", "blocked:" not in e.cli(a, "status").stdout)
 
         # ---- separation
@@ -758,8 +946,10 @@ def test_tracking_and_boundaries() -> None:
         check("same key in two repositories -> two separate ledgers", len(ledgers) == 2 and ledgers[0] != ledgers[1], str(ledgers))
         planted = a / ".claude" / "groundwork" / "tasks"
         planted.mkdir(parents=True)
+        real_state = e.task(a, "COR-201")["state"]
         (planted / "COR-201.json").write_text(json.dumps({"key": "COR-201", "state": "complete"}))
-        check("a ledger file planted inside the repository is ignored", e.task(a, "COR-201")["state"] == "open")
+        check("a ledger file planted inside the repository is ignored",
+              real_state != "complete" and e.task(a, "COR-201")["state"] == real_state)
         e2 = Env(tmp / "other")
         check("another CLAUDE_CONFIG_DIR (work vs personal) sees no tasks", e2.task(a, "COR-201") is None
               and "no open tasks" in e2.cli(a, "list").stdout)
@@ -773,7 +963,10 @@ def test_tracking_and_boundaries() -> None:
         check("a schema-1 record (awaiting-approval) is shown as an open task in planning", "COR-99" in out.stdout
               and "planning" in out.stdout, out.stdout)
 
-        # ---- protected paths and credentials
+        # ---- protected paths and credentials, for an approved task (the M0 asks still apply inside its scope)
+        if e.task(a, fk).get("change"):
+            write_plan(a, e.task(a, fk)["change"])
+            e.approve(a, fk)
         check("the ledger cannot be written with file tools",
               "written only by Groundwork" in denied(e.pre(a, "Write", {"file_path": str(ldir / "COR-201.json"), "content": "{}"})))
         check("a shell write to the ledger asks", asked(e.bash(a, f"echo x > {ldir}/COR-201.json")) != "")
@@ -812,9 +1005,10 @@ def test_tracking_and_boundaries() -> None:
         # ---- everywhere, and the kill switch
         plain = tmp / "plain"
         plain.mkdir()
-        check("sensitive commands ask with or without a tracked task, and outside git",
-              asked(e.bash(b, "terraform destroy")) != "" and asked(e.bash(plain, "kubectl delete ns prod")) != "")
-        check("outside a git repository: no intake", e.prompt(plain, "COR-9: deploy prod VM") is None)
+        check("sensitive commands ask outside git; with an unapproved MATERIAL task they are denied until approval",
+              "no plan approval yet" in denied(e.bash(b, "terraform destroy"))
+              and asked(e.bash(plain, "kubectl delete ns prod")) != "")
+        check("outside a git repository: no intake", "recorded" not in context(e.prompt(plain, "COR-9: deploy prod VM")))
         check("kill switch GROUNDWORK_TASK_GATE=off turns the hook off",
               e.hook({"hook_event_name": "PreToolUse", "cwd": str(a), "tool_name": "Bash",
                       "tool_input": {"command": "terraform destroy"}}, {"GROUNDWORK_TASK_GATE": "off"}) is None)
@@ -1034,7 +1228,8 @@ def test_openspec_store() -> None:
 if __name__ == "__main__":
     for test in (test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
                  test_security_scan_regressions, test_material_lifecycle,
-                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store):
+                 test_archive_completes_and_recovery, test_closed_task_identity, test_tracking_and_boundaries,
+                 test_openspec_store):
         try:
             test()
         except AssertionError:

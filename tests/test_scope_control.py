@@ -114,6 +114,9 @@ def test_scope_control() -> None:
         std = {"schema": gt.SCHEMA, "key": "GW-2", "title": "tweak", "mission": "tweak app", "tier": gt.STANDARD,
                "state": gt.OPEN, "created_at": gt.now(), "blockers": [], "evidence": {},
                "base_commit": git(repo, "rev-parse", "HEAD").strip()}
+        note = Path(d) / "GW-2.md"
+        note.write_text("# GW-2\n")
+        std["note_ref"] = str(note)  # M2: completion needs the task note
         gt.save_task(root, std)
         (repo / "hooks" / "legacy.py").write_text("# TODO: an old note nobody asked about\n# TODO: and a new one\n")
         ok, msg = gt.complete(root, "GW-2")

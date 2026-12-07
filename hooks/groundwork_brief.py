@@ -28,7 +28,9 @@ Events:
                substantive (3+ tool-using turns in Groundwork telemetry), the judgment sections are
                still empty, and this session was not asked before, ask once (`decision: "block"`) for
                Goal and Next step; separately, if a Decisions or Rejected line cites no link or
-               file:line, ask once per session to add one. Never when `stop_hook_active`.
+               file:line, ask once per session to add one. Never when `stop_hook_active`, and not for a
+               session bound to an open Groundwork task or one whose task records its note (the task
+               ledger and task note are then the continuity record).
   SessionStart load the current branch's brief as context (startup, resume, clear and compact),
                Next step first, then the latest decision-log entries, capped, labelled as data to verify.
 
@@ -337,6 +339,18 @@ def mark_asked(session_id: str, kind: str = "") -> None:
             pass
 
 
+def task_tracked(cwd: str, session_id: str) -> bool:
+    """This session is bound to a Groundwork task that is open or records its task note: the task ledger (mission,
+    status, next action) and the task note carry the continuity, so the brief is not requested."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(cwd)
+        return bool(root) and bool(session_id) and any(
+            session_id in t.get("sessions", []) and (gt.is_open(t) or t.get("note_ref")) for t in gt.load_tasks(root))
+    except Exception:
+        return False
+
+
 def on_stop(data: dict) -> None:
     cwd = str(data.get("cwd") or "")
     session_id = str(data.get("session_id") or "")
@@ -358,6 +372,8 @@ def on_stop(data: dict) -> None:
                 "Every change is kept in the append-only decision log beside the brief. Asked once per session.")}))
         return
     if asked_marker(session_id).exists() or tool_turns(session_id) < SUBSTANTIVE_TURNS:
+        return
+    if task_tracked(cwd, session_id):
         return
     mark_asked(session_id)
     reason = (f"Groundwork task brief: this session has done real work, but its brief at {path} has no Goal or "

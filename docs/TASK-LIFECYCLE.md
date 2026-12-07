@@ -21,10 +21,14 @@ This is a controlled pilot.
 | Step | Who | What Groundwork does |
 |---|---|---|
 | Intake | the prompt hook | A ticket key (`COR-123`) or MATERIAL engineering work becomes a task. Questions, slash commands and keyless STANDARD work do not. MATERIAL when cloud, infrastructure, data, security, production or deployment words appear. MATERIAL tasks get a native OpenSpec change (`openspec new change <key>-<slug>`). Claude is told to plan and implement it the native way. |
+| Approve | the owner, in native Plan mode | Claude presents the plan with `ExitPlanMode` naming the key. The approval is recorded only when the owner approves that same call in Plan mode (same `tool_use_id`, session and plan text). Until then, edits outside the task's own OpenSpec change, shell edits, commits, pushes and pull requests are denied. Fallback: `groundwork task approve <KEY>` in the owner's own terminal; Claude cannot run it. The approval lasts until the task is cancelled, revoked or approved again. |
 | Plan | Claude, with the owner | The native OpenSpec artifacts are the plan. Add an un-numbered `## Verification` section (in `design.md`, `proposal.md` or `tasks.md`) with one line per command, each starting with the command in backticks (`` - `pytest -q` — unit tests ``). Revise any artifact at any time. Groundwork reads them fresh on every check. |
 | Implement | Claude | Ordinary edits, builds, tests, commits and pushes run without prompts. Sensitive actions show Claude Code's permission prompt (below). |
-| Evidence | the hook | Records each run of a declared verification command (passed or failed, on which version of the code), each foreground review's `REVIEW RESULT`, and each sensitive operation that ran. |
+| Evidence | the hook | Records each run of a declared verification command, run on its own (passed or failed, on which version of the code), each `groundwork:reviewer` result captured at SubagentStop (foreground or background), and each sensitive operation that ran. |
+| Pull request | the hook | `gh pr create` (also `--draft`, `gh pr new`, `gh pr ready`, `gh api …/pulls`, MCP `create_pull_request`) is denied until every declared verification passed and a valid review reports `Must-fix: 0` at the head commit's fingerprint. A command that commits and opens the pull request in one step is denied: commit and push first, then run `gh pr create` on its own. The message says whether the recorded evidence is still current. |
 | Complete | Claude runs `groundwork task complete <KEY>`, or archives natively | MATERIAL: every task in `tasks.md` is checked, each declared verification passed on the current code after the last sensitive operation, and the latest review reports `Must-fix: 0`. STANDARD: on request. A native archive (`openspec archive`, `/opsx:archive`) completes the task when this evidence is in place. Otherwise it reports what is missing. |
+
+A DONE or cancelled task is never reopened. A reminder, a duplicate or a continuation request (`continue`, `resume`, `check on …`) shows it. New work on its ticket becomes a new task (`GW-N`, `follows: <KEY>`).
 
 Phase comes from the native artifacts: **planning** (no `tasks.md` yet), **implementing** (unchecked tasks), **verifying** (all checked), **archived** (moved to `openspec/changes/archive/`).
 
@@ -112,6 +116,7 @@ Set `"GROUNDWORK_TASK_GATE": "off"` in the `env` of `~/.claude/settings.json`. E
   at run time other than through a `cd` (a glob, a brace expansion, `$(…)`), names read from stdin (`xargs rm`),
   and deleting a directory above the config directory, which the delete checks cover (2026-10-12 security scan,
   F7, F8, F11, F12).
-- **Reviews must run in the foreground** and end with a `REVIEW RESULT` block. Background reviews and background verification runs are not evidence.
+- **Reviews** count only from the `groundwork:reviewer` agent, ending with a `REVIEW RESULT` block naming the fingerprint. A verification run inside a compound command (`cmd; other`, `cmd | tail`) is not recorded: run each declared command on its own.
+- **Approval gate reads shell edits conservatively.** `sed -i ''` and `perl -pi -e` can be denied before approval even for a file outside the repository, and credential reads are denied before approval (after approval, the usual ask applies).
 - **Evidence fingerprint.** Untracked files larger than 5 MB count by size and modification time, not content, so staging such a file changes the fingerprint once. A change inside a git submodule's working tree is not seen until the submodule's commit changes.
 - **Not verified:** how the `ask` decision behaves under `bypassPermissions` mode.
