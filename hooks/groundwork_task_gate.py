@@ -1355,13 +1355,41 @@ def pr_revision(root: str, route: tuple) -> str:
     if not sha:
         deny(f"Groundwork PR gate: `{branch}` is not a local branch of this worktree, so the commit the pull request "
              "would carry cannot be checked. " + PR_SUPPORTED)
-    upstream = (gt.git(root, "rev-parse", "--verify", "-q", f"{branch}@{{upstream}}^{{commit}}")
-                or "").strip()
-    if upstream and upstream != sha:
-        deny(f"Groundwork PR gate: `{branch}` is at {sha[:12]} locally but at {upstream[:12]} on its remote, and the "
-             "pull request would carry the remote commit. Push the reviewed commit (and fetch if the remote moved), "
-             "then run `gh pr create`.")
+    ref = f"refs/heads/{branch}"
+    if not head:
+        remote = (gt.git(root, "config", "--get", f"branch.{branch}.remote") or "").strip()
+        if remote and remote != "origin":
+            deny(f"Groundwork PR gate: `{branch}` tracks the remote `{remote}`, not origin, so the pull request's head "
+                 "cannot be matched to the reviewed commit. " + PR_SUPPORTED)
+        ref = (gt.git(root, "config", "--get", f"branch.{branch}.merge") or "").strip() or ref
+    remote_sha = remote_head(root, ref)
+    if remote_sha is None:
+        deny(f"Groundwork PR gate: the branch `{ref}` could not be read from origin, so the commit the pull request "
+             "would carry cannot be checked. " + PR_SUPPORTED)
+    if remote_sha != sha:
+        where = f"at {remote_sha[:12]}" if remote_sha else "missing"
+        deny(f"Groundwork PR gate: `{branch}` is at {sha[:12]} locally but {where} on origin (`{ref}`), and the pull "
+             "request would carry the remote commit. Push the reviewed commit, then run `gh pr create`.")
     return sha
+
+
+def remote_head(root: str, ref: str) -> str | None:
+    """The commit `ref` names on origin now (`git ls-remote`, no cached refs): "" when origin has no such ref, None
+    when origin cannot be read."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", root, "ls-remote", "origin", ref], capture_output=True, text=True,
+                           errors="replace", timeout=15, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        sha, _, name = line.partition("\t")
+        if name.strip() == ref:
+            return sha.strip()
+    return ""
 
 
 def pr_check(data: dict, ops: list) -> None:

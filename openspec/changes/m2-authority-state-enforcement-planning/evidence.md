@@ -129,7 +129,7 @@ Full report: `docs/GW3-M2-EXIT-REPORT.md`. Raw evidence: `~/cybertls/gw3-evidenc
 | 9.1 Regression | 21/21 test files exit 0; `openspec validate --strict` valid; `claude plugin validate .` passed (repeated after R7f) | `regression-final.txt`, `regression-prgate-fix.txt` |
 | 8.4 A1 | Accepted on combined evidence (R7e) | `a1-attempt4-r3/`, `a1-attempt5-r3c/`, `focused-acceptance/` |
 | PR gate (R7d) | 6 checks pass; 3 fail on the pre-fix gate; A1-13 chained command denied, split, no reruns, DONE | `test_authority`, `focused-acceptance/recP`, `prgate-counterexample.txt` |
-| PR gate target (R7f) | 18 checks pass; on the ffd5411 gate the 11 negatives fail (7/11); evidence unchanged by denials | `test_authority`, `review/prgate-target-oldcode-proof.txt`, `regression-prgate-fix.txt` |
+| PR gate target (R7f) | 18 checks pass; on the ffd5411 gate the 11 negatives fail (7/11); evidence unchanged by denials. Follow-up (actual remote branch): 23 checks pass; on the 82872fc gate the 6 new checks fail (17/6) | `test_authority`, `review/prgate-target-oldcode-proof.txt`, `review/prgate-remote-oldcode-proof.txt`, `regression-prgate-fix.txt`, `regression-prgate-remote.txt` |
 | Recovery | A1-11/A1-14 validation failure (transcript only; the ledger records no failed run, see report Limitations 3) → fix → pass → review → PR → DONE; A1-12 MUST_FIX 2 → fix → re-review 0 → PR → DONE; 0 owner prompts | `focused-acceptance/recV`, `recW`, `recR` |
 | 7.2 Routing (CLI) | Attempt 2: reason, debug, plan, clarify-via-plan, general question 3/3 each | `route-attempt2.out` |
 | 8.3 CLI rows | T04 kept items, T06, T08, T09 as expected | `cli-rows/` |

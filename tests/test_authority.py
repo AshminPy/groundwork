@@ -29,6 +29,14 @@ FAIL = 0
 _FAILURES: list[str] = []
 
 
+
+def add_origin(tmp: Path, repo: Path) -> None:
+    """A local bare `origin` with the current branch pushed and tracked, as the PR gate reads the branch on origin."""
+    bare = tmp / f"{repo.name}-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True)
+    git(repo, "remote", "add", "origin", bare.as_uri())
+    git(repo, "push", "-q", "-u", "origin", "HEAD")
+
 def check(name: str, condition: bool, detail: str = "") -> None:
     global PASS, FAIL
     if condition:
@@ -582,6 +590,7 @@ def test_pr_stop_completion() -> None:
         (repo / "infra" / "vm.json").write_text("{}\n")
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "vm")
+        add_origin(tmp, repo)
 
         routes = ("gh pr create -t t -b b", "gh pr create --draft -t t -b b", "gh pr new -t t", "gh pr ready 3",
                   "gh api repos/o/r/pulls -f title=t -f head=x -f base=main")
@@ -604,6 +613,7 @@ def test_pr_stop_completion() -> None:
             f.write_text(f.read_text().replace("- [ ]", "- [x]"))
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "tick")
+        git(repo, "push", "-q")
         e.ran(repo, VERIFY)
         e.reviewed(repo, REVIEW_OK)
         check("a validated PR create is allowed", e.bash(repo, "gh pr create -t t -b b") is None,
@@ -611,6 +621,7 @@ def test_pr_stop_completion() -> None:
         (repo / "infra" / "vm.json").write_text('{"x": 1}\n')
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "after review")
+        git(repo, "push", "-q")
         check("negative: a commit after the review makes the PR gate stale", "PR gate" in
               denied(e.bash(repo, "gh pr create -t t -b b")))
 
@@ -678,6 +689,7 @@ def test_pr_gate_chained_commit() -> None:
         tmp = Path(tmpdir)
         e = Env(tmp)
         repo = make_repo(tmp)
+        add_origin(tmp, repo)
         plan = material(e, repo, "COR-365")
         for f in plan.glob("tasks.md"):
             f.write_text(f.read_text().replace("- [ ]", "- [x]"))
@@ -705,6 +717,7 @@ def test_pr_gate_chained_commit() -> None:
               str(e.evidence(repo, "COR-365")))
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "vm")
+        git(repo, "push", "-q")
         out = e.bash(repo, "gh pr create -t t -b b")
         check("positive: after the commit, the PR is allowed on the same evidence (no re-run)", out is None and
               evidence()[:2] == before[:2], str(out))
@@ -745,6 +758,7 @@ def test_pr_gate_target_revision() -> None:
         other = git(repo, "rev-parse", "HEAD").strip()
         git(repo, "push", "-q", "origin", "other")
         git(repo, "branch", "-q", "side", "other")
+        git(repo, "push", "-q", "origin", "side")
         git(repo, "checkout", "-q", "feat")
         git(repo, "branch", "-q", "-D", "other")
 
@@ -781,11 +795,33 @@ def test_pr_gate_target_revision() -> None:
         check("negative: MCP create_pull_request is refused as unverifiable, with the supported route",
               "PR gate" in why and "MCP tool" in why and "gh pr create" in why, why)
 
-        git(repo, "update-ref", "refs/remotes/origin/feat", other)
+        # the actual remote branch is read, not the cached remote-tracking ref
+        git(bare, "update-ref", "refs/heads/feat", other)
         why = denied(e.bash(repo, "gh pr create -t t -b b"))
-        check("negative: the remote branch is at another commit than the reviewed local one",
-              "PR gate" in why and "on its remote" in why and "Push the reviewed commit" in why, why)
+        check("negative: origin's feat moved to an unreviewed commit while the cached upstream still matches",
+              "PR gate" in why and "on origin" in why and "Push the reviewed commit" in why, why)
+        why = denied(e.bash(repo, "gh pr create --head feat -t t -b b"))
+        check("negative: the same with an explicit --head", "PR gate" in why and "on origin" in why, why)
+        git(bare, "update-ref", "refs/heads/feat", reviewed)
+        git(repo, "update-ref", "refs/remotes/origin/feat", other)
+        check("positive: a stale cached upstream does not matter when origin's feat is the reviewed commit",
+              e.bash(repo, "gh pr create -t t -b b") is None)
         git(repo, "update-ref", "refs/remotes/origin/feat", reviewed)
+        git(bare, "update-ref", "-d", "refs/heads/feat")
+        why = denied(e.bash(repo, "gh pr create -t t -b b"))
+        check("negative: feat is missing on origin", "PR gate" in why and "missing on origin" in why, why)
+        git(bare, "update-ref", "refs/heads/feat", reviewed)
+        url = git(repo, "remote", "get-url", "origin").strip()
+        git(repo, "remote", "set-url", "origin", (tmp / "acme" / "gone.git").as_uri())
+        why = denied(e.bash(repo, "gh pr create -t t -b b"))
+        check("negative: origin cannot be read, so the match cannot be established",
+              "PR gate" in why and "could not be read from origin" in why and "gh pr create" in why, why)
+        git(repo, "remote", "set-url", "origin", url)
+        git(repo, "remote", "add", "fork", url)
+        git(repo, "config", "branch.feat.remote", "fork")
+        why = denied(e.bash(repo, "gh pr create -t t -b b"))
+        check("negative: the current branch tracks another remote", "PR gate" in why and "tracks the remote" in why, why)
+        git(repo, "config", "branch.feat.remote", "origin")
         git(repo, "checkout", "-q", "--detach")
         why = denied(e.bash(repo, "gh pr create -t t -b b"))
         check("negative: a detached HEAD has no head branch to match", "PR gate" in why and "not on a branch" in why, why)

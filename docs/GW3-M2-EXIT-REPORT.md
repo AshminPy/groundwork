@@ -89,7 +89,7 @@ Each correction has a counter-example on the earlier code.
 | Stop gate (review MUST_FIX 1) | After DONE, an uncommitted tick blocked Stop on every turn | 1 check failed | Pass |
 | Keyless reminder (review MUST_FIX 2) | A keyless duplicate or reminder created GW-(N+1) | 2 checks failed | Pass |
 | Check order (review round 2) | The keyless closed-task check hid an open MATERIAL task | 1 check failed | Pass |
-| PR target and revision (owner review of PR #105) | `gh api` and MCP PR routes, and an unresolved `--head`, were checked against local HEAD, so evidence for one branch could authorize a PR carrying another; an error in the check fell back to a prompt | 11 of 18 checks failed | 18/18 pass |
+| PR target and revision (owner review of PR #105) | `gh api` and MCP PR routes, and an unresolved `--head`, were checked against local HEAD, so evidence for one branch could authorize a PR carrying another; an error in the check fell back to a prompt | 11 of 18 checks failed; follow-up (cached upstream instead of origin): 6 of 23 failed on `82872fc` | 23/23 pass |
 
 ## Independent review
 
@@ -109,11 +109,13 @@ PR target and revision MUST_FIX (owner review of PR #105 at `ffd5411`):
 - Defect: `gh api` POST to pulls and MCP `create_pull_request` were checked against local HEAD, not the requested repository and head. A `--head` that did not resolve locally fell back to HEAD. An error in the PR check became a permission prompt.
 - Fix, `hooks/groundwork_task_gate.py` only:
   - `pr_route` returns the requested head and `--repo`; `gh api` pulls and `gh pr ready <PR>` are `unverifiable`.
-  - `pr_revision` resolves the commit: `--repo` must be the origin repository, an `OWNER:` head the origin owner, the head a local branch (current branch when omitted, detached HEAD denied), and its upstream at the same commit. No fallback to HEAD.
+  - `pr_revision` resolves the commit: `--repo` must be the origin repository, an `OWNER:` head the origin owner, the head a local branch (current branch when omitted, detached HEAD denied), and the branch on origin at the same commit. No fallback to HEAD.
+  - Targeted review follow-up: the branch on origin is read with `git ls-remote origin` (`remote_head`), not the cached remote-tracking ref. A branch that differs on origin, is missing there, a current branch that tracks another remote, or an origin that cannot be read is denied.
   - `pr_check` denies unverifiable routes, MCP included, with the supported route (`gh pr create` on the pushed, reviewed branch).
   - `on_pre`: an error in the PR check, or in the call's check when the call is a PR attempt, denies.
 - Test: `tests/test_authority.py` `test_pr_gate_target_revision`, 18 checks: 5 positives (current branch, `--head`, `-R` with `OWNER:` head, URL `--repo` with `--draft`, `gh pr ready`); 11 negatives (remote-only head, unresolved head, other local branch, other repository, other owner, `gh api`, `gh pr ready 7`, MCP, upstream moved, detached HEAD, error in the check); evidence unchanged by the denials; the reviewed branch allowed again.
 - Proof: on the `ffd5411` gate, all 11 negatives fail (7 passed, 11 failed). With the fix, test_authority 140 passed, 0 failed; regression 21/21. Evidence: `review/prgate-target-oldcode-proof.txt`, `regression-prgate-fix.txt`.
+- Follow-up proof: 6 new checks (origin moved with the cached upstream unchanged, with and without `--head`; a stale cached upstream with origin correct is allowed; missing on origin; origin unreadable; tracks another remote). On the `82872fc` gate those 6 fail (17 passed, 6 failed); with the fix 23/23. The existing PR fixtures in `test_authority` and `test_review_independence` had no readable origin, so with the fix every PR was refused before the review check (3 and 5 failures); they now push to a local bare origin after each commit, and each check fails or passes for its own reason. Regression 21/21 (test_authority 145/0). Evidence: `review/prgate-remote-oldcode-proof.txt`, `regression-prgate-remote.txt`.
 
 ## Overhead
 
@@ -183,5 +185,5 @@ All in `~/cybertls/gw3-evidence/m2-2026-12-06/`:
 | Overhead | `overhead/overhead.json` |
 | Reviews | `review/` (prompts, round 1, round 2, delta) |
 | Regression | `regression-final.txt`; after the PR target correction `regression-prgate-fix.txt` |
-| PR target correction proof | `review/prgate-target-oldcode-proof.txt` |
+| PR target correction proof | `review/prgate-target-oldcode-proof.txt`, `review/prgate-remote-oldcode-proof.txt` |
 | Desktop runbook | `DESKTOP-RUNBOOK.md` |

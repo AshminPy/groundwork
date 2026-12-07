@@ -23,6 +23,14 @@ sys.path.insert(0, str(HOOKS))
 import groundwork_tasks as gt  # noqa: E402
 
 
+
+def add_origin(tmp: Path, repo: Path) -> None:
+    """A local bare `origin` with the current branch pushed and tracked, as the PR gate reads the branch on origin."""
+    bare = tmp / f"{repo.name}-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True)
+    git(repo, "remote", "add", "origin", bare.as_uri())
+    git(repo, "push", "-q", "-u", "origin", "HEAD")
+
 def approve(fp: str) -> str:
     return f"No blocking issues.\n\nREVIEW RESULT\nVerdict: approve\nMust-fix: 0\nReviewed: {fp}\n"
 
@@ -125,6 +133,7 @@ def test_pr_review() -> None:
         (plan / "tasks.md").write_text((plan / "tasks.md").read_text().replace("- [ ]", "- [x]"))
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "v1")
+        add_origin(tmp, repo)
         reviewed = repo_fp(repo)
         check("clean tree: the commit fingerprint equals the working-tree fingerprint", commit_fp(repo) == reviewed)
 
@@ -138,9 +147,11 @@ def test_pr_review() -> None:
 
         (plan / "design.md").write_text((plan / "design.md").read_text() + "\nMore context.\n")
         git(repo, "commit", "-qam", "plan")
+        git(repo, "push", "-q")
         check("plan-only commit after the review -> still allowed", e.bash(repo, "gh pr create -t t -b b") is None)
         (repo / "app.py").write_text("print('v2')\n")
         git(repo, "commit", "-qam", "v2")
+        git(repo, "push", "-q")
         out = e.bash(repo, "gh pr create -t t -b b")
         check("code commit after the review -> deny", "PR gate" in denied(out), str(out))
         e.ran(repo, "python3 -m pytest tests -q")
