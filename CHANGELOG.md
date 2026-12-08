@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-rc.1 — 2026-12-08
+
+Release candidate for the controlled pilot; not a stable release. Desktop acceptance rows are open and are verified during the pilot. Report: [docs/GW3-M4A-EXIT-REPORT.md](docs/GW3-M4A-EXIT-REPORT.md).
+
+GW-3.0 M4A release candidate readiness (OpenSpec change `m4-release-quality-planning`).
+
+- A push that adds commits to an open recorded pull request needs the task's checks and a fresh review at the pushed commit. Every push in a command is checked; the recorded head moves only after origin holds the commit.
+- A PR read-back is accepted only from the trusted `gh` (the hook-side `which gh` path, or a standard location when `gh` is not on the hook PATH). The printed read-back command uses that path.
+- A failing `&&` chain records its declared commands as unknown.
+- Open-ended change requests ("Make …", "Improve …", "Bump …") are recorded as tasks, so a material one needs an approved plan.
+- Printed task CLI commands use the literal installed path.
+- `validate`, `plan`, `debug`, `reason`, the reviewer and the core rule carry the test-engineering, review and Strategic Engineering Standard guidance.
+
+GW-3.0 M3 evidence, review quality and continuity. Report: [docs/GW3-M3-EXIT-REPORT.md](docs/GW3-M3-EXIT-REPORT.md).
+
+- Check runner with its own exit status, unknown compound runs, first-pass record, fresh reviewer per round, review packet, external outcomes (`pr: merged`, `check:`), task note read-back, continuity on resume, and task metrics.
 
 GW-3.0 M2 authority and state, revision 3 Core (OpenSpec change `m2-authority-state-enforcement-planning`). Report: [docs/GW3-M2-EXIT-REPORT.md](docs/GW3-M2-EXIT-REPORT.md).
 

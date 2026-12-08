@@ -287,7 +287,7 @@ The release is pinned to a commit and published with the operating guide, the co
 - **Small samples.** 3 runs per arm are pilot evidence, not statistical proof (blueprint §7). The spread is reported.
 - **Confounding.** C1 also contains the OD-A, OD-B and R8 code fixes. T-replay isolates the skill effect, because the replays do not exercise those paths.
 - **Skill length.** About 12 added lines across three skills. M1 measured base context; it is re-measured, and the change is reported.
-- **Desktop rows need the owner.** R1–R7, R9, R10 (Desktop part), R11 (Desktop part), R12 (Desktop part) and R15 (Desktop part) cannot run unattended. They stay NOT RUN until the owner runs them, and they block the RC gate.
+- **Desktop rows need the owner.** R1–R7, R9, R10 (Desktop part), R11 (Desktop part), R12 (Desktop part) and R15 (Desktop part) cannot run unattended. They stay NOT RUN until demonstrated. Owner decision 7 moves them from the RC gate to the pilot; they still block the stable release.
 - **The replays are known to the author.** The seeded defects come from this project's history, so the implementer under test must not get the catalogue. The trial prompt carries only the original requirement.
 
 ## Owner decisions (2026-12-08)
@@ -298,5 +298,6 @@ The release is pinned to a commit and published with the operating guide, the co
 4. **Benchmarking:** comparative benchmarks, thresholds and budgets are deferred to M4C and informed by the pilot.
 5. **Skills:** the targeted `plan`, `validate` and `debug` changes go ahead.
 6. **Company Intelligence:** Obsidian-first discovery, reusable pattern catalogues, human pattern approval and continuous knowledge improvement stay in the future Company Intelligence capability. M4 does not add them to Core or duplicate them.
+7. **Acceptance revision (2026-12-08):** `v3.0.0-rc.1` is released on the completed CLI acceptance, regression and approved independent review. The candidate is installed as the default configuration after a backup, with a verified rollback. The outstanding Desktop rows move to the pilot: each is mapped to real Jira tasks and evidenced during execution, and stays NOT RUN until demonstrated. No synthetic Desktop sessions before installation. Production restrictions and manual merge approvals are unchanged. Implementation scope is frozen; only material defects found in the pilot are fixed. No stable release until every mandatory criterion is met.
 
 No open owner decisions remain for M4A.

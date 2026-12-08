@@ -12,7 +12,7 @@
       "name": "groundwork",
       "source": "./",
       "description": "Evidence-driven engineering guidance and controls for Claude Code.",
-      "version": "3.0.0-dev",
+      "version": "3.0.0-rc.1",
       "license": "MIT"
     }
   ]

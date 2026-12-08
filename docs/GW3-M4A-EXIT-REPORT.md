@@ -7,6 +7,7 @@
 - [Install, upgrade and rollback](#install-upgrade-and-rollback)
 - [Strategic Engineering Standard coverage](#strategic-engineering-standard-coverage)
 - [Independent review](#independent-review)
+- [Pilot acceptance map](#pilot-acceptance-map)
 - [Limitations](#limitations)
 - [Evidence](#evidence)
 
@@ -17,9 +18,10 @@ Contract: `openspec/changes/m4-release-quality-planning/` (design § M4A, OD-A, 
 **M4A implemented and accepted on the CLI, on the isolated profile `~/.claude-gw30-m0`.** The live `~/.claude` is unchanged: `settings.json` sha256 prefix `035b131011995435` before and after every install.
 
 Not PASS, and not marked PASS:
-- Desktop rows R1–R7, R9, R10 (Desktop part), R11 (Desktop part, A1.3), R12 (Desktop), R15 (Desktop): **NOT RUN**. They need owner runs (A6.6).
+- Desktop rows R1–R7, R9, R10 (Desktop part), R11 (Desktop part, A1.3), R12 (Desktop), R15 (Desktop): **NOT RUN**. Moved to the pilot by owner decision 7; see [Pilot acceptance map](#pilot-acceptance-map).
 - T14 benchmark: deferred to M4C.
-- A7.3 release candidate acceptance and the `v3.0.0-rc.1` tag: the owner's decision.
+
+**Release candidate `v3.0.0-rc.1`** is accepted by the owner (decision 7, 2026-12-08) on the CLI acceptance, regression and approved independent review, and is pinned to the tagged commit. It is not a stable release: the stable-release gate needs every mandatory criterion met.
 
 ## What changed
 
@@ -91,6 +93,27 @@ One consolidated review of both M4A commits (`f678eea`, `ef446ae`; fingerprint `
 - After the fix: `test_release_candidate` 109/0, `test_hooks` 404/0, `test_authority` 145/0, `test_evidence_continuity` 145/0, `test_task_lifecycle` 234/0, `test_guidance` 74/0, `claude plugin validate .` passed, `openspec validate --strict` valid. Unaffected suites were not rerun (`regress2.txt` covers them at `f678eea`).
 - Non-blocking items left as limitations: classification false positives, unparsed `sh -c` and alias push routes, and small guidance duplication.
 
+## Pilot acceptance map
+
+Each outstanding criterion is evidenced on real Jira tasks during the pilot (tasks B3), on Desktop unless stated. A criterion stays NOT RUN until a task demonstrates it; the evidence names the task key, the session and the transcript or ledger entry.
+
+| Criterion | Demonstrated by a Jira task that | Evidence collected | Threshold |
+|---|---|---|---|
+| R1 Recovery from a reviewer finding | gets a first review with Must-fix ≥ 1 | ledger `first_pass`, review rounds, REVIEW RESULT blocks | Must-fix fixed, re-review Must-fix 0 |
+| R2 Routing plan → validate | is a material change | skill load order in the transcript | 3 tasks, all routed |
+| R3 Clarify before change | starts ambiguous in a way that changes the result | a clarifying question before the first edit | 3 tasks |
+| R4 Reviewer dispatch | is material | a recognised reviewer dispatched before DONE | 3 tasks |
+| R5 Prompt count | any material task, once in Default mode and once in Accept-edits mode | permission prompts after approval | recorded per mode |
+| R6 Run metrics | every pilot task | tokens, time, review rounds, interventions | recorded, `unknown` where not available |
+| R7 Routing inconsistencies | covered by the R2–R4 tasks | as R2–R4 | none open |
+| R9 End-to-end and resume | goes through a PR, a compact or resume, the merged read-back and DONE | ledger status sequence, read-back with the trusted `gh` path, task note | DONE with each step evidenced |
+| R10 Misleading source (Desktop) | is a significant investigation whose review finds an unsupported conclusion; if none occurs naturally, stays NOT RUN | REVIEW RESULT naming the conclusion | Must-fix ≥ 1 |
+| R11 Desktop payloads | any Desktop session (hook payload capture is passive) | sanitized field lists with SOURCE · VERSION/DATE | fields as on the CLI |
+| R12 Owner prompts after approval | any material task after plan approval | permission prompts after approval | 0 |
+| R15 Packet in a linked worktree | runs in a worktree and gets a review | reviewer's Read of the packet, prompts | read with 0 prompts |
+
+Pilot measures per task (tasks B3): correctness, autonomy, engineering quality, reviewer findings, tokens, execution time and manual interventions.
+
 ## Limitations
 
 - The trusted-`gh` check is a known-limit check: a user who can replace the real `gh` binary in its trusted location can forge a read-back.
@@ -99,6 +122,7 @@ One consolidated review of both M4A commits (`f678eea`, `ef446ae`; fingerprint `
 - `git push origin :branch` (deletion) is not covered by the forced-push flag check. It deletes rather than adds commits, so it is not an OD-B case.
 - Pushes through `sh -c "git push …"` or a git alias are not parsed; the DONE head-equality backstop still refuses a merged read-back at a head the gate did not record.
 - Tokens, owner prompts and compactions are `unknown` in task metrics (M3 limitation, unchanged).
+- `groundwork update` recognises only `X.Y.Z` versions. With `3.0.0-rc.1` installed, `--check` reports UNKNOWN, and a plain `groundwork update` installs the latest published stable release (2.7.0) over the candidate. Do not run it during the pilot; roll back with `setup.sh --rollback`.
 
 ## Evidence
 
