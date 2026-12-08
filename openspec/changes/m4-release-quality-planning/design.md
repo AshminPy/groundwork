@@ -7,6 +7,7 @@ See `proposal.md` for why. Specs: `release-acceptance`, `pr-revalidation`, `firs
 - [Owner decisions](#owner-decisions-2026-12-07)
 - [M4A — Release candidate readiness](#m4a--release-candidate-readiness)
 - [First-pass quality](#first-pass-quality)
+- [Core review and test-quality responsibilities](#core-review-and-test-quality-responsibilities)
 - [M4B — Controlled real-world pilot](#m4b--controlled-real-world-pilot)
 - [M4C — Formal comparative benchmarking](#m4c--formal-comparative-benchmarking)
 - [Gates and release labels](#gates-and-release-labels)
@@ -61,14 +62,19 @@ Mandatory before the release candidate is accepted. The thresholds are copied fr
 
 **OD-B PR revalidation.** A PR's head is recorded when the PR gate validates it, and a read-back at another head already refuses DONE (`outcome_state`). What is missing is the push itself: new commits can reach an open recorded PR without fresh checks or review. M4A adds the check to the existing push path (task A2.2 confirms the place in the code before any change):
 - Pushing to the head branch of an open recorded PR of an open task needs the declared checks passed and a valid review at the fingerprint being pushed. Otherwise it is denied, with the next action.
-- After a successful push, the recorded head is updated to the pushed commit.
-- No new hook. It uses the existing PreToolUse Bash path.
+- The existing PreToolUse Bash path decides allow or deny.
+- The existing PostToolUse Bash path, which already records PR read-backs, updates the recorded head to the pushed commit only after a push that succeeded. A rejected or failed push leaves the recorded head unchanged.
+- Other routes to the branch (`gh api` ref updates, GitHub MCP file or push tools) are denied where the existing PR gate already parses that route. Where it does not, the DONE head-equality check is the backstop: the PR's merged head would differ from the recorded head, so DONE is refused. Task A2.2 proves the backstop with a test.
+- No new hook.
 
-**OD-D Trusted `gh` for PR read-back** (2026-12-08). Today a read-back is accepted when the program's basename is `gh` (`hooks/groundwork_task_gate.py` `pr_view_target`), so `./gh`, `/tmp/x/gh` or a `gh` placed earlier on `PATH` would be trusted. The smallest safe fix, with no new framework:
-- The hook resolves the trusted `gh` once per call: `shutil.which("gh")` in the hook's own environment, then its real path. The hook's environment comes from the Claude Code process, not from the agent's shell commands (INFERENCE; task A2.5 verifies it first).
-- The trusted path is rejected if it lies inside the project root, its git directory or the temporary directory, or if it is not a regular executable file. Then no read-back is accepted.
-- A read-back is accepted only when the command's program is that absolute path, after symlinks are resolved. A bare `gh`, a relative path, another path, or an `env`/`PATH=` prefix gives no evidence. This does not deny the command; it only records nothing.
-- `readback_cmd`, the status and the hints print the trusted absolute path, as R12 does for the runner.
+**OD-D Trusted `gh` for PR read-back** (2026-12-08). Today a read-back is accepted when the program's basename is `gh` (`hooks/groundwork_task_gate.py` `pr_view_target`, which also strips `env` and variable prefixes through `unwrap_run`). So `./gh`, `/tmp/x/gh`, `PATH=… gh` and `env PATH=… gh` are all trusted. The fix is the smallest one that closes substitution by the agent's own command, with no new framework. It is not tamper-proof (see Known limit).
+- **Trusted paths, computed on the hook side on every call.** First `shutil.which("gh")` in the hook's own environment, as returned and without resolving it. If that finds nothing, the first existing of the standard install locations: `/opt/homebrew/bin/gh`, `/usr/local/bin/gh`, `/usr/bin/gh`. The fallback is for Desktop, where the app may not inherit the shell `PATH`. The trusted set is that path plus its real path, which the hook computes itself.
+- **Exact match, no resolving on the command side.** A read-back is accepted only when the command's program string equals a trusted path exactly. The hook never resolves the command's program, so a symlink the command names cannot be re-pointed between the run and the check. A bare `gh`, a relative path, any other path, and an `env` or `PATH=` prefix give no evidence. The command is not denied; nothing is recorded.
+- **Location check.** A trusted path is refused when its real path lies inside the project root or its git directory, or inside a temporary directory: `/tmp`, `/private/tmp`, `$TMPDIR` and `tempfile.gettempdir()`, each compared by real path. It is also refused when it is not a regular executable file.
+- **Legitimate upgrades and symlinks.** `readback_cmd`, the status and the hints print the `which` (or fallback) path, such as `/opt/homebrew/bin/gh`, not the versioned real path. That path stays valid when Homebrew upgrades `gh`. The real path is computed again on every call, so an upgrade needs no change.
+- **No trusted `gh` found.** Nothing is recorded. The status says "no trusted gh found in the hook environment (checked: `PATH`, /opt/homebrew/bin, /usr/local/bin, /usr/bin); PR read-back cannot be recorded", and the task stays AWAITING_EXTERNAL. It never falls open.
+- **The hook environment.** INFERENCE: the hook's environment comes from the Claude Code process, not from the agent's shell commands. Task A2.5 verifies this first.
+- **Known limit.** A process that can write the trusted location itself can replace `gh` or re-point its symlink; the Homebrew directory is user-writable. That is outside what a hook can prevent. It is documented in the exit report and the operating guide, in the same class as the M2 declared-check `PATH` limitation.
 
 **OD-C Review packet location.** Kept at `<git dir>/groundwork/review-<KEY>-<agent>.md`. R15 runs a reviewer in a linked worktree on the CLI and on Desktop, and records whether it read the packet without a prompt. The location changes only if R15 fails, as a revised plan.
 
@@ -87,7 +93,7 @@ Nothing else is built.
 - it is valid against its own threshold;
 - none of the code it exercised has changed since its evidence commit.
 
-Each reused row cites its source and commit. A row is retested when the M4A diff touches its control, the hook path it runs through, or the printed text it depends on. Task A6.1 lists the touched files and the rows they map to. Unchanged scenarios are not repeated. The automated test files always run in full, because they are cheap and catch regressions the mapping misses.
+For each row, the comparison is `git diff <row evidence commit>..<candidate>` over the files the row exercised: its control, the hook path it runs through, the printed text it depends on and the tests behind it. The candidate is compared with the row's own evidence commit, not only with the M4A changes, because M3 changed `hooks/groundwork_task_gate.py` and `hooks/groundwork_tasks.py` after the M2 evidence (`git diff --stat c4caeeb 9c20901 -- hooks/`). A row is retested when that diff materially affects the behaviour it proves, judged against the hunks, which are cited. When in doubt, it is retested. A diff that only touches unrelated functions, comments or docs leaves the row reused, with that reason recorded. Task A6.1 produces the map. Unchanged scenarios are not repeated. The automated test files always run in full, because they are cheap and catch regressions the mapping misses.
 
 **Install, health and rollback.** These use the existing tooling:
 - `setup.sh`, `setup.sh --verify` and `setup.sh --rollback` (`README.md` § Quick start);
@@ -134,10 +140,26 @@ The run is on an isolated profile with the same hook set and permission mode as 
 - `validate` § Ladder: add "Run what is installed: the installed copy, the exact commands Groundwork or the tool prints, and one realistic end-to-end run with a resume when the change touches state."
 - `plan` § Material change, `tasks.md`: each control or state change lists, in its verification line, its negative cases, bypass forms and ordering variants. Precedent: M3 `tasks.md` 2.0–2.2 already uses `−`/`+` cases.
 - `debug` § 5: after the regression test, add tests for the sibling variants of the same failure class.
-- `reason`: no change. None of the 23 defects came from a read-only conclusion, and § Citations already covers checking sources.
-- `agents/reviewer.md`: no change. Its standard is the yardstick.
+- `reason`: one line only, from § Core review and test-quality responsibilities. None of the 23 defects came from a read-only conclusion, and § Citations already covers checking sources.
+- `agents/reviewer.md`: two lines that make its standard stricter, never weaker (§ Core review and test-quality responsibilities). The standard is still the yardstick, and every M4C arm gets the same reviewer.
 
 M4A applies these to its own code (task A6.2), so the first evidence of their effect is M4A's own first review.
+
+## Core review and test-quality responsibilities
+
+Checked at `bfd682a` against the existing skills and hooks (owner request, 2026-12-08). Only the gaps get a targeted correction. Each correction is a line in an existing skill or the reviewer; there is no new hook, agent or stage.
+
+| Responsibility | Status | Evidence | Correction |
+|---|---|---|---|
+| A material task needs an independent review before verified DONE, PR or not | CONFIRMED, enforced | `hooks/groundwork_tasks.py` `checks_problems`: "no verified independent review of the current code" refuses DONE for MATERIAL; `outcome_state` applies only when the plan declares a PR | none |
+| A significant investigation needs an independent review before it is reported as verified | Routed, not enforced | `rules/core.md` § Route sends a significant conclusion to the reviewer; `skills/reason` never says so; investigations are untracked by design (M1) | `reason`: "Before reporting a significant conclusion as verified, dispatch a fresh recognised reviewer with the question, the sources and the conclusion; otherwise label it UNREVIEWED." Guidance only; a hook is not added (owner: no unnecessary hooks) |
+| The first review covers the whole implementation or investigation | CONFIRMED | The packet diff runs from the task's `base_commit` (`hooks/groundwork_tasks.py` `write_review_packet`) | none |
+| A re-review focuses on previous findings, changed code and affected dependencies, reusing valid evidence | GAP | Neither `validate` § Recording declared checks nor `agents/reviewer.md` says what a re-review covers | `validate`: a re-review prompt carries the previous findings, the diff since the reviewed fingerprint and the callers it affects. `reviewer.md`: "On a re-review, check each previous finding is resolved, then the change since the reviewed revision and the code it affects; reuse evidence that is still valid." The full packet is still given |
+| Tests come from approved requirements and acceptance criteria | CONFIRMED | `validate` § Before testing 1; § Tests worth keeping (expected values from an independent source) | Strengthened by the requirement walk (§ First-pass quality) |
+| RED–GREEN–REFACTOR where TDD is meaningful | PARTIAL | `validate` § Tests worth keeping: test first, then minimal code; no refactor step | `validate`: add "then refactor with the tests green" |
+| Positive, negative, boundary, integration and security scenarios | PARTIAL | Positive and negative in `validate`; integration in § Ladder; no boundary; security only for the reviewer | `validate`: add boundary values; security is the adversarial pass |
+| A regression test fails before the fix and passes after | CONFIRMED | `validate` § Tests worth keeping (negative tests run against the unfixed code); `debug` § 5.2 | none |
+| The reviewer judges test correctness and coverage, not only passing results | PARTIAL | `reviewer.md` § Review: "tests that cannot fail or do not test the requirement"; scenario coverage not named | `reviewer.md`: "Check the tests against the requirements: every requirement and scenario has a test that could fail; negative, boundary and security cases where the change parses input or controls access; a regression test shown failing before the fix. A missing or vacuous test for a requirement is a MUST_FIX." |
 
 ## M4B — Controlled real-world pilot
 
@@ -265,7 +287,7 @@ The release is pinned to a commit and published with the operating guide, the co
 - **Small samples.** 3 runs per arm are pilot evidence, not statistical proof (blueprint §7). The spread is reported.
 - **Confounding.** C1 also contains the OD-A, OD-B and R8 code fixes. T-replay isolates the skill effect, because the replays do not exercise those paths.
 - **Skill length.** About 12 added lines across three skills. M1 measured base context; it is re-measured, and the change is reported.
-- **Desktop rows need the owner.** R1–R7, R9, R11 (Desktop part) and R15 (Desktop part) cannot run unattended. They stay NOT RUN until the owner runs them, and they block the RC gate.
+- **Desktop rows need the owner.** R1–R7, R9, R10 (Desktop part), R11 (Desktop part), R12 (Desktop part) and R15 (Desktop part) cannot run unattended. They stay NOT RUN until the owner runs them, and they block the RC gate.
 - **The replays are known to the author.** The seeded defects come from this project's history, so the implementer under test must not get the catalogue. The trial prompt carries only the original requirement.
 
 ## Owner decisions (2026-12-08)

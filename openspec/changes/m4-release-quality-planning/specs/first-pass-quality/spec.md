@@ -31,12 +31,27 @@ These checks SHALL be part of the existing skill, not a new agent, hook or revie
 - **WHEN** a review is dispatched as `general-purpose`
 - **THEN** the PR gate refuses the PR, and the implementer reports the dispatch as a workflow failure, not as a passed review
 
-### Requirement: Reviewer standard unchanged
-The reviewer definition, its MUST_FIX criteria, the REVIEW RESULT block and the review gates SHALL NOT be changed to improve a quality metric.
+### Requirement: Reviewer standard not weakened
+The reviewer's MUST_FIX criteria, the REVIEW RESULT block and the review gates SHALL NOT be weakened or changed to improve a quality metric. The only change to `agents/reviewer.md` SHALL be the two strengthening lines in `design.md` § Core review and test-quality responsibilities: judging tests against the requirements, and the scope of a re-review.
+
+#### Scenario: Test coverage judged
+- **WHEN** a change has a requirement with no test that could fail
+- **THEN** the reviewer reports a MUST_FIX naming the requirement
+
+#### Scenario: Scoped re-review
+- **WHEN** a re-review is dispatched with the previous findings and the diff since the reviewed fingerprint
+- **THEN** the reviewer checks each previous finding, the changed code and the code it affects, and still receives the full packet
 
 #### Scenario: Metric pressure
 - **WHEN** a C1 trial fails its first review
 - **THEN** the finding is counted as given, and no reviewer instruction is changed for the trials
+
+### Requirement: Significant investigations reviewed
+`skills/reason` SHALL tell the agent to dispatch a fresh recognised reviewer before reporting a significant conclusion as verified, or to label the conclusion UNREVIEWED. No hook SHALL be added for it.
+
+#### Scenario: Unreviewed conclusion
+- **WHEN** a significant investigation ends without a review
+- **THEN** its conclusion is reported as UNREVIEWED, not verified
 
 ### Requirement: Measurement against plain Claude Code
 Before the stable release, and after the controlled pilot, M4 SHALL measure first-pass reviewer approval rate, material defects, review rounds, tokens and execution time for these arms: plain Claude Code, repaired 2.6, the M3 build at `9c20901`, and the accepted release candidate. All arms SHALL use the same model, Claude Code version, starting snapshot, native protections, reviewer definition and reviewer prompt, with at least 3 runs per arm per task. The report SHALL state sample sizes, the spread, every missing value as `unknown`, and that the results are pilot evidence.

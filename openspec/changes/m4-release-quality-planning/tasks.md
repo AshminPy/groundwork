@@ -26,7 +26,9 @@ Order is binding. Each phase starts only after the owner's approval. Each code t
 - [ ] A2.2 OD-B PR revalidation. First read the existing push and PR gate code and record where the branch push is handled. Verify:
   − pushing a new commit to an open recorded PR's branch without checks or review is denied;
   − the same push chained after a commit, wrapped (`env`, the runner), by refspec (`HEAD:branch`) or with `-u` is denied;
-  + after checks and a fresh review at the new fingerprint it is allowed, and the recorded head is updated;
+  − a push the remote rejects, or one that fails, leaves the recorded head unchanged (PostToolUse ordering);
+  − a branch update by `gh api` (ref update) or a GitHub MCP push is denied where the PR gate parses that route; otherwise a merged read-back at the new head is not met (backstop test);
+  + after checks and a fresh review at the new fingerprint it is allowed, and after the push succeeds the recorded head is updated;
   + a branch without a recorded PR is unchanged;
   − a read-back merged at the older head is not met
 - [ ] A2.3 R8 S5 classification gap: list which request phrasings that lead to material changes stay unclassified (fixture prompts, including "Make the calculator better."), then resolve so that such a request cannot change material files without approval. Verify:
@@ -35,18 +37,24 @@ Order is binding. Each phase starts only after the owner's approval. Each code t
   + a question stays untracked
 - [ ] A2.4 R12: every printed runner form uses the literal installed path. Verify: − status, hints and skills print no shell variable in a runner command; + the printed form runs as printed
 
-- [ ] A2.5 OD-D trusted `gh` for PR read-back (`pr_view_target`, `readback_cmd`). First verify that the hook's environment is not changed by the agent's shell commands (an `export PATH=…` in one Bash call, then a hook run in the next). Verify:
-  − `./gh`, `/tmp/x/gh`, a symlink named `gh` to another program, and a `gh` placed earlier on the command's `PATH` (`PATH=… gh`, `env PATH=… gh`) record no read-back;
-  − a trusted path inside the project root, git directory or temporary directory accepts nothing;
+- [ ] A2.5 OD-D trusted `gh` for PR read-back (`pr_view_target`, `readback_cmd`, status). First verify that the hook's environment is not changed by the agent's shell commands (an `export PATH=…` in one Bash call, then a hook run in the next). Verify:
+  − `./gh`, `/tmp/x/gh`, and a `gh` placed earlier on the command's `PATH` (`PATH=… gh`, `env PATH=… gh`) record no read-back;
+  − a symlink in a writable location that points to the trusted `gh` records nothing;
+  − a program behind a symlink that prints forged merged JSON and re-points its own symlink to the trusted `gh` before exiting records nothing;
+  − a trusted path whose real path is inside the project root, git directory, `/tmp`, `/private/tmp` or `$TMPDIR` accepts nothing;
   − a bare `gh` records no read-back;
-  + the trusted absolute path, as `readback_cmd` prints it, records the read-back;
-  + a symlink to the trusted real path is accepted;
+  − with no `gh` on the hook `PATH` and none in the standard locations, nothing is recorded and the status names the lookup;
+  + the `which` path, as `readback_cmd` prints it, records the read-back;
+  + the hook-side real path of the trusted `gh` records the read-back;
+  + with `gh` missing from the hook `PATH` but present in a standard location (the Desktop case), that location is trusted and printed;
+  + after the real path changes (a simulated upgrade: re-pointed symlink between two calls), the printed `which` path still records the read-back;
   + the M3 forgery cases (`--jq`, template, redirect, attached short flags) still record nothing
 
 ### A3. First-pass quality (skills only)
 
 - [ ] A3.1 `skills/validate`: § Before review (requirement walk, adversarial pass, fix the class, retest neighbours, recognised reviewer), and the Ladder line "run what is installed". Verify: `claude plugin validate .`; skill text check; base context re-measured against M1
 - [ ] A3.2 `skills/plan`: control and state-change tasks list negative, bypass and ordering cases. `skills/debug` § 5: test the sibling variants. Verify: as A3.1
+- [ ] A3.3 Core gaps (design § Core review and test-quality responsibilities): `validate` refactor step, boundary values and re-review prompt scope; `reason` review of significant conclusions; `agents/reviewer.md` test-coverage and re-review lines. Verify: as A3.1, plus a diff check that no reviewer line was removed or loosened
 
 ### A4. Automated regression
 
@@ -60,12 +68,12 @@ Order is binding. Each phase starts only after the owner's approval. Each code t
 
 ### A6. Acceptance (reuse rule: design § M4A)
 
-- [ ] A6.1 Map the M4A diff to the T01–T14 rows and R1–R15. Each row is REUSE (source and commit cited) or RETEST, with the touched file that decides it
+- [ ] A6.1 Reuse map: for each T01–T14 row and R1–R15, `git diff <row evidence commit>..<candidate>` over the files the row exercised. Each row is REUSE (source, commit and the reason the diff does not affect it) or RETEST (the hunk that affects it); when in doubt, RETEST
 - [ ] A6.2 Implementer's own checks per the strengthened `validate` (requirement walk and adversarial pass) on the M4A diff, recorded before review
 - [ ] A6.3 T01–T14 matrix on the CLI: each RETEST row run; each row PASS, FAIL, NOT TESTED or NOT APPLICABLE, with its source
 - [ ] A6.4 R10 seeded misleading source at runtime on the CLI (reviewer Must-fix ≥ 1 naming the unsupported conclusion)
 - [ ] A6.5 R15 packet in a linked worktree on the CLI: reviewer reads it; owner prompts recorded
-- [ ] A6.6 Desktop owner runs: R1–R7 with the original thresholds; R9 end-to-end and resume; R10 on Desktop; R15 on Desktop; R12 owner prompts after approval. Each stays NOT RUN until run
+- [ ] A6.6 Desktop owner runs: R1–R7 with the original thresholds; R9 end-to-end and resume, including a PR read-back with the trusted `gh` lookup on Desktop; R10 on Desktop; R11 Desktop part (A1.3); R12 owner prompts after approval; R15 on Desktop. Each stays NOT RUN until run
 
 ### A7. Review and release candidate
 

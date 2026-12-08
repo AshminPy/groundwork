@@ -29,15 +29,23 @@ When a declared command runs in a `&&` chain of more than one command without th
 - **THEN** the runner's own record of `python3 check.py` as failed is kept
 
 ### Requirement: PR read-back only from the trusted `gh`
-A PR read-back SHALL be recorded only when the command's program, after symlinks are resolved, is the trusted `gh`: the real path of `gh` found in the hook's own environment, which SHALL be a regular executable file outside the project root, its git directory and the temporary directory. Any other program named `gh`, a bare `gh`, or a command that sets `PATH` SHALL record nothing. The read-back command that Groundwork prints SHALL use the trusted absolute path. No new hook or framework SHALL be added.
+A PR read-back SHALL be recorded only when the command's program string exactly equals a trusted path, without resolving the command's program. The trusted paths SHALL be computed by the hook on every call: the `gh` found on the hook's own `PATH`, or else the first existing standard install location, plus that path's real path. A trusted path SHALL be refused if its real path is inside the project root, its git directory or a temporary directory, or if it is not a regular executable file. Any other program named `gh`, a bare `gh`, or a command that sets `PATH` SHALL record nothing. When no trusted `gh` is found, nothing SHALL be recorded and the status SHALL say so. The printed read-back command SHALL use the unresolved trusted path, so that it survives upgrades. The design SHALL be documented as not tamper-proof against a process that can write the trusted location. No new hook or framework SHALL be added.
 
 #### Scenario: Substituted gh
 - **WHEN** the agent runs `./gh pr view 7 --json number,state,headRefOid,mergedAt,url` and the output is valid JSON showing the PR merged
 - **THEN** no read-back is recorded and the outcome is not met
 
+#### Scenario: Symlink re-pointed during the run
+- **WHEN** the command names a symlink that pointed to a fake program during the run and points to the trusted `gh` afterwards
+- **THEN** no read-back is recorded
+
 #### Scenario: Trusted gh
 - **WHEN** the agent runs the read-back exactly as status printed it
 - **THEN** the read-back is recorded
+
+#### Scenario: Desktop without the shell PATH
+- **WHEN** the hook's `PATH` has no `gh` but `/opt/homebrew/bin/gh` exists
+- **THEN** that path is trusted and printed, and its read-back is recorded
 
 ### Requirement: Review packet location verified in worktrees and on Desktop
 The review packet SHALL stay at `<git dir>/groundwork/review-<KEY>-<agent>.md` unless acceptance shows that a reviewer cannot read it without an owner prompt in a linked worktree on the CLI or on Desktop. In that case the location SHALL change only through a revised plan.
@@ -54,7 +62,7 @@ Every runner command that Groundwork prints in status, hints or skills SHALL use
 - **THEN** no owner prompt appears, or the prompt is reported with the command
 
 ### Requirement: Evidence reuse and targeted retest
-Acceptance evidence from an earlier milestone SHALL be reused only when it met its own threshold and none of the code it exercised has changed since its evidence commit. A row whose control, hook path or printed text is touched by the change SHALL be retested. Every automated test file SHALL run in full for every candidate.
+Acceptance evidence from an earlier milestone SHALL be reused only when it met its own threshold and none of the code it exercised has changed since its evidence commit. The comparison SHALL be the diff from each row's own evidence commit to the candidate, not only the current milestone's change. A row whose exercised behaviour that diff materially affects SHALL be retested; an unclear case SHALL be retested. Every automated test file SHALL run in full for every candidate.
 
 #### Scenario: Unchanged control
 - **WHEN** a T01–T14 row's control and hook path are untouched since its passing evidence
