@@ -301,7 +301,10 @@ def test_pr_revalidation() -> None:
                            ("src:dst", "git push origin feature:feature"), ("@ refspec", "git push origin @:feature"),
                            ("a value option first", "git push -o ci.skip origin feature"),
                            ("after a cd", f"cd {repo} && git push origin feature"),
-                           ("sudo-wrapped", "sudo git push origin feature")):
+                           ("sudo-wrapped", "sudo git push origin feature"),
+                           ("second push after &&", "git push origin other2 && git push origin feature"),
+                           ("second push after ;", "git push origin other2; git push origin HEAD:feature"),
+                           ("second push on a new line", "git push origin other2\ngit push origin feature")):
             check(f"negative: {label} of an unvalidated commit to the PR branch is denied",
                   "PR gate" in denied(e.bash(repo, cmd)), str(e.bash(repo, cmd)))
         git(repo, "branch", "other")

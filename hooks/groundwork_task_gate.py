@@ -1274,7 +1274,7 @@ def covered_operations(tool: str, ti: dict, cwd: str) -> list[tuple[str, str, li
         elif gw[:1] == ["commit"]:
             ops.append(("commit", _git_dir_flag(argv, here), [], ""))
         elif gw[:1] == ["push"]:
-            ops.append(("push", _git_dir_flag(argv, here), [], ""))
+            ops.append(("push", _git_dir_flag(argv, here), argv, ""))  # this push's own argv (push_check)
         if label and not route:
             cls = label_class(label)
             if cls:
@@ -1562,7 +1562,7 @@ def pushed_prs(root: str, prs: list[dict], dst: str) -> list[dict] | None:
 def push_check(data: dict, ops: list) -> None:
     """New commits reach an open recorded PR only after the task's checks pass and a fresh review exists at the
     pushed commit (OD-B). A push to any other branch, or by a session with no such PR, is unchanged."""
-    for index, (cls, path, _targets, _rev) in enumerate(ops):
+    for index, (cls, path, argv, _rev) in enumerate(ops):
         if cls != "push":
             continue
         root = gt.repo_root(path)
@@ -1573,9 +1573,6 @@ def push_check(data: dict, ops: list) -> None:
         if not prs:
             continue
         key = task["key"]
-        argv = next((s["argv"] for s, _argv, _label in checked_segments(split_segments(
-            str((data.get("tool_input") or {}).get("command") or "")) or [], path)
-            if _git_words(s["argv"])[:1] == ["push"]), None)
         targets = push_targets(argv, root) if argv else None
         if targets is None:
             deny(f"Groundwork PR gate: {key} has an open pull request, and Groundwork cannot read which commit this "

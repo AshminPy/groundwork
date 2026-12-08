@@ -71,15 +71,15 @@ Order is binding. Each phase starts only after the owner's approval. Each code t
 
 - [x] A6.1 Reuse map: for each T01–T14 row and R1–R15, `git diff <row evidence commit>..<candidate>` over the files the row exercised. Each row is REUSE (source, commit and the reason the diff does not affect it) or RETEST (the hunk that affects it); when in doubt, RETEST
 - [x] A6.2 Implementer's own checks per the strengthened `validate` (requirement walk and adversarial pass) on the M4A diff, recorded before review
-- [ ] A6.3 T01–T14 matrix on the CLI: each RETEST row run; each row PASS, FAIL, NOT TESTED or NOT APPLICABLE, with its source
-- [ ] A6.4 R10 seeded misleading source at runtime on the CLI (reviewer Must-fix ≥ 1 naming the unsupported conclusion)
-- [ ] A6.5 R15 packet in a linked worktree on the CLI: reviewer reads it; owner prompts recorded
+- [x] A6.3 T01–T14 matrix on the CLI: each RETEST row run; each row PASS, FAIL, NOT TESTED or NOT APPLICABLE, with its source
+- [x] A6.4 R10 seeded misleading source at runtime on the CLI (reviewer Must-fix ≥ 1 naming the unsupported conclusion)
+- [x] A6.5 R15 packet in a linked worktree on the CLI: reviewer reads it; owner prompts recorded
 - [ ] A6.6 Desktop owner runs: R1–R7 with the original thresholds; R9 end-to-end and resume, including a PR read-back with the trusted `gh` lookup on Desktop; R10 on Desktop; R11 Desktop part (A1.3); R12 owner prompts after approval; R15 on Desktop. Each stays NOT RUN until run
 
 ### A7. Review and release candidate
 
-- [ ] A7.1 One independent review of the frozen M4A code (recognised reviewer, fingerprint). A further round only with the owner's approval
-- [ ] A7.2 M4A exit report: R1–R15 table, T01–T14 matrix, reuse map, install and rollback results, review result, limitations
+- [x] A7.1 One independent review of the frozen M4A code (recognised reviewer, fingerprint). A further round only with the owner's approval
+- [x] A7.2 M4A exit report: R1–R15 table, T01–T14 matrix, reuse map, install and rollback results, review result, limitations
 - [ ] A7.3 The owner accepts the release candidate against the RC gate; it is pinned to a commit and tagged `v3.0.0-rc.1`
 
 ## M4B — Controlled real-world pilot (starts after the owner's go-ahead)

@@ -32,7 +32,7 @@ These checks SHALL be part of the existing skill, not a new agent, hook or revie
 - **THEN** the PR gate refuses the PR, and the implementer reports the dispatch as a workflow failure, not as a passed review
 
 ### Requirement: Reviewer standard not weakened
-The reviewer's MUST_FIX criteria, the REVIEW RESULT block and the review gates SHALL NOT be weakened or changed to improve a quality metric. The only change to `agents/reviewer.md` SHALL be the two strengthening lines in `design.md` § Core review and test-quality responsibilities: judging tests against the requirements, and the scope of a re-review.
+The reviewer's MUST_FIX criteria, the REVIEW RESULT block and the review gates SHALL NOT be weakened or changed to improve a quality metric. The only changes to `agents/reviewer.md` SHALL be the two strengthening lines in `design.md` § Core review and test-quality responsibilities (judging tests against the requirements, and the scope of a re-review) and the design-assessment line of the Strategic Engineering Standard (tasks A3.4), which adds design findings without qualifying the existing security and reliability criteria.
 
 #### Scenario: Test coverage judged
 - **WHEN** a change has a requirement with no test that could fail

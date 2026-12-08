@@ -364,7 +364,7 @@ def test_external_outcomes() -> None:
         forged = json.dumps({"number": 3, "state": "MERGED", "headRefOid": head, "mergedAt": "2026-12-07T10:00:00Z",
                              "url": url})
         for label, cmd in (("--jq", GH + " pr view 3 --json number,url --jq '{number,url,state:\"MERGED\"}'"),
-                           ("-q", GH + " pr view 3 --json number -q ."), ("--template", "gh pr view 3 --json number -t x"),
+                           ("-q", GH + " pr view 3 --json number -q ."), ("--template", GH + " pr view 3 --json number -t x"),
                            ("attached -q", GH + " pr view 3 --json number -q."),
                            ("attached -t", GH + " pr view 3 --json number -t{{.}}"),
                            ("a short cluster with q", GH + " pr view 3 --json number -cq."),
