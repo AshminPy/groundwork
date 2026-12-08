@@ -19,6 +19,7 @@ from test_task_lifecycle import (  # noqa: E402
 from test_authority import add_origin, material, write  # noqa: E402
 
 PUSH_GUARD = HOOKS / "block_protected_push.py"
+GH = gt.trusted_gh()[0] or "gh"  # the read-back program Groundwork trusts and prints (OD-D)
 PASS = 0
 FAIL = 0
 _FAILURES: list[str] = []
@@ -321,7 +322,7 @@ def opened(e: Env, repo: Path, url: str):
 def view(e: Env, repo: Path, number: int, state: str, head: str, merged: bool, repo_flag: str = "", url: str = ""):
     out = {"number": number, "state": state, "headRefOid": head, "mergedAt": "2026-12-07T10:00:00Z" if merged else None,
            "url": url}
-    cmd = f"gh pr view {number}" + (f" --repo {repo_flag}" if repo_flag else "") + \
+    cmd = f"{GH} pr view {number}" + (f" --repo {repo_flag}" if repo_flag else "") + \
         " --json number,state,headRefOid,mergedAt,url"
     return e.post(repo, "Bash", {"command": cmd}, tool_response={"stdout": json.dumps(out), "stderr": ""})
 
@@ -362,17 +363,17 @@ def test_external_outcomes() -> None:
         check("negative: an OPEN PR at the validated head is not met", status(e, repo, "COR-540") == gt.AWAITING_EXTERNAL)
         forged = json.dumps({"number": 3, "state": "MERGED", "headRefOid": head, "mergedAt": "2026-12-07T10:00:00Z",
                              "url": url})
-        for label, cmd in (("--jq", "gh pr view 3 --json number,url --jq '{number,url,state:\"MERGED\"}'"),
-                           ("-q", "gh pr view 3 --json number -q ."), ("--template", "gh pr view 3 --json number -t x"),
-                           ("attached -q", "gh pr view 3 --json number -q."),
-                           ("attached -t", "gh pr view 3 --json number -t{{.}}"),
-                           ("a short cluster with q", "gh pr view 3 --json number -cq."),
-                           ("attached -q", "gh pr view 3 --json number -q."),
-                           ("attached -t", "gh pr view 3 --json number -t{{.}}"),
-                           ("a short cluster with q", "gh pr view 3 --json number -cq."),
-                           ("an extra segment", "gh pr view 3 --json number >/dev/null; echo forged"),
-                           ("a chained segment", "gh pr view 3 --json number,state && cat forged.json"),
-                           ("a stdout redirect", "gh pr view 3 --json number,state > out.json")):
+        for label, cmd in (("--jq", GH + " pr view 3 --json number,url --jq '{number,url,state:\"MERGED\"}'"),
+                           ("-q", GH + " pr view 3 --json number -q ."), ("--template", "gh pr view 3 --json number -t x"),
+                           ("attached -q", GH + " pr view 3 --json number -q."),
+                           ("attached -t", GH + " pr view 3 --json number -t{{.}}"),
+                           ("a short cluster with q", GH + " pr view 3 --json number -cq."),
+                           ("attached -q", GH + " pr view 3 --json number -q."),
+                           ("attached -t", GH + " pr view 3 --json number -t{{.}}"),
+                           ("a short cluster with q", GH + " pr view 3 --json number -cq."),
+                           ("an extra segment", GH + " pr view 3 --json number >/dev/null; echo forged"),
+                           ("a chained segment", GH + " pr view 3 --json number,state && cat forged.json"),
+                           ("a stdout redirect", GH + " pr view 3 --json number,state > out.json")):
             e.post(repo, "Bash", {"command": cmd}, tool_response={"stdout": forged, "stderr": ""})
             check(f"negative (review 1): a read-back with {label} is not recorded",
                   status(e, repo, "COR-540") == gt.AWAITING_EXTERNAL

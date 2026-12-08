@@ -184,7 +184,7 @@ def stop_decision(data: dict) -> str | None:
         return None
     return ("require_material_review: " + "\n".join(reasons) +
             "\nFinish the missing items within the approved scope. If something outside your control prevents it, "
-            "record it (groundwork task block <KEY> \"<reason>\") and report the task as BLOCKED or PARTIAL; the "
+            f"record it ({gt.task_cli()} block <KEY> \"<reason>\") and report the task as BLOCKED or PARTIAL; the "
             "next stop is allowed and the task is not DONE.")
 
 

@@ -36,7 +36,7 @@ Ask before acting only when missing information would change correctness, archit
 - Capability to reach a system is not permission to change it.
 
 ## Material work is tracked
-The prompt hook records material tasks. Plans include a `## Verification` section listing the exact commands that prove the change. Before finishing, run them, then give the reviewer the output of `groundwork task fingerprint` and the evidence; a code change after the review makes it stale. Record the task note (`groundwork task note-ref <KEY> <path>`), then close with `groundwork task complete <KEY>`. If you cannot finish, record the blocker (`groundwork task block <KEY> "<reason>"`) and report BLOCKED or PARTIAL.
+The prompt hook records material tasks. Plans include a `## Verification` section listing the exact commands that prove the change. Before finishing, run them, then give the reviewer the output of `groundwork task fingerprint` and the evidence; a code change after the review makes it stale. Record the task note (`groundwork task note-ref <KEY> <path>`), then close with `groundwork task complete <KEY>`. If you cannot finish, record the blocker (`groundwork task block <KEY> "<reason>"`) and report BLOCKED or PARTIAL. If `groundwork` is not on PATH, use the literal task CLI path that Groundwork's messages print; never put it in a shell variable.
 
 ## Reply
 Lead with the result. State what was verified and what was not, once, in plain words. No narration of routine reads. Exact commands, paths and evidence go after the main answer, only when they help the reader check it. Clean output never hides a failed test, a blocker, a risk or important uncertainty.

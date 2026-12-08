@@ -1484,6 +1484,158 @@ def pr_check(data: dict, ops: list) -> None:
                  "\nCommit exactly what was verified and reviewed; the review's Reviewed: must equal that fingerprint.")
 
 
+PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
+
+
+def _remote_slug(root: str, remote: str) -> str:
+    """OWNER/REPO a push remote names: a configured remote's URL, or the URL given in its place."""
+    url = remote if ("/" in remote or ":" in remote) else (gt.git(root, "config", "--get", f"remote.{remote}.url") or "")
+    m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url.strip())
+    return m.group(1).lower() if m else ""
+
+
+def push_targets(argv: list[str], root: str) -> list[tuple[str, str]] | None:
+    """(source revision, destination branch) for each branch a `git push` sends to this repository's origin
+    repository; [] when it pushes elsewhere or nothing; None when Groundwork cannot read what it pushes."""
+    a = unwrap_run(argv)
+    args = _git_subcommand_args(a[1:])[1:]
+    pos, every, i = [], False, 0
+    while i < len(args):
+        w = args[i]
+        if w == "--":
+            pos += args[i + 1:]
+            break
+        if w.startswith("-"):
+            if w in ("--all", "--branches"):
+                every = True
+            i += 2 if w in PUSH_VALUE_OPTIONS else 1
+            continue
+        pos.append(w)
+        i += 1
+    branch = gt.current_branch(root)
+    remote = pos[0] if pos else ((gt.git(root, "config", "--get", f"branch.{branch}.pushRemote") or "").strip()
+                                 or (gt.git(root, "config", "--get", f"branch.{branch}.remote") or "").strip()
+                                 or "origin")
+    slug = gt.origin_slug(root).lower()
+    if not slug or _remote_slug(root, remote) != slug:
+        return []
+    specs = pos[1:]
+    if every:
+        heads = gt.git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads") or ""
+        specs += [b for b in heads.split() if b]
+    if not specs:
+        if not branch or branch == "HEAD":
+            return None
+        merge = (gt.git(root, "config", "--get", f"branch.{branch}.merge") or "").strip()
+        return [("HEAD", merge.removeprefix("refs/heads/") or branch)]
+    out = []
+    for spec in specs:
+        src, sep, dst = spec.lstrip("+").partition(":")
+        if sep and not src:
+            continue  # a deletion: the forced or deleting push rule handles it
+        dst = dst if sep else (branch if src == "HEAD" else src)
+        if not dst or dst == "HEAD":
+            return None
+        out.append((src or "HEAD", dst.removeprefix("refs/heads/")))
+    return out
+
+
+def open_prs(root: str, task: dict) -> list[dict]:
+    """The task's recorded PRs in this repository's origin repository that have no merged read-back."""
+    slug = gt.origin_slug(root).lower()
+    merged = {(r.get("repo"), r.get("number")) for r in task.get("pr_readbacks", []) if r.get("merged_at")}
+    return [p for p in task.get("prs", []) if p.get("repo") == slug and (p["repo"], p["number"]) not in merged]
+
+
+def pushed_prs(root: str, prs: list[dict], dst: str) -> list[dict] | None:
+    """The recorded PRs a push to branch `dst` updates: those recorded on that branch, and those whose recorded head
+    origin's `dst` holds now (records made before branches were recorded). None when origin cannot be read."""
+    hit = [p for p in prs if p.get("branch") == dst]
+    if all(p.get("branch") for p in prs):
+        return hit
+    remote = remote_head(root, f"refs/heads/{dst}")
+    if remote is None:
+        return None
+    return hit + [p for p in prs if not p.get("branch") and remote and p.get("head") == remote]
+
+
+def push_check(data: dict, ops: list) -> None:
+    """New commits reach an open recorded PR only after the task's checks pass and a fresh review exists at the
+    pushed commit (OD-B). A push to any other branch, or by a session with no such PR, is unchanged."""
+    for index, (cls, path, _targets, _rev) in enumerate(ops):
+        if cls != "push":
+            continue
+        root = gt.repo_root(path)
+        if not root:
+            continue
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+        prs = open_prs(root, task) if task else []
+        if not prs:
+            continue
+        key = task["key"]
+        argv = next((s["argv"] for s, _argv, _label in checked_segments(split_segments(
+            str((data.get("tool_input") or {}).get("command") or "")) or [], path)
+            if _git_words(s["argv"])[:1] == ["push"]), None)
+        targets = push_targets(argv, root) if argv else None
+        if targets is None:
+            deny(f"Groundwork PR gate: {key} has an open pull request, and Groundwork cannot read which commit this "
+                 "push sends to which branch. Push with an explicit branch (`git push origin <branch>`).")
+        for src, dst in targets:
+            hit = pushed_prs(root, prs, dst)
+            if hit is None:
+                deny(f"Groundwork PR gate: origin could not be read, so it is unknown whether this push updates "
+                     f"{key}'s open pull request. Retry when origin is reachable.")
+            if not hit:
+                continue
+            names = ", ".join(f"{p['repo']}#{p['number']}" for p in hit)
+            if any(c == "commit" for c, *_ in ops[:index]):
+                deny(f"Groundwork PR gate: this command commits and pushes to {names} in one step, so the pushed "
+                     "commit cannot be checked yet. Commit first, then push as its own command.")
+            sha = (gt.git(root, "rev-parse", "--verify", "-q", f"{src}^{{commit}}") or "").strip()
+            if not sha:
+                deny(f"Groundwork PR gate: `{src}` is not a commit of this worktree, so the push to {names} cannot "
+                     "be checked.")
+            if all(p.get("head") == sha for p in hit):
+                continue  # nothing new reaches the pull request
+            fp = gt.commit_fingerprint(root, sha)
+            problems = gt.checks_problems(root, task, fp=fp) if fp else ["its fingerprint cannot be computed"]
+            why = gt.approval_problem(root, task)
+            if why:
+                problems.insert(0, why)
+            if problems:
+                deny(f"Groundwork PR gate: this push adds commit {sha[:12]} (fingerprint {fp}) to {names}, which "
+                     f"needs the task's checks and a fresh review at that commit first:\n" +
+                     "\n".join(f"  - {p}" for p in problems) +
+                     f"\nRun the declared checks, dispatch a fresh groundwork:reviewer with fingerprint {fp}, then "
+                     "push again.")
+
+
+def record_push(data: dict, segs: list) -> str:
+    """After a push that origin confirms, the open recorded PRs on the pushed branch move to the pushed commit, so
+    DONE needs the read-back of that commit (OD-B)."""
+    cwd = data.get("cwd") or os.getcwd()
+    notes = []
+    for s, argv, _label in checked_segments(segs, cwd):
+        if _git_words(argv)[:1] != ["push"]:
+            continue
+        root = gt.repo_root(_git_dir_flag(argv, cwd))
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+        prs = open_prs(root, task) if task else []
+        for src, dst in (push_targets(argv, root) or []) if prs else []:
+            sha = (gt.git(root, "rev-parse", "--verify", "-q", f"{src}^{{commit}}") or "").strip()
+            if not sha or remote_head(root, f"refs/heads/{dst}") != sha:
+                continue  # origin does not hold the pushed commit: the push failed or was rejected
+            for p in prs:
+                old = p.get("head", "")
+                if p.get("branch") == dst or (not p.get("branch") and old and gt.git(
+                        root, "merge-base", "--is-ancestor", old, sha) is not None):
+                    if old != sha:
+                        gt.update_pr_head(root, task["key"], p["repo"], p["number"], sha, dst)
+                        notes.append(f"{task['key']}: {p['repo']}#{p['number']} now carries {sha[:12]}; DONE needs "
+                                     "its merged read-back at that commit.")
+    return " ".join(notes)
+
+
 def agent_text_from_transcript(path: str) -> str:
     """The last assistant text in a subagent's own transcript (SubagentStop's agent_transcript_path)."""
     try:
@@ -1663,6 +1815,15 @@ def plan_gate(data: dict) -> None:
                                  str(data.get("session_id") or ""), plan)
 
 
+def _opened_branch(root: str, ti: dict) -> str:
+    """The branch the PR gate validated for this route: the requested head branch, or the current branch."""
+    for s in split_segments(str(ti.get("command") or "")) or []:
+        route = pr_route(s["argv"])
+        if route and route[0] in ("create", "ready"):
+            return route[1].rpartition(":")[2] or gt.current_branch(root)
+    return gt.current_branch(root)
+
+
 def _opened_head(root: str, ti: dict) -> str:
     """The commit the PR gate validated for this route: the requested head branch, or the current branch."""
     for s in split_segments(str(ti.get("command") or "")) or []:
@@ -1673,10 +1834,12 @@ def _opened_head(root: str, ti: dict) -> str:
     return (gt.git(root, "rev-parse", "HEAD") or "").strip()
 
 
-def pr_view_target(argv: list[str]) -> tuple[str, str] | None:
-    """(number or URL, --repo value) for `gh pr view <N|URL> ... --json ...`, else None."""
-    a = unwrap_run(argv)
-    if len(a) < 3 or os.path.basename(a[0]) != "gh" or a[1:3] != ["pr", "view"] or "--json" not in " ".join(a):
+def pr_view_target(argv: list[str], trusted: frozenset = frozenset()) -> tuple[str, str] | None:
+    """(number or URL, --repo value) for `<trusted gh> pr view <N|URL> ... --json ...`, else None. The program must be
+    exactly one of the trusted paths (gt.trusted_gh): never resolved from the command, with no wrapper or variable
+    prefix, so a substituted or re-pointed `gh` is never trusted (OD-D)."""
+    a = argv
+    if len(a) < 3 or a[0] not in trusted or a[1:3] != ["pr", "view"] or "--json" not in " ".join(a):
         return None
     target, repo, n = "", "", 3
     while n < len(a):
@@ -1699,10 +1862,11 @@ def capture_pr_readback(data: dict, ti: dict, segs: list) -> str:
     against the PR the task depends on (decision 5). Output that is not that JSON is ignored."""
     if len(segs) != 1 or segs[0]["targets"] or segs[0]["heredocs"]:
         return ""  # the output must be the command's own: one command, no redirect, nothing else writing to stdout
-    views = [v for s in segs if (v := pr_view_target(s["argv"]))]
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    trusted = gt.trusted_gh(root)[1] if root else frozenset()
+    views = [v for s in segs if (v := pr_view_target(s["argv"], trusted))]
     if len(views) != 1:
         return ""
-    root = gt.repo_root(data.get("cwd") or os.getcwd())
     task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
     resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
     try:
@@ -1738,7 +1902,7 @@ def record_pr(data: dict, ti: dict) -> str:
         if task.get("status") == gt.APPROVED:
             gt.transition(root, key, gt.EXECUTING, "request", "pr")
         gt.transition(root, key, gt.CHECKING, "pull request opened", "pr")
-    gt.record_pr_opened(root, key, url.group(0), _opened_head(root, ti))
+    gt.record_pr_opened(root, key, url.group(0), _opened_head(root, ti), _opened_branch(root, ti))
     moved, problems = gt.transition(root, key, gt.AWAITING_EXTERNAL, "validated pull request", "pr",
                                     external=url.group(0))
     if moved:
@@ -2097,6 +2261,7 @@ def on_pre(data: dict) -> None:
             ops = covered_operations(tool, ti, cwd)
             try:
                 pr_check(data, ops)
+                push_check(data, ops)
             except SystemExit:
                 raise
             except Exception as exc:
@@ -2193,7 +2358,10 @@ def on_post(data: dict) -> None:
         for t in vtasks:
             for v in plans[t["key"]]:
                 status, k = verification_match(segs, v)
-                if status == "counted":
+                if status == "counted" and not ok and (segs[k]["prev"] == "&&" or k + 1 < len(segs)):
+                    # a failing `&&` chain shows that one of its commands failed, not which one (OD-A)
+                    events.append((k, 1, t, v, None))
+                elif status == "counted":
                     events.append((k, 1, t, v))
                 elif status == "unknown":
                     events.append((k, 1, t, v, None))
@@ -2235,6 +2403,10 @@ def on_post(data: dict) -> None:
             note = record_pr(data, ti)
             if note:
                 notes.append(note[len("[Groundwork] "):])
+        if ok and evidence and any(_git_words(s["argv"])[:1] == ["push"] for s in segs):
+            note = record_push(data, segs)
+            if note:
+                notes.append(note)
         if ok and evidence:
             note = capture_pr_readback(data, ti, segs)
             if note:

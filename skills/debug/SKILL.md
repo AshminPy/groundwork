@@ -26,6 +26,7 @@ Name the root cause with its evidence chain: symptom → evidence → causal lin
 1. Turn the minimised repro into a failing test at a seam that exercises the real pattern. If no correct seam exists, record that as a finding.
 2. Watch it fail; apply the minimal fix; watch it pass.
 3. Re-run the original loop on the unminimised scenario.
+4. Add tests for the sibling variants of the same failure class, and re-run the tests of the paths the fix touches.
 No speculative fixes: one evidence-backed change at a time. After two failed fix attempts, stop and report what is known.
 
 ## 6. Clean up

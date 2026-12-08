@@ -13,6 +13,7 @@ description: Evidence-driven engineering reasoning for read-only work. Use for i
 5. **Evidence**: check each against the strongest available source, read-only. Read what you cite, and verify every citation as in [Citations](#citations).
 6. **Smallest safe answer**: choose the simplest option that meets the requirement and the evidence.
 7. **Validation**: say how the conclusion can be checked, and check it when that is cheap and safe.
+8. **Review**: before reporting a significant conclusion as verified, dispatch a fresh `groundwork:reviewer` with the question, the sources and the conclusion; otherwise label it UNREVIEWED.
 
 ## Discovery and reference implementation
 1. **Search**, narrowest first: the files next to the target and others of the same kind (`Glob` by name and extension), the repository's instructions (`CLAUDE.md`, `.claude/rules/`, `CONTRIBUTING`, README, `docs/`, OpenSpec specs), its configuration (CI workflows, lint and format config, Makefile, manifests), its history (`git log --oneline -- <path>`, `git log -S <name>`), then the sibling company repositories the task names. Search with `Grep` for the identifiers, keys and file names the task involves.

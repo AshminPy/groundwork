@@ -403,6 +403,12 @@ ACTION_RE = re.compile(
     r"roll ?back|delete|remove|destroy|configure|refactor|fix|rotate|grant|revoke|scale|install|uninstall|"
     r"set ?up|enable|disable|patch|replace|rename|move|restore|decommission|write|automate|apply|release|"
     r"publish|terminate|drop|truncate|purge|wipe|expose|onboard)(?![a-z])", re.IGNORECASE)
+# Open-ended change requests ("Make the calculator better.", "Tighten the IAM policy"): an imperative at the start of
+# the prompt whose verb ACTION_RE does not list (S5, R8). Anchored, so prose that merely contains the word is not a task.
+OPEN_CHANGE_RE = re.compile(
+    r"^\W*(?:(?:please|can you|could you|would you|let'?s)\s+)?(make|improve|enhance|polish|optimi[sz]e|harden|rework|"
+    r"rewrite|redesign|tweak|tidy|clean\s*up|speed\s*up|convert|switch|bump|increase|decrease|reduce|raise|lower|"
+    r"tighten|loosen|lock\s*down|allow|block|get\s+rid\s+of|sort\s+out|use)(?![a-z])", re.IGNORECASE)
 
 # Risk categories: phrase lists matched on word boundaries in the lower-cased prompt. Tests pin behaviour,
 # not these lists (design: "likely to change").
@@ -507,6 +513,7 @@ def classify(text: str) -> dict | None:
             signals.extend(h for h in hits if h not in signals)
     if question:
         return {"kind": "question", "keys": keys, "categories": categories}
+    action = action or OPEN_CHANGE_RE.match(head)
     if not keys and not action:
         return None
     material = bool(set(categories) & MATERIAL_CATEGORIES)
@@ -1507,18 +1514,31 @@ def record_subagent_review(root: str, key: str, agent_id: str, agent_type: str, 
 PR_URL_PARTS = re.compile(r"https://[^\s/]+/([^\s/]+/[^\s/]+)/pull/(\d+)")
 
 
-def record_pr_opened(root: str, key: str, url: str, head: str) -> None:
-    """A PR this task opened: {repo, number, url, head}; head is the commit the PR gate validated (safeguard S3)."""
+def record_pr_opened(root: str, key: str, url: str, head: str, branch: str = "") -> None:
+    """A PR this task opened: {repo, number, url, head, branch}; head is the commit the PR gate validated (safeguard
+    S3), branch the branch it was opened from."""
     m = PR_URL_PARTS.match(url)
     if not m:
         return
     pr = {"repo": m.group(1).lower(), "number": int(m.group(2)), "url": url, "head": head, "ts": now()}
+    if branch and branch != "HEAD":
+        pr["branch"] = branch
 
     def apply(t):
         prs = t.setdefault("prs", [])
         if not any(p.get("repo") == pr["repo"] and p.get("number") == pr["number"] for p in prs):
             prs.append(pr)
             add_history(t, "pr", f"{pr['repo']}#{pr['number']} at {head[:12]}")
+    update_task(root, key, apply)
+
+
+def update_pr_head(root: str, key: str, repo: str, number: int, head: str, branch: str) -> None:
+    """A revalidated push moved the PR to `head` (OD-B): DONE now needs the merged read-back of that commit."""
+    def apply(t):
+        for p in t.get("prs", []):
+            if p.get("repo") == repo and p.get("number") == number and p.get("head") != head:
+                add_history(t, "pr-head", f"{repo}#{number} {p.get('head', '')[:12]} -> {head[:12]}")
+                p["head"], p["branch"] = head, branch
     update_task(root, key, apply)
 
 
@@ -1571,8 +1591,47 @@ def record_pr_readback(root: str, key: str, view: dict) -> str | None:
         "" if rb["head"] == pr.get("head") else f" (head {rb['head'][:12]} is not the validated {pr.get('head', '')[:12]})")
 
 
-def readback_cmd(pr: dict) -> str:
-    return f"gh pr view {pr['number']} --repo {pr['repo']} --json number,state,headRefOid,mergedAt,url"
+GH_STANDARD_PATHS = ("/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")
+
+
+def _within(path: str, base: str) -> bool:
+    return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def trusted_gh(root: str | None = None, standard: tuple[str, ...] | None = None,
+               temp_dirs: tuple[str, ...] | None = None) -> tuple[str | None, frozenset, str]:
+    """(path to print, program strings accepted for a PR read-back, reason when there is none). The trusted `gh` is
+    the absolute `gh` on this process's PATH, else the first existing standard install location; accepted are that
+    path and its real path. Refused when either lies inside the project, its main work tree (and git directory) or
+    a temporary directory, or when it is not an executable file. Not tamper-proof: whoever can write the trusted
+    location can replace it."""
+    standard = GH_STANDARD_PATHS if standard is None else standard
+    checked = "checked: PATH, " + ", ".join(os.path.dirname(p) for p in standard)
+    found = shutil.which("gh")
+    if not found or not os.path.isabs(found):
+        found = next((p for p in standard if os.path.isfile(p)), None)
+    if not found:
+        return None, frozenset(), f"no trusted gh found in the hook environment ({checked}); PR read-back cannot be recorded"
+    real = os.path.realpath(found)
+    if not (os.path.isfile(real) and os.access(real, os.X_OK)):
+        return None, frozenset(), f"the gh at {found} is not an executable file; PR read-back cannot be recorded"
+    temps = temp_dirs if temp_dirs is not None else ("/tmp", "/private/tmp", tempfile.gettempdir(),
+                                                      os.environ.get("TMPDIR", ""))
+    bases = {os.path.realpath(d) for d in temps if d}
+    if root:
+        bases |= {os.path.realpath(root), os.path.realpath(main_root(root))}
+    where = {real, os.path.realpath(os.path.dirname(found))}
+    if any(_within(p, b) for p in where for b in bases):
+        return None, frozenset(), (f"the gh at {found} is inside the project, its git directory or a temporary "
+                                   "directory, so it is not trusted; PR read-back cannot be recorded")
+    return found, frozenset({found, real}), ""
+
+
+def readback_cmd(pr: dict, root: str | None = None) -> str:
+    gh, _, why = trusted_gh(root)
+    if not gh:
+        return why
+    return f"{shlex.quote(gh)} pr view {pr['number']} --repo {pr['repo']} --json number,state,headRefOid,mergedAt,url"
 
 
 def outcome_state(root: str, task: dict, plan: dict | None = None) -> tuple[list[str], list[str]]:
@@ -1593,7 +1652,7 @@ def outcome_state(root: str, task: dict, plan: dict | None = None) -> tuple[list
     for pr in prs:
         rbs = [r for r in task.get("pr_readbacks", []) if r.get("repo") == pr["repo"] and r.get("number") == pr["number"]]
         if not rbs:
-            problems.append(f"{pr['repo']}#{pr['number']}: no read-back yet (run: {readback_cmd(pr)})")
+            problems.append(f"{pr['repo']}#{pr['number']}: no read-back yet (run: {readback_cmd(pr, root)})")
             continue
         rb = rbs[-1]
         if rb.get("head") != pr.get("head"):
@@ -1601,7 +1660,7 @@ def outcome_state(root: str, task: dict, plan: dict | None = None) -> tuple[list
                             f"{pr.get('head', '')[:12]}")
         elif not rb.get("merged_at"):
             problems.append(f"{pr['repo']}#{pr['number']}: {rb.get('state')}, not merged (read back again after the "
-                            f"merge: {readback_cmd(pr)})")
+                            f"merge: {readback_cmd(pr, root)})")
         else:
             merged_ts = max(merged_ts, float(rb.get("ts", 0)))
     merge_pending = bool(problems) or (bool(prs or out["pr_merged"] or out["pr_repos"]) and merged_ts == 0.0)
