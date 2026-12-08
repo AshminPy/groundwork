@@ -55,6 +55,7 @@ Order is binding. Each phase starts only after the owner's approval. Each code t
 - [x] A3.1 `skills/validate`: § Before review (requirement walk, adversarial pass, fix the class, retest neighbours, recognised reviewer), and the Ladder line "run what is installed". Verify: `claude plugin validate .`; skill text check; base context re-measured against M1
 - [x] A3.2 `skills/plan`: control and state-change tasks list negative, bypass and ordering cases. `skills/debug` § 5: test the sibling variants. Verify: as A3.1
 - [x] A3.3 Core gaps (design § Core review and test-quality responsibilities): `validate` refactor step, boundary values and re-review prompt scope; `reason` review of significant conclusions; `agents/reviewer.md` test-coverage and re-review lines. Verify: as A3.1, plus a diff check that no reviewer line was removed or loosened
+- [x] A3.4 Strategic Engineering Standard (owner, 2026-12-08): audit `rules/core.md`, `reason`, `plan`, `debug`, `validate` and `agents/reviewer.md` against it and add only the missing principles, with a coverage map (principle · file · guidance or enforced). Verify: as A3.1, plus the installed core rule loads at runtime
 
 ### A4. Automated regression
 

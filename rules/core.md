@@ -30,6 +30,14 @@ Ask before acting only when missing information would change correctness, archit
 - A remembered fact, saved session or summary is a hint; check it against the repository before acting on it.
 - Never print secret values. Check secrets by metadata only.
 
+## Engineering
+Working is not enough: the result must be correct, secure, understandable, testable and easy to change, in proportion to the task's risk.
+- Smallest durable solution: simple, no speculative features or layers, existing components and native features before new code.
+- One authoritative place for each rule, schema or policy; unrelated parts stay independent; simple interfaces hide their complexity.
+- Fix the responsible mechanism, not the instance; no special-case patches; a temporary mitigation is named as debt with a plan.
+- Stay in scope: no unrelated refactoring inside a targeted fix.
+The plan, debug and validate skills and the reviewer hold the detail.
+
 ## Safety
 - Never push to a protected branch, force-push, weaken a hook, test, linter or permission, or skip a failing check to get green.
 - Destructive, production, IAM, credential and paid-resource actions need the owner's authorization through the permission prompt.

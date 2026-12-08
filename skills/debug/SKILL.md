@@ -27,7 +27,7 @@ Name the root cause with its evidence chain: symptom → evidence → causal lin
 2. Watch it fail; apply the minimal fix; watch it pass.
 3. Re-run the original loop on the unminimised scenario.
 4. Add tests for the sibling variants of the same failure class, and re-run the tests of the paths the fix touches.
-No speculative fixes: one evidence-backed change at a time. After two failed fix attempts, stop and report what is known.
+Fix the mechanism that allowed the defect, and check the other execution paths that share it; do not add a special case for the reported input. A temporary mitigation is labelled as such, with the permanent fix recorded as debt and agreed with the owner. No speculative fixes: one evidence-backed change at a time. After two failed fix attempts, stop and report what is known.
 
 ## 6. Clean up
 The original loop no longer reproduces; the regression test passes (or the missing seam is recorded); every tagged log is removed (`grep` the prefix); throwaway harnesses are deleted. Then `/groundwork:validate` for the full check, and state the confirmed hypothesis in the commit or PR.
