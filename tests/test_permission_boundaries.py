@@ -83,6 +83,10 @@ def test_permission_boundaries() -> None:
         r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
                            timeout=30, env=env)
         check("HARD DENY: gh pr create with no independent review", '"permissionDecision": "deny"' in r.stdout, r.stdout)
+        for cmd in ("groundwork task approve COR-1", "groundwork task waive COR-1 A1 looks fine",
+                    "groundwork task check COR-1 -- groundwork task waive COR-1 A1 looks fine"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"HARD DENY (owner-only, from a Claude session): {cmd}", got == "deny", got)
 
         approval = ["cat .env", "cat ~/.aws/credentials", "gcloud compute instances delete vm1", "kubectl delete pod x",
                     "terraform apply", "helm upgrade app ./chart", "git reset --hard HEAD~1", "git clean -fdx", "git checkout -- .", "git branch -D old",

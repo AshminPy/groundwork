@@ -60,7 +60,28 @@ groundwork task block COR-123 "waiting for the network team"   # or --clear
 groundwork task intake "deploy the cache to production"        # record work the intake missed
 groundwork task note COR-123 "the retry helper has a stale TODO"  # record an unrelated finding; no task, no change
 groundwork task fingerprint     # the content fingerprint a reviewer reports as `Reviewed:` (--commit REV for a commit)
+groundwork task check COR-123 -- <command>                      # run a declared check or acceptance command
+groundwork task check COR-123 --observe A2 --evidence "<source + what was seen>"   # record an observation
+groundwork task waive COR-123 A12 "<reason>"                    # owner only, from your own terminal
+groundwork task status COR-123 --json                           # status with the acceptance block
+groundwork task acceptance-report COR-123                       # redacted report under ~/.claude/groundwork/reports/
 ```
+
+## Acceptance tests
+
+Acceptance tests prove the task's workflow works in the real environment. Code-level tests stay under `## Verification`.
+- **Where:** a `## Acceptance` section in the change's `tasks.md` or `design.md`, items `A<n>` (format: the plan skill) each with `req:` (the requirement it proves), or `- none: <reason>`. Items never count as tasks.
+- **Recording:** `run:` items only through `groundwork task check KEY -- <command>`, so the gate classifies the real command; PASS needs exit 0 and the `expect:` match, and only the matched line is kept, redacted. `observe:` items with `--observe … --evidence …`, which runs nothing and needs a source.
+- **States:** passed, observed, waived, failed, stale, pending (a `post` item before the merge read-back, an `after:` item before its time, an item whose `needs:` prerequisites are not resolved) and untested. A result recorded before its prerequisites were resolved is stale. A result goes stale when its item text changes, the plan is re-approved, or a newer merged change of its repository touches its `paths:` (default: the files the task changed there). Unrelated commits do not invalidate it.
+- **Completion gate:** a MATERIAL task approved under schema 5 needs the section and every item passed, observed or waived. Waivers are owner-only. Tasks approved earlier show a warning in `status` until they are re-approved.
+- **Limitation:** a manual cloud change made outside git does not invalidate a result; `env:` and `resource:` are kept for audit.
+
+## Tasks that span repositories
+
+- A `## Verification` command for another repository's PR ends with `(repo: owner/name)`; untagged commands check the home repository. The tag must be the home repository or declared as `pr: owner/name` in `## Outcome`.
+- The PR gate, the push gate and the task's state changes all check only the checkout's own repository: its tagged checks, its `pre` acceptance items and a review at its fingerprint. A declared repository with no checks of its own is refused.
+- In the other repository, the record with the same key uses the home plan and its approval only when the home plan declares that repository and the approval is current. Its check runs and reviews stay in its own record. DONE at home needs, for every declared repository, the PR merged at its validated head, that repository's checks and review at the merged head, and every acceptance item resolved.
+- A check declared for another repository is refused (nothing runs) when run from the wrong checkout.
 
 `show` and `complete` also print scope warnings: changed files the plan never names, and TODO or FIXME lines added
 since the task started. They are warnings only. A file changed to clear a genuine blocker is fine once the plan says
@@ -92,6 +113,7 @@ python3 -c 'import json,pathlib; p=pathlib.Path.home()/".claude/groundwork/confi
 - A repository that already has `openspec/` keeps its changes in-repo.
 - `openspec store setup` makes the store its own git repository (pass `--no-init-git` to skip). The review gate uses git there to see uncommitted changes, so keep it a git repository and commit finished changes in it.
 - If the store id is not registered, nothing is created and the intake message says so.
+- Store mode applies only when the repository has no `openspec/` folder of its own; an in-repo `openspec/` (tracked or not) always wins.
 - `/opsx:*`: the OpenSpec skills already pass `--store <id>` when told the work lives in a store (their "Store selection" rule). The intake message names the store, so Claude carries `--store` through propose, apply and archive. Running `openspec` by hand, add `--store <id>` yourself.
 
 ## Switching it off
@@ -118,5 +140,5 @@ Set `"GROUNDWORK_TASK_GATE": "off"` in the `env` of `~/.claude/settings.json`. E
   F7, F8, F11, F12).
 - **Reviews** count only from the `groundwork:reviewer` agent, ending with a `REVIEW RESULT` block naming the fingerprint. A verification run inside a compound command (`cmd; other`, `cmd | tail`) is not recorded: run each declared command on its own.
 - **Approval gate reads shell edits conservatively.** `sed -i ''` and `perl -pi -e` can be denied before approval even for a file outside the repository, and credential reads are denied before approval (after approval, the usual ask applies).
-- **Evidence fingerprint.** Untracked files larger than 5 MB count by size and modification time, not content, so staging such a file changes the fingerprint once. A change inside a git submodule's working tree is not seen until the submodule's commit changes.
+- **Evidence fingerprint.** Untracked, non-ignored files count, so an untracked folder (`docs/`) makes the working tree differ from the commit a PR carries. The PR gate then names the paths: commit them, or exclude them locally in `.git/info/exclude`, then re-run the checks and one review. Untracked files larger than 5 MB count by size and modification time, not content, so staging such a file changes the fingerprint once. A change inside a git submodule's working tree is not seen until the submodule's commit changes.
 - **Not verified:** how the `ask` decision behaves under `bypassPermissions` mode.

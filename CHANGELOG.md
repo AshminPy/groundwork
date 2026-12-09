@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.0-rc.2 — 2026-12-09
+
+Release candidate for the controlled pilot; not a stable release. Fixes the PR-gate refusals found on a cross-repository pilot task and adds acceptance tests (OpenSpec change `gw-2-groundwork-3-0-0-rc`). Rollback: `setup.sh --rollback` restores rc.1; the `v3.0.0-rc.1` tag is unchanged.
+
+- Acceptance tests: a `## Acceptance` section in `tasks.md` or `design.md` lists items `A<n>` with `req:` (`run:` with `expect:`, or `observe:`; optional `needs:`, `stage: pre|post`, `repo:`, `env:`, `resource:`, `each:`, `paths:`, `after:`), or `- none: <reason>`. Items are not tasks.
+  - `run:` items are recorded only through `groundwork task check KEY -- CMD`; the output passes through, PASS needs exit 0 and the `expect:` match, and only the matched line is stored, redacted.
+  - `observe:` items: `groundwork task check KEY --observe A<n> --evidence "<source + what was seen>"` (runs nothing; a source is required).
+  - Results are stale when the item text changes, the plan is re-approved, or a newer merged change of the item's repository touches its `paths:`. Post items wait for the merge read-back; `after:` items wait for their time.
+- Completion gate: a MATERIAL task approved under schema 5 needs `## Acceptance` (or `- none: <reason>`) and every item passed, observed or waived. `groundwork task waive KEY A<n> "<reason>"` is owner-only: refused inside Claude Code and denied by the gate. Tasks approved earlier show a warning in `status`.
+- PR, push and state gates are scoped to the checkout's repository. `## Verification` lines may end with `(repo: owner/name)`; the repository must be the home repository or a declared `pr:`. A declared repository with no checks of its own is refused. A record of the same key in a declared repository uses the home plan and approval; a key match alone is not enough. A check declared for another repository is refused from the wrong checkout.
+- `<id>` placeholders under `## Verification` are still refused, now pointing to `## Acceptance` with `each:`. Runtime prerequisites declared as `stage: pre` acceptance items are not bound to the code fingerprint, so a commit does not make them stale.
+- When the working tree differs from the PR commit only by untracked paths, the PR refusal names them and both remedies: commit them when they belong to the change (evidence stays current), or exclude them in `.git/info/exclude` and re-run the checks and one review.
+- Reporting: `accept n/m (…)` in `status`, an acceptance table in `show`, `status KEY --json` with an `acceptance` block, and `groundwork task acceptance-report KEY` (redacted Markdown under `~/.claude/groundwork/reports/`).
+- Task records move to schema 5. The first save keeps a `.schema4.bak` that rc.1 reads after rollback.
+
 ## 3.0.0-rc.1 — 2026-12-08
 
 Release candidate for the controlled pilot; not a stable release. Desktop acceptance rows are open and are verified during the pilot. Report: [docs/GW3-M4A-EXIT-REPORT.md](docs/GW3-M4A-EXIT-REPORT.md).

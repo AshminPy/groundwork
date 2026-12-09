@@ -699,8 +699,8 @@ def test_migration_and_rollback() -> None:
         e.prompt(repo, "COR-600: fix the typo in README")
         path = e._with_cfg(lambda: gt.task_file(gt.repo_root(repo), "COR-600"))
         rec = json.loads(path.read_text())
-        check("new records are written as schema 4 with the M3 fields",
-              rec["schema"] == 4 and rec["first_pass"] == [] and rec["prs"] == [] and rec["pr_readbacks"] == [])
+        check(f"new records are written as schema {gt.SCHEMA} with the M3 fields",
+              rec["schema"] == gt.SCHEMA and rec["first_pass"] == [] and rec["prs"] == [] and rec["pr_readbacks"] == [])
         for k in ("first_pass", "prs", "pr_readbacks"):
             rec.pop(k)
         rec["schema"] = 3
@@ -720,13 +720,13 @@ def test_migration_and_rollback() -> None:
         bak = path.with_name(path.stem + ".schema3.bak")
         check("the first save after migration keeps a schema-3 backup", bak.is_file()
               and json.loads(bak.read_text())["schema"] == 3)
-        check("  ... and the record is now schema 4", json.loads(path.read_text())["schema"] == 4)
+        check(f"  ... and the record is now schema {gt.SCHEMA}", json.loads(path.read_text())["schema"] == gt.SCHEMA)
         probe = ("import sys; sys.path.insert(0, sys.argv[1]); import groundwork_tasks as gt; "
                  "print('\\n'.join(gt.ledger_problems(gt.repo_root(sys.argv[2]))))")
         r = subprocess.run([sys.executable, "-c", probe, str(m2), str(repo)], capture_output=True, text=True,
                            timeout=60, env=e.env)
-        check("the M2 build reports the schema-4 record as untrusted (why rollback restores the backup)",
-              "schema 4 is not known" in r.stdout, r.stdout + r.stderr)
+        check(f"the M2 build reports the schema-{gt.SCHEMA} record as untrusted (why rollback restores the backup)",
+              f"schema {gt.SCHEMA} is not known" in r.stdout, r.stdout + r.stderr)
         path.write_bytes(bak.read_bytes())
         r = subprocess.run([sys.executable, str(m2 / "groundwork_tasks.py"), "show", "COR-600"], cwd=repo,
                            capture_output=True, text=True, timeout=60, env=e.env)

@@ -17,7 +17,7 @@ A few lines in chat covering the fields above. No OpenSpec change. Then implemen
 
 ## Material change
 1. Plan read-only in native Plan mode.
-2. Write an OpenSpec change: `proposal.md` (why, what changes, impact), `design.md` (context, decisions with evidence and rejected alternatives, risks, migration and rollback), `tasks.md` (ordered tasks, each with its verification; for a control or state change the verification names its negative cases, bypass forms and ordering variants; ending with `## Verification` listing the exact commands that prove the change, and `## Outcome` listing what must be observed before DONE: `pr: merged` when the change goes through a pull request, `pr: <owner>/<repo>` for each required PR in another repository, `check: <command>` for each applicable deployment or runtime verification; omit what does not apply) and delta specs with scenarios. Run `openspec init --tools claude` first if the repository has no `openspec/`.
+2. Write an OpenSpec change: `proposal.md` (why, what changes, impact), `design.md` (context, decisions with evidence and rejected alternatives, risks, migration and rollback), `tasks.md` (ordered tasks, each with its verification; for a control or state change the verification names its negative cases, bypass forms and ordering variants; ending with `## Verification` listing the exact commands that prove the change, and `## Outcome` listing what must be observed before DONE: `pr: merged` when the change goes through a pull request, `pr: <owner>/<repo>` for each required PR in another repository, `check: <command>` for each applicable deployment or runtime verification; omit what does not apply; and `## Acceptance` listing the acceptance tests that prove the workflow in the real environment, or `- none: <reason>`) and delta specs with scenarios. A `## Verification` command that checks another repository's pull request ends with `(repo: <owner>/<repo>)`, and that repository is declared as `pr: <owner>/<repo>`. Run `openspec init --tools claude` first if the repository has no `openspec/`.
 3. Answer in `design.md`, one line each where they apply: what is likely to change and should be configuration; how another environment, provider or region is added; what fails when a dependency is down, times out or half-succeeds, and how that surfaces; retries and idempotency; concurrent runs and whether state changes are atomic; how an operator observes it; the security boundary and least privilege; migration and rollback; scaling and cost.
 4. Run `openspec validate <change> --strict` and fix every error.
 5. Present the plan with ExitPlanMode, naming the task key and including a `## Verification` list of the exact commands, and stop. Plan mode cannot write files: write the OpenSpec files after the owner approves. No implementation edit before approval. After approval, routine corrections and implementation details need no new approval; a material change to the agreed requirements or a significant new risk goes back to the owner as a revised plan. When a decision is the owner's, ask one question with a recommendation.
@@ -38,3 +38,24 @@ For each new or changed component, where it applies:
 
 ## While implementing
 Revise the plan when the work shows it is wrong; never work around an approved plan silently. Keep `tasks.md` checkboxes current so a fresh session can resume from the repository.
+
+## Acceptance tests
+Derive them from the approved requirements and the real workflow, one item per behaviour that only the running system shows. Walk the stages as a prompt, not a checklist: applied, trigger, run, dependency, result, idempotency, consumer, impact, safety control, rollback, negative, end to end. Items are not checkboxes:
+```
+## Acceptance
+- A1 Certificate stored for each domain
+  - req: R2                     (required: the requirement this item proves)
+  - stage: post                 (pre: a runtime prerequisite that gates its repository's PR)
+  - repo: <owner>/<repo>        (default: the home repository; otherwise a declared `pr:` repository)
+  - env: <project>/<region>
+  - each: id = alpha, beta      (expands <id> into one literal item per value)
+  - run: `gcloud secrets versions list cert-<id> --project p --limit=1 --format=value(name)`
+  - expect: /^\d+$/             (required for run:; `exit 0` only when exit status 0 is the criterion)
+  - paths: terraform/cert.tf     (a merged change here makes the result stale; default: the files the task changed)
+- A2 Scheduler fired at 03:00 on its own
+  - req: R3
+  - needs: A1                   (waits until A1 is resolved; a result recorded earlier is stale)
+  - observe: scheduler log entry with HTTP 200 at 03:00 Europe/Amsterdam
+  - after: 2026-12-10T02:00Z
+```
+Cover positive, negative, failure and recovery scenarios where they apply (name the scenario in the item text). Code-level tests stay under `## Verification`. A docs-only or tooling task with no runtime behaviour writes `- none: <reason>`.

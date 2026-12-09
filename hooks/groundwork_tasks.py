@@ -48,8 +48,9 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-SCHEMA = 4
-KNOWN_SCHEMAS = (1, 2, 3, 4)
+SCHEMA = 5
+KNOWN_SCHEMAS = (1, 2, 3, 4, 5)
+ACCEPTANCE_GATE_SCHEMA = 5  # the acceptance completion gate applies to plans approved under this schema or later
 MATERIAL, STANDARD = "MATERIAL", "STANDARD"
 OPEN, COMPLETE, CANCELLED = "open", "complete", "cancelled"
 # Task status (C04). `state` (open/complete/cancelled) is kept in step for schema-2 readers.
@@ -301,8 +302,9 @@ def _derived_status(task: dict) -> str:
 
 
 def normalize(task: dict) -> dict:
-    """Schema-4 defaults for a record of any known schema (in memory; written back on the next save). Schema 4 (M3)
-    adds first_pass, prs and pr_readbacks; older fields are unchanged."""
+    """Schema-5 defaults for a record of any known schema (in memory; written back on the next save). Schema 4 (M3)
+    adds first_pass, prs and pr_readbacks. Schema 5 (rc.2) adds acceptance results to evidence.verifications and the
+    schema an approval was recorded under; older fields are unchanged."""
     if task.get("schema") not in KNOWN_SCHEMAS:
         task["_unknown_schema"] = True
         return task
@@ -765,11 +767,211 @@ def outcome_entries(text: str) -> list[tuple[str, str]]:
 
 def verification_entries(text: str) -> list[str]:
     """The commands listed under `## Verification` headings in one artifact."""
+    return [cmd for cmd, _repo in verification_items(text)]
+
+
+# `- `cmd` (repo: owner/name)`: the repository whose pull request the command checks. Untagged: the home repository.
+REPO_TAG = re.compile(r"\(repo:[ \t]*([^)\s]+)[ \t]*\)", re.IGNORECASE)
+
+
+def verification_items(text: str) -> list[tuple[str, str]]:
+    """(command, repository tag or "") for each command under `## Verification` headings in one artifact."""
     found = []
     for m in VERIFY_HEADING.finditer(text):
         nxt = ANY_HEADING.search(text, m.end())
-        found += COMMAND_LINE.findall(text[m.end():nxt.start() if nxt else len(text)])
+        for line in COMMAND_LINE.finditer(text[m.end():nxt.start() if nxt else len(text)]):
+            tag = REPO_TAG.search(line.group(0)[line.end(1) - line.start(0):])
+            found.append((line.group(1), tag.group(1).lower() if tag else ""))
     return found
+
+
+# `## Acceptance`: what proves the task's workflow works in the real environment (rc.2). Items are not checkboxes:
+#   - A<n> <what is proven>
+#     - stage: pre | post        pre gates its repository's pull request; post (default) gates DONE
+#     - repo: owner/name         default: the home repository; must be the home repository or a declared `pr:` repository
+#     - env / resource: text     where it was proven (kept with each result)
+#     - each: name = v1, v2      expands `<name>` in run: into one literal item per value
+#     - run: `command`           one simple command, recorded only through `groundwork task check KEY -- command`
+#     - expect: /regex/ | text | exit 0   required for run:; matched against the command's stdout
+#     - observe: what to see     recorded with `groundwork task check KEY --observe A<n> --evidence "<source + seen>"`
+#     - paths: a, b              files whose merged change invalidates a result (default: the files the task changed)
+#     - after: 2026-12-10T02:00Z pending until then
+#   - none: <reason>             the task has no runtime behaviour
+ACCEPT_HEADING = re.compile(r"^#{2,3}[ \t]+acceptance(?:[ \t]+tests?)?[ \t]*#*[ \t]*$", re.MULTILINE | re.IGNORECASE)
+ACCEPT_ITEM = re.compile(r"^[-*+][ \t]+(A\d{1,4})(?![\w\[])[ \t]*[:.·—–-]?[ \t]*(.*?)[ \t]*$")
+ACCEPT_NONE = re.compile(r"^[-*+][ \t]+none:[ \t]*(.*?)[ \t]*$", re.IGNORECASE)
+ACCEPT_FIELD = re.compile(r"^[ \t]+[-*+][ \t]+([A-Za-z]+):[ \t]*(.*?)[ \t]*$")
+ACCEPT_FIELDS = ("req", "stage", "repo", "env", "resource", "needs", "each", "run", "expect", "observe", "paths",
+                 "after")
+NEEDS_ID = re.compile(r"^A\d{1,4}$")
+ACCEPT_COMMENT = re.compile(r"[ \t]{2,}#.*$")
+EACH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.+)$")
+
+
+def acceptance_entries(text: str) -> tuple[list[dict], list[str], list[str]]:
+    """(raw items, `none:` reasons, unreadable lines) under `## Acceptance` headings in one artifact. A raw item is
+    {id, title, fields, text}; `text` (the item's own lines, whitespace-normalised) is what its digest covers."""
+    items, nones, bad = [], [], []
+    for m in ACCEPT_HEADING.finditer(text):
+        nxt = ANY_HEADING.search(text, m.end())
+        current = None
+        for line in text[m.end():nxt.start() if nxt else len(text)].splitlines():
+            if not line.strip():
+                continue
+            item, none, field = ACCEPT_ITEM.match(line), ACCEPT_NONE.match(line), ACCEPT_FIELD.match(line)
+            if item:
+                current = {"id": item.group(1), "title": item.group(2), "fields": {}, "lines": [line.strip()]}
+                items.append(current)
+            elif none:
+                nones.append(none.group(1))
+                current = None
+            elif field and current is not None:
+                name = field.group(1).lower()
+                value = field.group(2) if name == "run" else ACCEPT_COMMENT.sub("", field.group(2)).strip()
+                if name not in ACCEPT_FIELDS or name in current["fields"]:
+                    bad.append(f"{current['id']}: `{name}:` is {'repeated' if name in current['fields'] else 'not a known field'}")
+                else:
+                    current["fields"][name] = value
+                current["lines"].append(" ".join(line.split()))
+            elif not line[:1].isspace() and current is None:
+                continue  # prose between items
+            else:
+                bad.append(f"line `{clip(line.strip(), 80)}` is not an item, a field or `- none: <reason>`")
+    for it in items:
+        it["text"] = "\n".join(it.pop("lines"))
+    return items, nones, bad
+
+
+def _expect_problem(expect: str) -> str | None:
+    if not expect:
+        return "has no `expect:` (the stdout pattern, or `exit 0` when exit status 0 is the criterion)"
+    if expect.startswith("/") and expect.endswith("/") and len(expect) > 2:
+        try:
+            re.compile(expect[1:-1])
+        except re.error as exc:
+            return f"`expect: {expect}` is not a valid regular expression ({exc})"
+    return None
+
+
+def expect_matches(expect: str, line: str) -> bool:
+    if expect.startswith("/") and expect.endswith("/") and len(expect) > 2:
+        return re.search(expect[1:-1], line) is not None
+    return expect in line
+
+
+def _parse_after(value: str) -> float | None:
+    v = value.strip().replace("Z", "+00:00")
+    for fmt in ("%Y-%m-%dT%H:%M%z", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M%z", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(v, fmt)
+            return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def acceptance_items(raw: list[dict], name: str, home: str, repos: list[str]) -> tuple[list[dict], list[str]]:
+    """Validated acceptance items, `each:` expanded into literal items (id `A5[value]`). Returns (items, problems)."""
+    items, problems, seen = [], [], set()
+    for r in raw:
+        f, base = r["fields"], r["id"]
+        where = f"acceptance {base} ({name})"
+        if base in seen:
+            problems.append(f"{where}: the id is used twice")
+            continue
+        seen.add(base)
+        if bool(f.get("run")) == bool(f.get("observe")):
+            problems.append(f"{where} needs exactly one of `run:` or `observe:`")
+            continue
+        if not f.get("req"):
+            problems.append(f"{where} has no `req:` (the requirement it proves, such as R2 or AC04)")
+            continue
+        stage = (f.get("stage") or "post").lower()
+        if stage not in ("pre", "post"):
+            problems.append(f"{where}: `stage: {f['stage']}` is not pre or post")
+            continue
+        repo = (f.get("repo") or home).lower()
+        if f.get("repo") and repo != home and repo not in repos:
+            problems.append(f"{where}: `repo: {f['repo']}` is not the home repository or declared in ## Outcome as "
+                            f"`pr: {f['repo']}`")
+            continue
+        after = None
+        if f.get("after"):
+            after = _parse_after(f["after"])
+            if after is None:
+                problems.append(f"{where}: `after: {f['after']}` is not a UTC time such as 2026-12-10T02:00Z")
+                continue
+        common = {"base": base, "title": r["title"], "stage": stage, "repo": repo, "env": f.get("env", ""),
+                  "resource": f.get("resource", ""), "after": after, "source": name, "req": f["req"],
+                  "needs": [n.strip() for n in (f.get("needs") or "").split(",") if n.strip()],
+                  "paths": [p.strip() for p in (f.get("paths") or "").split(",") if p.strip()]}
+        if f.get("observe"):
+            if f.get("each"):
+                problems.append(f"{where}: `each:` applies to `run:` items only")
+                continue
+            items.append({**common, "id": base, "kind": "observe", "observe": f["observe"], "cmd": "", "expect": "",
+                          "digest": _digest(r["text"])})
+            continue
+        cmd = " ".join(f["run"].strip().strip("`").split())
+        why = _expect_problem(f.get("expect", ""))
+        if why:
+            problems.append(f"{where} {why}")
+            continue
+        values = [("", cmd)]
+        if f.get("each"):
+            m = EACH_RE.match(f["each"])
+            vals = [v.strip() for v in (m.group(2).split(",") if m else []) if v.strip()]
+            if not m or not vals:
+                problems.append(f"{where}: `each: {f['each']}` is not `name = value, value`")
+                continue
+            if f"<{m.group(1)}>" not in cmd:
+                problems.append(f"{where}: `each:` names <{m.group(1)}>, which the run: command does not contain")
+                continue
+            values = [(v, cmd.replace(f"<{m.group(1)}>", v)) for v in vals]
+        for value, expanded in values:
+            if PLACEHOLDER.search(expanded):
+                problems.append(f"{where}: `{expanded}` contains a placeholder that no `each:` expands")
+            elif not _simple_command(expanded):
+                problems.append(f"{where}: `{expanded}` must be one simple command (no &&, ||, ;, |, redirection or "
+                                "command substitution)")
+            elif any(i.get("cmd") == expanded for i in items):
+                problems.append(f"{where}: `{expanded}` is a duplicate of another acceptance command")
+            else:
+                items.append({**common, "id": f"{base}[{value}]" if value else base, "kind": "run", "cmd": expanded,
+                              "expect": f["expect"], "observe": "", "value": value,
+                              "digest": _digest(r["text"] + "\0" + value)})
+    return items, problems + _needs_problems(items, name)
+
+
+def _needs_problems(items: list[dict], name: str) -> list[str]:
+    """`needs:` names other declared items (base ids), never the item itself, and never forms a cycle."""
+    deps = {}
+    for it in items:
+        deps.setdefault(it["base"], set()).update(it.get("needs", []))
+    problems = []
+    for base, needs in deps.items():
+        for n in sorted(needs):
+            if not NEEDS_ID.match(n) or n not in deps:
+                problems.append(f"acceptance {base} ({name}): `needs: {n}` is not an acceptance item of this plan")
+            elif n == base:
+                problems.append(f"acceptance {base} ({name}): `needs:` names the item itself")
+    seen, done = set(), set()
+
+    def cyclic(b: str) -> bool:
+        if b in done:
+            return False
+        if b in seen:
+            return True
+        seen.add(b)
+        hit = any(cyclic(n) for n in deps.get(b, ()) if n in deps and n != b)
+        done.add(b)
+        return hit
+    for base in deps:
+        seen.clear()
+        if base not in done and cyclic(base):
+            problems.append(f"acceptance ({name}): `needs:` forms a cycle through {base}")
+            break
+    return problems
 
 
 def _simple_command(cmd: str) -> bool:
@@ -829,27 +1031,97 @@ def _md(path: Path) -> str:
     return path.read_text(errors="replace") if path.is_file() and not path.is_symlink() else ""
 
 
-def read_plan(root: str, task: dict) -> dict:
-    """What tracking needs from the native OpenSpec change: task progress and the declared verification commands,
-    read fresh every time, so the plan can be revised whenever the user wants."""
+def read_plan(root: str, task: dict, inherit: bool = True) -> dict:
+    """What tracking needs from the native OpenSpec change: task progress, the declared verification commands (with
+    their repository), the declared outcomes and the acceptance items, read fresh every time, so the plan can be
+    revised whenever the user wants. A record with no written plan of its own reads the home plan of the same task
+    key when that plan declares this repository as `pr: <owner>/<repo>` and its approval is current (`inherited`)."""
+    plan = _read_own_plan(root, task)
+    if inherit and not _plan_written(plan):
+        home = home_plan(root, task)
+        if home is not None:
+            return home
+    return plan
+
+
+def _plan_written(plan: dict) -> bool:
+    out = plan.get("outcomes") or {}
+    return plan["exists"] and bool(plan["tasks_total"] or plan["verify"] or plan["problems"] or plan["acceptance"]
+                                   or plan["acceptance_declared"] or out.get("pr_merged") or out.get("pr_repos")
+                                   or out.get("checks"))
+
+
+def home_plan(root: str, task: dict) -> dict | None:
+    """The plan of the same task key in another repository that declares this checkout's origin repository as a
+    required PR and has a current approval there; None otherwise. A matching key alone is never enough."""
+    slug, key = origin_slug(root).lower(), task.get("key", "")
+    if not slug or not key:
+        return None
+    here = repo_key(root)
+    for other in _all_roots():
+        if not os.path.isdir(other) or repo_key(other) == here:
+            continue
+        t = load_task(other, key)
+        if not t or not is_open(t) or t.get("tier") != MATERIAL or not t.get("change"):
+            continue
+        p = _read_own_plan(other, t)
+        if slug in p["outcomes"]["pr_repos"] and approval_problem(other, t, inherit=False) is None:
+            p["inherited"] = {"root": os.path.abspath(other), "key": key,
+                              "approval": dict(current_approval(t) or {})}
+            return p
+    return None
+
+
+def _read_own_plan(root: str, task: dict) -> dict:
     d = change_dir(root, task)
     tasks_text = _md(d / "tasks.md")
-    verify, problems, sources = [], [], {}
-    for name in ("proposal.md", "design.md", "tasks.md"):
-        for cmd in verification_entries(tasks_text if name == "tasks.md" else _md(d / name)):
+    texts = {name: tasks_text if name == "tasks.md" else _md(d / name) for name in ("proposal.md", "design.md",
+                                                                                     "tasks.md")}
+    home = origin_slug(task.get("repo_root") or root).lower()
+    verify, problems, sources, tags = [], [], {}, {}
+    outcomes = {"pr_merged": False, "pr_repos": [], "checks": []}
+    for name, text in texts.items():
+        for kind, value in outcome_entries(text):
+            if kind == "pr" and REPO_SLUG.match(value) and value.lower() not in outcomes["pr_repos"]:
+                outcomes["pr_repos"].append(value.lower())
+    for name, text in texts.items():
+        for cmd, tag in verification_items(text):
             cmd = " ".join(cmd.split())
             if PLACEHOLDER.search(cmd):
                 problems.append(f"verification `{cmd}` ({name}) contains a placeholder; write the exact command "
-                                "that will be run")
+                                "that will be run (a per-item runtime check belongs under `## Acceptance`, with "
+                                "`each:` expanding the placeholder)")
             elif not _simple_command(cmd):
                 problems.append(f"verification `{cmd}` ({name}) must be one simple command (no &&, ||, ;, |, "
                                 "redirection or command substitution); list each command on its own line")
+            elif tag and tag != home and tag not in outcomes["pr_repos"]:
+                problems.append(f"verification `{cmd}` ({name}) is tagged `repo: {tag}`, which is neither the home "
+                                f"repository nor declared in ## Outcome as `pr: {tag}`")
             elif len(cmd) >= 3 and cmd not in verify:
                 verify.append(cmd)
                 sources[cmd] = name
-    outcomes = {"pr_merged": False, "pr_repos": [], "checks": []}
-    for name in ("proposal.md", "design.md", "tasks.md"):
-        for kind, value in outcome_entries(tasks_text if name == "tasks.md" else _md(d / name)):
+                tags[cmd] = "" if tag == home else tag
+    accept, nones, declared = [], [], False
+    for name, text in texts.items():
+        raw, none, bad = acceptance_entries(text)
+        declared = declared or bool(raw or none)
+        problems += [f"acceptance ({name}): {b}" for b in bad]
+        nones += none
+        items, why = acceptance_items(raw, name, home, outcomes["pr_repos"])
+        problems += why
+        for it in items:
+            if any(i["base"] == it["base"] for i in accept if i["source"] != it["source"]):
+                problems.append(f"acceptance {it['base']} is declared in more than one artifact")
+            elif it["cmd"] and any(i.get("cmd") == it["cmd"] for i in accept):
+                problems.append(f"acceptance {it['id']}: `{it['cmd']}` is a duplicate of another acceptance command")
+            else:
+                accept.append(it)
+    if any(not n for n in nones):
+        problems.append("acceptance: `- none:` needs a reason (what makes the task have no runtime behaviour)")
+    if nones and accept:
+        problems.append("acceptance: `- none: <reason>` cannot be combined with acceptance items")
+    for name, text in texts.items():
+        for kind, value in outcome_entries(text):
             if kind == "pr" and value.lower() == "merged":
                 outcomes["pr_merged"] = True
             elif kind == "pr" and REPO_SLUG.match(value):
@@ -861,14 +1133,41 @@ def read_plan(root: str, task: dict) -> dict:
             else:
                 problems.append(f"outcome `{kind}: {value}` ({name}) is not `pr: merged`, `pr: <owner>/<repo>` or "
                                 "`check: <one simple command>`")
+    for it in accept:
+        if it["cmd"] and (it["cmd"] in verify or it["cmd"] in outcomes["checks"]):
+            problems.append(f"acceptance {it['id']}: `{it['cmd']}` is also declared under ## Verification or as an "
+                            "outcome check; declare each command once")
     return {"exists": bool(task.get("change")) and d.is_dir(), "verify": verify, "problems": problems,
             "sources": sources, "tasks_total": len(CHECKBOX_ANY.findall(tasks_text)),
-            "tasks_done": len(CHECKBOX_DONE.findall(tasks_text)), "outcomes": outcomes}
+            "tasks_done": len(CHECKBOX_DONE.findall(tasks_text)), "outcomes": outcomes, "home": home,
+            "verify_repo": tags, "acceptance": accept, "acceptance_declared": declared,
+            "acceptance_none": next((n for n in nones if n), None)}
 
 
-def declared_commands(plan: dict) -> list[str]:
-    """Every command the plan declares: verifications, then outcome checks."""
-    return plan["verify"] + [c for c in (plan.get("outcomes") or {}).get("checks", []) if c not in plan["verify"]]
+def scope_repo(root: str) -> str:
+    """The repository a checkout acts for: its origin's owner/name, lower case ("" when it has no origin)."""
+    return origin_slug(root).lower()
+
+
+def scoped_verify(plan: dict, repo: str) -> list[str]:
+    """The plan's verifications that check `repo`'s pull request. Untagged commands check the home repository; a plan
+    with no tags and no inherited home applies every command to the checkout it is read from (single-repo plans)."""
+    tags = plan.get("verify_repo") or {}
+    if not any(tags.values()) and not plan.get("inherited"):
+        return list(plan.get("verify", []))
+    home = plan.get("home", "")
+    return [c for c in plan.get("verify", []) if (tags.get(c) or home) == repo]
+
+
+def declared_commands(plan: dict, repo: str | None = None) -> list[str]:
+    """Every command the plan declares: verifications (those of `repo` when given), then outcome checks."""
+    verify = plan["verify"] if repo is None else scoped_verify(plan, repo)
+    return verify + [c for c in (plan.get("outcomes") or {}).get("checks", []) if c not in verify]
+
+
+def acceptance_commands(plan: dict, repo: str | None = None) -> list[str]:
+    """The literal `run:` commands of the plan's acceptance items (those of `repo` when given)."""
+    return [i["cmd"] for i in plan.get("acceptance", []) if i["cmd"] and (repo is None or i["repo"] == repo)]
 
 
 def phase(root: str, task: dict, plan: dict | None = None) -> str:
@@ -988,7 +1287,7 @@ def record_verification(root: str, key: str, cmd: str, ok: bool | None, detail: 
             ev["unattributed"] = (ev.get("unattributed", []) + [entry])[-MAX_EVIDENCE:]
             add_history(t, "verification", f"unknown (compound command): {cmd}")
             return 0
-        ev["verifications"] = (ev.get("verifications", []) + [entry])[-MAX_EVIDENCE:]
+        ev["verifications"] = cap_runs(ev.get("verifications", []) + [entry])
         fails = t.setdefault("failures", {})
         f = fails.get(cmd, {"count": 0, "fp": ""})
         if ok:
@@ -1006,6 +1305,34 @@ def record_verification(root: str, key: str, cmd: str, ok: bool | None, detail: 
     return res if isinstance(res, int) and not isinstance(res, bool) else 0
 
 
+MAX_ACCEPT_RUNS = 5  # results kept per acceptance item (its latest decides)
+
+
+def cap_runs(runs: list[dict]) -> list[dict]:
+    """Bound evidence.verifications: the latest MAX_EVIDENCE verification runs, and the latest MAX_ACCEPT_RUNS
+    results of each acceptance item, so neither kind evicts the other."""
+    plain = [r for r in runs if not r.get("accept")]
+    keep = {id(r) for r in plain[-MAX_EVIDENCE:]}
+    per: dict[str, list] = {}
+    for r in runs:
+        if r.get("accept"):
+            per.setdefault(r["accept"], []).append(r)
+    for rs in per.values():
+        keep.update(id(r) for r in rs[-MAX_ACCEPT_RUNS:])
+    return [r for r in runs if id(r) in keep]
+
+
+def redact(text: str) -> str:
+    """Secret-shaped values replaced by [redacted] (the patterns of _secret_patterns); [redacted] when they cannot be
+    loaded, so nothing unchecked is stored."""
+    patterns = _secret_patterns()
+    if not patterns:
+        return "[redacted: secret patterns unavailable]" if text else ""
+    for pat in patterns:
+        text = pat.sub("[redacted]", text)
+    return text
+
+
 def record_operation(root: str, key: str, cmd: str) -> None:
     """A sensitive operation ran after the user authorized it: verification must run again after it."""
     def apply(t):
@@ -1016,15 +1343,17 @@ def record_operation(root: str, key: str, cmd: str) -> None:
     update_task(root, key, apply)
 
 
-def evidence_state(root: str, task: dict, plan: dict | None = None, fp: str | None = None) -> dict:
-    """Each declared verification: passed / failed / stale / not run, at fingerprint `fp` (default: the current
-    working tree); and the latest verified review of that fingerprint."""
+def evidence_state(root: str, task: dict, plan: dict | None = None, fp: str | None = None,
+                   repo: str | None = None) -> dict:
+    """Each declared verification of `repo` (default: the checkout's origin repository): passed / failed / stale /
+    not run, at fingerprint `fp` (default: the current working tree); and the latest verified review of that
+    fingerprint."""
     plan = plan or read_plan(root, task)
     ev = task.get("evidence") or {}
     fp = fp or fingerprint(root, task)
     last_op = float(ev.get("last_op_ts") or 0)
     verify = {}
-    for cmd in plan["verify"]:
+    for cmd in scoped_verify(plan, scope_repo(root) if repo is None else repo):
         runs = [r for r in ev.get("verifications", []) if r.get("cmd") == cmd]
         # The latest run on the current code (after the last sensitive operation) decides.
         current = [r for r in runs if r.get("fp") == fp and float(r.get("ts", 0)) >= last_op]
@@ -1039,6 +1368,324 @@ def evidence_state(root: str, task: dict, plan: dict | None = None, fp: str | No
     return {"verify": verify, "review": current[-1]["must_fix"] if current else None}
 
 
+# ---------------------------------------------------------------------------------------------- acceptance (rc.2)
+
+RESOLVED = ("passed", "observed", "waived")
+SOURCE_REF = re.compile(r"https?://\S+|`[^`]+`|\b[\w./-]+:\d+\b|\bline[ \t]+\d+\b", re.IGNORECASE)
+MIN_OBSERVATION = 20
+
+
+def _home(root: str, task: dict, plan: dict) -> tuple[str, dict]:
+    """(root, record) of the task's home plan: the inherited home, else this record."""
+    inh = plan.get("inherited")
+    if inh:
+        t = load_task(inh["root"], inh["key"])
+        if t:
+            return inh["root"], t
+    return root, task
+
+
+def plan_revision(task: dict, plan: dict) -> str:
+    """The approval revision results are bound to: the home approval's."""
+    a = (plan.get("inherited") or {}).get("approval") or current_approval(task) or {}
+    return a.get("revision", "")
+
+
+def acceptance_gated(task: dict, plan: dict) -> bool:
+    """The completion gate applies to MATERIAL tasks whose current (home) approval was recorded under schema 5+."""
+    a = (plan.get("inherited") or {}).get("approval") or current_approval(task) or {}
+    return task.get("tier") == MATERIAL and a.get("source") not in (None, "request") and \
+        int(a.get("schema") or 0) >= ACCEPTANCE_GATE_SCHEMA
+
+
+def _repo_records(home_root: str, home_task: dict, plan: dict) -> dict[str, list[tuple[str, dict]]]:
+    """repository -> [(root, record)] holding results for the task key: the home record, and the record of the
+    same key in each checkout whose origin is a declared `pr:` repository."""
+    out = {plan.get("home", ""): [(home_root, home_task)]}
+    wanted = set(plan["outcomes"]["pr_repos"])
+    seen = {repo_key(home_root)}
+    for other in _all_roots() if wanted else []:
+        if not os.path.isdir(other) or repo_key(other) in seen:
+            continue
+        slug = scope_repo(other)
+        if slug in wanted:
+            t = load_task(other, home_task.get("key", ""))
+            if t:
+                seen.add(repo_key(other))
+                out.setdefault(slug, []).append((other, t))
+    return out
+
+
+def _merge_state(home_root: str, home_task: dict, plan: dict) -> tuple[bool, dict[str, float]]:
+    """(merge pending, repo -> time of the first merged read-back of its PRs) for post items."""
+    prs, problems = required_prs(home_root, home_task, plan)
+    out = plan["outcomes"]
+    pending = bool(problems) or (bool(out["pr_merged"] or out["pr_repos"]) and not prs)
+    first: dict[str, float] = {}
+    rbs = home_task.get("pr_readbacks", [])
+    for pr in prs:
+        merged = [r for r in rbs if r.get("repo") == pr["repo"] and r.get("number") == pr["number"]
+                  and r.get("merged_at")]
+        if not any(r.get("head") == pr.get("head") for r in merged):
+            pending = True
+            continue
+        ts = min(float(r.get("ts", 0)) for r in merged)
+        first[pr["repo"]] = max(first.get(pr["repo"], 0.0), ts)
+    return pending, first
+
+
+def _changed(root: str, a: str, b: str) -> list[str] | None:
+    out = git(root, "diff", "--name-only", f"{a}..{b}", timeout=15)
+    return None if out is None else [p for p in out.splitlines() if p]
+
+
+def _touches(paths: list[str], changed: list[str]) -> str | None:
+    import fnmatch
+    for c in changed:
+        for p in paths:
+            if c == p or c.startswith(p.rstrip("/") + "/") or fnmatch.fnmatch(c, p):
+                return c
+    return None
+
+
+def _invalidated(item: dict, entry: dict, records: dict, home_task: dict) -> str | None:
+    """Why a newer merged read-back of the item's repository invalidates `entry`, or None: its diff from the recorded
+    revision touches the item's paths (default: the files the task changed in that repository)."""
+    rev = entry.get("revision") or ""
+    newer = [r for r in home_task.get("pr_readbacks", []) if r.get("repo") == item["repo"] and r.get("merged_at")
+             and float(r.get("ts", 0)) > float(entry.get("ts", 0)) and r.get("head") and r.get("head") != rev]
+    if not newer:
+        return None
+    root, rec = (records.get(item["repo"]) or [(None, None)])[0]
+    if not root or not rev:
+        return f"a newer merge of {item['repo']} cannot be compared with the recorded revision"
+    paths = item["paths"]
+    if not paths:
+        base = rec.get("base_commit") or EMPTY_TREE
+        paths = _changed(root, base, rev)
+        if paths is None:
+            return f"the files the task changed in {item['repo']} cannot be read"
+    for r in newer:
+        changed = _changed(root, rev, r["head"])
+        if changed is None:
+            return f"merged {r['head'][:12]} cannot be compared with the recorded revision {rev[:12]}"
+        hit = _touches(paths, changed)
+        if hit:
+            return f"merged {r['head'][:12]} changed {hit}"
+    return None
+
+
+def acceptance_state(root: str, task: dict, plan: dict | None = None) -> list[dict]:
+    """Each acceptance item with its latest valid state: passed, observed, waived, failed, stale (with why), pending
+    (waiting for merge, or until `after:`) or untested. Results are read from the home record and the same key's
+    record in each declared repository. Pending and stale results are never failed and never resolved."""
+    plan = plan or (read_plan(root, task) if task.get("change") else None)
+    if not plan or not plan.get("acceptance"):
+        return []
+    home_root, home_task = _home(root, task, plan)
+    records = _repo_records(home_root, home_task, plan)
+    entries = sorted((e for rs in records.values() for _r, t in rs
+                      for e in (t.get("evidence") or {}).get("verifications", []) if e.get("accept")),
+                     key=lambda e: float(e.get("ts", 0)))
+    revision = plan_revision(home_task, plan)
+    pending_merge, first_merge = _merge_state(home_root, home_task, plan)
+    rows = []
+    for it in plan["acceptance"]:
+        mine = [e for e in entries if e.get("accept") == it["id"]]
+        last = mine[-1] if mine else None
+        row = {"id": it["id"], "base": it.get("base", it["id"]), "title": it["title"], "stage": it["stage"],
+               "repo": it["repo"], "kind": it["kind"], "cmd": it["cmd"], "expect": it["expect"],
+               "observe": it["observe"], "env": it["env"], "req": it.get("req", ""), "needs": it.get("needs", []),
+               "why": "", "entry": last}
+        if it["after"] and now() < it["after"]:
+            row.update(state="pending", why=f"waiting until {iso(it['after'])}")
+        elif it["stage"] == "post" and pending_merge and not (last and last.get("result") == "waived"):
+            row.update(state="pending", why="waiting for merge (every required PR read back as merged)")
+        elif last is None:
+            row.update(state="untested")
+        elif last.get("digest") != it["digest"]:
+            row.update(state="stale", why="the item's text changed since it was recorded")
+        elif last.get("approval", "") != revision:
+            row.update(state="stale", why="the plan was approved again since it was recorded")
+        elif last.get("result") == "waived":
+            row.update(state="waived", why=last.get("reason", ""))
+        elif it["stage"] == "post" and float(last.get("ts", 0)) < first_merge.get(it["repo"], 0.0):
+            row.update(state="stale", why="recorded before the merge read-back")
+        else:
+            gone = _invalidated(it, last, records, home_task)
+            row.update(state="stale", why=gone) if gone else row.update(state=last.get("result", "untested"))
+        rows.append(row)
+    return _apply_needs(rows)
+
+
+def _apply_needs(rows: list[dict]) -> list[dict]:
+    """An item whose `needs:` prerequisites are not all resolved is pending; its result recorded before the last
+    prerequisite was resolved is stale. A waiver stands. Repeated until stable, so chains settle."""
+    for _ in range(len(rows) + 1):
+        changed = False
+        for row in rows:
+            if not row["needs"] or row["state"] == "waived":
+                continue
+            pre = [r for r in rows if r["base"] in row["needs"]]
+            open_ = sorted({r["base"] for r in pre if r["state"] not in RESOLVED})
+            if open_:
+                new = ("pending", f"waiting for {', '.join(open_)}")
+            else:
+                last_pre = max((float((r["entry"] or {}).get("ts", 0)) for r in pre), default=0.0)
+                e = row["entry"]
+                if e and row["state"] in RESOLVED and float(e.get("ts", 0)) < last_pre:
+                    new = ("stale", f"recorded before its prerequisite {', '.join(sorted(row['needs']))} was resolved")
+                else:
+                    continue
+            if (row["state"], row["why"]) != new:
+                row["state"], row["why"] = new
+                changed = True
+        if not changed:
+            break
+    return rows
+
+
+def acceptance_summary(rows: list[dict]) -> dict:
+    count = {s: sum(1 for r in rows if r["state"] == s) for s in
+             ("passed", "observed", "waived", "failed", "stale", "pending", "untested")}
+    return {"total": len(rows), "resolved": sum(count[s] for s in RESOLVED), **count}
+
+
+def acceptance_hint(task: dict, row: dict) -> str:
+    key = task.get("key")
+    if row["kind"] == "run":
+        return f"run: {task_cli()} check {key} -- {row['cmd']}"
+    return f"record: {task_cli()} check {key} --observe {row['id']} --evidence \"<source + what was seen>\""
+
+
+def acceptance_problems(root: str, task: dict, plan: dict, rows: list[dict] | None = None,
+                        stage: str | None = None, repo: str | None = None) -> list[str]:
+    """Open acceptance items (of `stage` and `repo` when given), each with what resolves it."""
+    rows = acceptance_state(root, task, plan) if rows is None else rows
+    out = []
+    for r in rows:
+        if (stage and r["stage"] != stage) or (repo is not None and r["repo"] != repo) or r["state"] in RESOLVED:
+            continue
+        why = f": {r['why']}" if r["why"] else ""
+        hint = "" if r["state"] == "pending" else f" ({acceptance_hint(task, r)})"
+        out.append(f"acceptance {r['id']} ({clip(r['title'], 60)}) is {r['state']}{why}{hint}")
+    return out
+
+
+def _deployed_revision(root: str, task: dict, plan: dict, item: dict) -> str:
+    """The revision a result was observed on: for a post item the merged PR head of its repository, else HEAD."""
+    if item["stage"] == "post":
+        home_root, home_task = _home(root, task, plan)
+        prs, _ = required_prs(home_root, home_task, plan)
+        heads = {(p["repo"], p["number"]): p.get("head") for p in prs}
+        merged = [r for r in home_task.get("pr_readbacks", []) if r.get("repo") == item["repo"] and r.get("merged_at")
+                  and heads.get((r["repo"], r.get("number"))) == r.get("head")]
+        if merged:
+            return merged[-1]["head"]
+    return (git(root, "rev-parse", "HEAD") or "").strip()
+
+
+def record_acceptance(root: str, key: str, item: dict, plan: dict, result: str, evidence: str,
+                      source: str, exit_code: int | None = None, extra: dict | None = None) -> None:
+    """Append one acceptance result to evidence.verifications: id, item, env, resource, deployed revision, time,
+    result, redacted evidence, item digest and approval revision."""
+    def apply(t):
+        ev = t.setdefault("evidence", {})
+        seen = clip(redact(evidence), 300)
+        entry = {"accept": item["id"], "kind": "acceptance", "cmd": item["cmd"], "item": clip(item["title"], 120),
+                 "stage": item["stage"], "repo": item["repo"], "env": clip(item["env"], 120),
+                 "resource": clip(redact(item["resource"]) or (seen if item["kind"] == "run" else ""), 200),
+                 "revision": _deployed_revision(root, t, plan, item), "ts": now(), "result": result,
+                 "ok": {"passed": True, "observed": True, "failed": False}.get(result), "evidence": seen,
+                 "digest": item["digest"], "approval": plan_revision(t, plan), "source": source}
+        if exit_code is not None:
+            entry["exit"] = exit_code
+        entry.update(extra or {})
+        ev["verifications"] = cap_runs(ev.get("verifications", []) + [entry])
+        add_history(t, "acceptance", f"{item['id']}: {result}")
+    update_task(root, key, apply)
+
+
+def _run_acceptance(root: str, task: dict, plan: dict, item: dict, argv: list[str]) -> int:
+    """Run an acceptance command once, without a shell; stdout passes through unchanged and is scanned for the
+    expected outcome. PASS needs exit status 0 and the match (or `expect: exit 0`). Only the matched line is kept."""
+    expect, matched = item["expect"], ""
+    exit_only = expect.strip().lower() == "exit 0"
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE)
+        for raw in proc.stdout:
+            sys.stdout.buffer.write(raw)
+            sys.stdout.buffer.flush()
+            if not matched and not exit_only:
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if expect_matches(expect, line):
+                    matched = line
+        rc = proc.wait()
+    except FileNotFoundError:
+        rc = 127
+        print(f"groundwork: command not found: {argv[0]}", file=sys.stderr)
+    except KeyboardInterrupt:
+        return 130
+    ok = rc == 0 and (exit_only or bool(matched))
+    evidence = matched or (f"exit {rc}" if exit_only or rc else f"no stdout line matched {expect}")
+    record_acceptance(root, task["key"], item, plan, "passed" if ok else "failed", evidence, "runner", rc)
+    if rc == 0 and not ok:
+        print(f"groundwork: {item['id']}: no line matched `{expect}`; recorded as FAILED", file=sys.stderr)
+    advance(root, task["key"])
+    return rc if rc else (0 if ok else 1)
+
+
+def find_items(plan: dict, ident: str) -> list[dict]:
+    """Items named by `ident`: the exact id, or every expansion of a base id."""
+    exact = [i for i in plan.get("acceptance", []) if i["id"] == ident]
+    return exact or [i for i in plan.get("acceptance", []) if i["base"] == ident]
+
+
+def observe(root: str, key: str, ident: str, evidence: str) -> tuple[bool, str]:
+    """`check KEY --observe A<n> --evidence "..."`: record an observation for an observe: item. Runs nothing."""
+    t = load_task(root, key)
+    if not t:
+        return False, f"no task {key} in this repository's ledger"
+    plan = read_plan(root, t) if t.get("change") else None
+    items = find_items(plan or {}, ident)
+    if len(items) != 1:
+        return False, f"{ident} is not one acceptance item of {key}"
+    item = items[0]
+    if item["kind"] != "observe":
+        return False, f"{ident} is a run: item; record it with {task_cli()} check {key} -- {item['cmd']}"
+    if item["repo"] != scope_repo(root):
+        return False, f"{ident} is declared for {item['repo'] or 'the home repository'}; record it from that checkout"
+    text = " ".join(str(evidence).split())
+    if len(text) < MIN_OBSERVATION or not SOURCE_REF.search(text):
+        return False, ("an observation needs its source (a URL, a `log query` or `command`, or a file:line) and what "
+                       "was seen, in at least 20 characters; nothing was recorded")
+    record_acceptance(root, key, item, plan, "observed", text, "observe")
+    advance(root, key)
+    return True, f"{key}: {ident} recorded as OBSERVED (manual observation, not a command result)"
+
+
+def waive(root: str, key: str, ident: str, reason: str) -> tuple[bool, str]:
+    """Owner only (the CLI refuses inside Claude Code): record a waiver with its provenance."""
+    t = load_task(root, key)
+    if not t:
+        return False, f"no task {key} in this repository's ledger"
+    plan = read_plan(root, t) if t.get("change") else None
+    items = find_items(plan or {}, ident)
+    if not items:
+        return False, f"{ident} is not an acceptance item of {key}"
+    reason = clip(reason, 300)
+    if len(reason) < 5:
+        return False, "a waiver needs a reason"
+    tty = ""
+    with contextlib.suppress(OSError):
+        tty = os.ttyname(0) if os.isatty(0) else ""
+    for item in items:
+        record_acceptance(root, key, item, plan, "waived", reason, "owner-cli",
+                          extra={"reason": reason, "tty": tty, "session": os.environ.get("TERM_SESSION_ID", "")})
+    advance(root, key)
+    return True, f"{key}: {', '.join(i['id'] for i in items)} WAIVED by the owner ({reason})"
+
+
 # ---------------------------------------------------------------------------------------------- authority (M2)
 
 def _digest(text: str) -> str:
@@ -1050,12 +1697,16 @@ def current_approval(task: dict) -> dict | None:
     return live[-1] if live else None
 
 
-def approval_problem(root: str, task: dict) -> str | None:
+def approval_problem(root: str, task: dict, inherit: bool = True) -> str | None:
     """Why the task has no current approval, or None. MATERIAL: an approval recorded for this task in this
-    repository (design revision 3: it lasts until cancel, revoke or a newer approval). STANDARD: the user's request
-    (bounded; re-checked per operation by the gate)."""
+    repository (design revision 3: it lasts until cancel, revoke or a newer approval), or, for a record with no plan
+    of its own, the current approval of the home plan that declares this repository (read_plan `inherited`).
+    STANDARD: the user's request (bounded; re-checked per operation by the gate)."""
     key = task.get("key", "this task")
     a = current_approval(task)
+    if not a and inherit and task.get("tier") == MATERIAL and task.get("change") and \
+            read_plan(root, task).get("inherited"):
+        return None
     if not a:
         return (f"{key} has no plan approval yet (present the plan with ExitPlanMode naming {key} and wait for the "
                 "owner's approval in Plan mode)" if task.get("tier") == MATERIAL else
@@ -1120,7 +1771,7 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
         t["approvals"].append({"source": source, "ts": ts, "session": session_id,
                                "revision": _digest(f"{source}|{ts}|{digest}"), "plan_digest": digest,
                                "worktree": os.path.abspath(root), "branch": current_branch(root),
-                               "repo": repo_identity(root), "permission_mode": permission_mode})
+                               "repo": repo_identity(root), "permission_mode": permission_mode, "schema": SCHEMA})
         t.pop("plan_presented", None)
         _bind_session(t, session_id)
         if t.get("status") in (PLANNING, APPROVED):
@@ -1235,15 +1886,24 @@ EDGES = {
   | {(s, CANCELLED_STATUS) for s in OPEN_STATUSES}
 
 
-def checks_problems(root: str, task: dict, fp: str | None = None, plan: dict | None = None) -> list[str]:
-    """What stands between the task and passed checks at fingerprint `fp` (default: the working tree): declared
-    verifications passed and, for MATERIAL work, a verified review with Must-fix 0."""
+def checks_problems(root: str, task: dict, fp: str | None = None, plan: dict | None = None,
+                    repo: str | None = None) -> list[str]:
+    """What stands between the task and passed checks for `repo`'s pull request (default: the checkout's origin
+    repository) at fingerprint `fp` (default: the working tree): that repository's declared verifications passed, its
+    `pre` acceptance items resolved and, for MATERIAL work, a verified review with Must-fix 0. The PR gate, the push
+    gate and the state transitions all call this, so they give one verdict."""
     plan = plan if plan is not None else (read_plan(root, task) if task.get("change") else
                                           {"verify": [], "problems": [], "sources": {}, "exists": False})
-    state = evidence_state(root, task, plan, fp=fp)
+    repo = scope_repo(root) if repo is None else repo
+    state = evidence_state(root, task, plan, fp=fp, repo=repo)
     problems = list(plan.get("problems", []))
-    if task.get("tier") == MATERIAL and plan.get("exists") and not plan["verify"] and not plan["problems"]:
-        problems.append("no verification declared: add a `## Verification` section listing each command")
+    scoped = (any((plan.get("verify_repo") or {}).values()) or plan.get("inherited")) and plan.get("verify")
+    if task.get("tier") == MATERIAL and plan.get("exists") and not state["verify"] and not plan["problems"]:
+        problems.append(f"no verification declared for {repo or 'this repository'}: tag a `## Verification` command "
+                        f"with `(repo: {repo})`" if scoped else
+                        "no verification declared: add a `## Verification` section listing each command")
+    if plan.get("acceptance"):
+        problems += acceptance_problems(root, task, plan, stage="pre", repo=repo)
     for cmd, seen in state["verify"].items():
         if seen != "passed":
             why = {"not run": "never run", "failed": "last run failed",
@@ -1276,8 +1936,9 @@ def _guard(root: str, task: dict, target: str, ctx: dict) -> list[str]:
         plan = read_plan(root, task)
         if not plan["exists"] or plan["tasks_total"] == 0 or plan["tasks_done"] < plan["tasks_total"]:
             return [f"tasks.md: {plan['tasks_done']}/{plan['tasks_total']} tasks checked"]
-        if not plan["verify"]:
-            return ["no verification declared: add a `## Verification` section listing each command"]
+        if not scoped_verify(plan, scope_repo(root)):
+            return [f"no verification declared for {scope_repo(root) or 'this repository'}: add a `## Verification` "
+                    "section listing each command"]
         return list(plan["problems"])
     if (target in (AWAITING_EXTERNAL, VERIFYING) and status == CHECKING) or (
             target == AWAITING_EXTERNAL and status in (VERIFYING, DOCUMENTING)):
@@ -1430,6 +2091,9 @@ def _check_failed(root: str, task: dict, plan: dict | None) -> bool:
 def mark_executing(root: str, key: str) -> None:
     """First covered write after approval (transition #3)."""
     t = load_task(root, key)
+    if t and t.get("status") == PLANNING and t.get("tier") == MATERIAL and approval_problem(root, t) is None:
+        transition(root, key, APPROVED, "home plan approval of the same key", "gate")  # a declared PR repository
+        t = load_task(root, key)
     if t and t.get("status") == APPROVED:
         transition(root, key, EXECUTING, "first in-scope write", "gate")
 
@@ -2066,10 +2730,39 @@ def completion_problems(root: str, task: dict, plan: dict | None = None, state: 
     elif plan["tasks_total"] == 0 or plan["tasks_done"] < plan["tasks_total"]:
         problems.append(f"tasks.md: {plan['tasks_done']}/{plan['tasks_total']} tasks checked")
     problems += checks_problems(root, task, plan=plan)
+    if acceptance_gated(task, plan):
+        problems += completion_acceptance_problems(root, task, plan)
     why = note_ref_problem(task)
     if why:
         problems.append(why)
     return problems
+
+
+def completion_acceptance_problems(root: str, task: dict, plan: dict) -> list[str]:
+    """The rc.2 completion gate: a `## Acceptance` section (or `- none: <reason>`), every item passed, observed or
+    owner-waived in its latest valid state, and for each other declared repository its Verification passed and a
+    valid review at the merged head's fingerprint."""
+    if not plan.get("acceptance_declared"):
+        return ["no `## Acceptance` section: list the acceptance tests that prove the workflow in the real "
+                "environment (tasks.md or design.md), or `- none: <reason>` when the task has no runtime behaviour"]
+    out = acceptance_problems(root, task, plan)
+    home_root, home_task = _home(root, task, plan)
+    records = _repo_records(home_root, home_task, plan)
+    rbs = home_task.get("pr_readbacks", [])
+    for repo in plan["outcomes"]["pr_repos"]:
+        if repo == plan.get("home"):
+            continue
+        for broot, btask in records.get(repo, []):
+            for pr in btask.get("prs", []):
+                if pr.get("repo") != repo or not any(r.get("repo") == repo and r.get("number") == pr.get("number")
+                                                     and r.get("merged_at") and r.get("head") == pr.get("head")
+                                                     for r in rbs):
+                    continue  # not merged yet: the outcome reports it
+                fp = commit_fingerprint(broot, pr["head"])
+                left = checks_problems(broot, btask, fp=fp, plan=plan, repo=repo) if fp else \
+                    [f"the merged head {pr['head'][:12]} cannot be read"]
+                out += [f"{repo}#{pr.get('number')}: {p}" for p in left]
+    return out
 
 
 def complete(root: str, key: str) -> tuple[bool, str]:
@@ -2096,7 +2789,9 @@ def complete(root: str, key: str) -> tuple[bool, str]:
     lines = [f"{key} is DONE."]
     lines += scope_lines(root, task)
     if task.get("tier") == MATERIAL:
-        lines += [f"  verified: `{cmd}` passed on the final code" for cmd in read_plan(root, task)["verify"]]
+        plan = read_plan(root, task)
+        lines += [f"  verified: `{cmd}` passed on the final code" for cmd in scoped_verify(plan, scope_repo(root))]
+        lines += [f"  acceptance {r['id']}: {r['state']}" for r in acceptance_state(root, task, plan)]
         reviews = [r for r in task.get("reviews", []) if r.get("valid")]
         if reviews:
             lines.append(f"  reviewed: {reviews[-1].get('agent_type')} ({reviews[-1].get('agent_id')}), 0 MUST FIX")
@@ -2113,11 +2808,25 @@ def run_check(root: str, key: str, argv: list[str]) -> int:
     if not t:
         print(f"groundwork: no task {key} in {root}; nothing was run", file=sys.stderr)
         return 2
-    declared = next((v for v in (declared_commands(read_plan(root, t)) if t.get("change") else [])
-                     if _split(v) == argv), None)
+    plan = read_plan(root, t) if t.get("change") else None
+    repo = scope_repo(root)
+    declared = next((v for v in (declared_commands(plan, repo) if plan else []) if _split(v) == argv), None)
+    item = None if declared is not None or not plan else \
+        next((i for i in plan.get("acceptance", []) if i["cmd"] and _split(i["cmd"]) == argv), None)
+    elsewhere = None if declared or item or not plan else next(
+        (v for v in plan["verify"] if _split(v) == argv), None)
+    if item is not None and item["repo"] != repo:
+        elsewhere, item = item["cmd"], None
+    if argv and elsewhere is not None:
+        print(f"groundwork: `{elsewhere}` is declared for another repository's pull request, not for this checkout "
+              f"({repo or 'no origin'}); run it from that repository's checkout. Nothing was run or recorded",
+              file=sys.stderr)
+        return 2
+    if argv and item is not None:
+        return _run_acceptance(root, t, plan, item, argv)
     if not argv or declared is None:
-        print(f"groundwork: `{' '.join(argv)}` is not declared in {key}'s ## Verification; nothing was run or "
-              "recorded", file=sys.stderr)
+        print(f"groundwork: `{' '.join(argv)}` is not declared in {key}'s ## Verification or ## Acceptance; nothing "
+              "was run or recorded", file=sys.stderr)
         return 2
     try:
         rc = subprocess.run(argv).returncode
@@ -2238,7 +2947,21 @@ def evidence_summary(root: str, task: dict, plan: dict | None = None, state: dic
     state = state or evidence_state(root, task, plan)
     passed = sum(1 for v in state["verify"].values() if v == "passed")
     review = "none" if state["review"] is None else f"{state['review']} must-fix"
-    return f"verify {passed}/{len(state['verify'])} passed, review {review}"
+    return f"verify {passed}/{len(state['verify'])} passed, review {review}" + acceptance_part(root, task, plan)
+
+
+def acceptance_part(root: str, task: dict, plan: dict | None) -> str:
+    """`, accept 5/14 (1 observed, 1 waived, 2 pending, 5 left)` for the evidence line; empty when nothing applies."""
+    plan = plan or read_plan(root, task)
+    if plan.get("acceptance_none"):
+        return ", accept none (" + clip(plan["acceptance_none"], 60) + ")"
+    rows = acceptance_state(root, task, plan)
+    if not rows:
+        return ", accept not declared" if acceptance_gated(task, plan) else ""
+    s = acceptance_summary(rows)
+    parts = [f"{s[k]} {k}" for k in ("observed", "waived", "failed", "stale", "pending") if s[k]]
+    parts += [f"{s['untested']} left"] if s["untested"] else []
+    return f", accept {s['resolved']}/{s['total']}" + (f" ({', '.join(parts)})" if parts else "")
 
 
 def owner_action(root: str, task: dict) -> str:
@@ -2270,7 +2993,88 @@ def status_lines(root: str, task: dict) -> list[str]:
     if unknown:
         lines.append(f"  unknown runs: {len(unknown)} declared run(s) inside compound commands, not counted "
                      f"(use {task_cli()} check {task.get('key')} -- <command>)")
+    if task.get("tier") == MATERIAL and is_open(task) and task.get("change") and current_approval(task):
+        plan = read_plan(root, task)
+        if not acceptance_gated(task, plan):
+            lines.append("  acceptance gate: not active for this task (its plan was approved before schema 5); "
+                         "re-approve the plan to enable it")
     return lines
+
+
+def acceptance_lines(root: str, task: dict, plan: dict) -> list[str]:
+    """The acceptance table for `show`: id · stage · result · when (UTC) · source · what."""
+    rows = acceptance_state(root, task, plan)
+    out = []
+    for r in rows:
+        e = r["entry"] or {}
+        when = iso(e["ts"]) if e.get("ts") else "-"
+        src = {"runner": "command", "observe": "observed (manual)", "owner-cli": "waived by owner"}.get(
+            e.get("source"), "-")
+        why = f" — {r['why']}" if r["why"] else ""
+        out.append(f"  accept {r['id']} ({r.get('req') or '-'}) · {r['stage']} · {r['state']} · {when} · {src} · "
+                   f"{clip(r['title'], 70)}{why}")
+    return out
+
+
+def acceptance_json(root: str, task: dict, plan: dict | None) -> dict:
+    plan = plan or (read_plan(root, task) if task.get("change") else None)
+    rows = acceptance_state(root, task, plan) if plan else []
+    s = acceptance_summary(rows)
+    return {**s, "gated": bool(plan) and acceptance_gated(task, plan),
+            "declared": bool(plan and plan.get("acceptance_declared")),
+            "none": (plan or {}).get("acceptance_none"),
+            "items": [{"id": r["id"], "title": r["title"], "req": r.get("req", ""), "needs": r.get("needs", []),
+                       "stage": r["stage"], "repo": r["repo"], "kind": r["kind"],
+                       "state": r["state"], "why": r["why"], "ts": (r["entry"] or {}).get("ts"),
+                       "revision": (r["entry"] or {}).get("revision")} for r in rows]}
+
+
+def acceptance_report(root: str, task: dict) -> Path:
+    """Write ~/.claude/groundwork/reports/<KEY>-acceptance-<YYYY-MM-DD>.md: every item's expected outcome, result,
+    evidence, environment, revision and time; waivers with their provenance; outstanding items. Every value is
+    redacted; full command output is never stored, so it is never reported."""
+    plan = read_plan(root, task) if task.get("change") else {"acceptance": [], "outcomes": {"pr_repos": []}}
+    rows = acceptance_state(root, task, plan) if task.get("change") else []
+
+    def cell(v) -> str:
+        return redact(clip(str(v if v is not None else ""), 300)).replace("|", "\\|") or "-"
+    key = task["key"]
+    head = (git(root, "rev-parse", "HEAD") or "").strip()
+    lines = [f"# Acceptance report: {key}", "", f"Task: {cell(task.get('title'))}  ",
+             f"Status: {task.get('status')}" + (f" ({task.get('outcome')})" if task.get("outcome") else "") + "  ",
+             f"Change: {task.get('change') or '-'}  ", f"Repository: {plan.get('home') or scope_repo(root) or '-'}  ",
+             f"HEAD: {head or '-'}  ", f"Approval revision: {plan_revision(task, plan) or '-'}  ",
+             f"Generated: {iso(now())}", "", "## Pull requests", ""]
+    rbs = task.get("pr_readbacks", [])
+    for pr in task.get("prs", []):
+        rb = [r for r in rbs if r.get("repo") == pr.get("repo") and r.get("number") == pr.get("number")]
+        lines.append(f"- {pr.get('repo')}#{pr.get('number')} validated {str(pr.get('head'))[:12]}: " +
+                     (f"{rb[-1].get('state')} at {str(rb[-1].get('head'))[:12]}" if rb else "not read back"))
+    if not task.get("prs"):
+        lines.append("- none recorded")
+    lines += ["", "## Results", "", "| ID | Requirement | Item | Stage | Repo | Env | Method | Expected | Result | "
+              "Evidence | Revision | Time (UTC) |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        e = r["entry"] or {}
+        method = f"`{r['cmd']}`" if r["kind"] == "run" else f"observe: {r['observe']}"
+        result = r["state"] + (f" ({r['why']})" if r["why"] else "")
+        lines.append("| " + " | ".join(cell(v) for v in (
+            r["id"], r.get("req"), r["title"], r["stage"], r["repo"] or "home", r["env"], method, r["expect"] or "-", result,
+            e.get("evidence"), str(e.get("revision") or "")[:12], iso(e["ts"]) if e.get("ts") else "")) + " |")
+    if plan.get("acceptance_none"):
+        lines += ["", f"No acceptance tests: {cell(plan['acceptance_none'])}"]
+    lines += ["", "## Waivers", ""]
+    waived = [r for r in rows if r["state"] == "waived"]
+    lines += [f"- {r['id']}: {cell((r['entry'] or {}).get('reason'))} — by {cell((r['entry'] or {}).get('source'))}"
+              f", tty {cell((r['entry'] or {}).get('tty'))}, {iso((r['entry'] or {}).get('ts'))}, approval revision "
+              f"{cell((r['entry'] or {}).get('approval'))}" for r in waived] or ["- none"]
+    lines += ["", "## Outstanding", ""]
+    lines += [f"- {r['id']} ({cell(r['title'])}): {r['state']}" + (f" — {cell(r['why'])}" if r["why"] else "")
+              for r in rows if r["state"] not in RESOLVED] or ["- none"]
+    path = claude_dir() / "groundwork" / "reports" / f"{key}-acceptance-{datetime.now(timezone.utc):%Y-%m-%d}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+    return path
 
 
 def render(root: str, task: dict, detail: bool = False) -> str:
@@ -2298,6 +3102,7 @@ def render(root: str, task: dict, detail: bool = False) -> str:
     if plan:
         lines.append(f"  plan: {plan_rel(root, task)}/")
         lines += [f"  verify: `{cmd}` — {seen}" for cmd, seen in (state or evidence_state(root, task, plan))["verify"].items()]
+        lines += acceptance_lines(root, task, plan)
         lines += [f"  plan problem: {p}" for p in plan["problems"]]
     ev = task.get("evidence") or {}
     if task.get("reviews"):
@@ -2377,6 +3182,7 @@ def main(argv=None) -> int:
     s.add_argument("--all", action="store_true")
     s = sub.add_parser("status", help="open tasks, or one task's status and checkpoints")
     s.add_argument("key", nargs="?")
+    s.add_argument("--json", action="store_true", help="one task's status as JSON, with its acceptance block")
     s = sub.add_parser("show", help="one task in full")
     s.add_argument("key")
     s = sub.add_parser("intake", help="record a task from a description (normally done by the prompt hook)")
@@ -2394,6 +3200,17 @@ def main(argv=None) -> int:
                        "declared verification command and records its exit status")
     s.add_argument("key")
     s.add_argument("--external-done", action="store_true", help="the declared external step (PR merge) happened")
+    s.add_argument("--observe", metavar="ID", help="record an observation for an `observe:` acceptance item (runs "
+                   "nothing); needs --evidence")
+    s.add_argument("--evidence", metavar="TEXT", help="the observation's source (URL, log query, command and line) "
+                   "and what was seen")
+    s = sub.add_parser("waive", help="owner only, from the owner's own terminal: waive an acceptance item with a reason")
+    s.add_argument("key")
+    s.add_argument("item")
+    s.add_argument("reason", nargs="+")
+    s = sub.add_parser("acceptance-report", help="write the task's redacted acceptance report under "
+                       "groundwork/reports/")
+    s.add_argument("key")
     s = sub.add_parser("note-ref", help="record the task note that completion requires")
     s.add_argument("key")
     s.add_argument("path")
@@ -2456,6 +3273,14 @@ def main(argv=None) -> int:
         if not t:
             print(f"no task {key} in {root}", file=sys.stderr)
             return 1
+        if a.json:
+            plan = read_plan(root, t) if t.get("change") else None
+            print(json.dumps({"key": key, "title": t.get("title"), "tier": t.get("tier"), "status": t.get("status"),
+                              "outcome": t.get("outcome"), "phase": phase(root, t, plan),
+                              "tasks": {"done": plan["tasks_done"], "total": plan["tasks_total"]} if plan else None,
+                              "evidence": evidence_summary(root, t, plan), "next": next_action(root, t, plan),
+                              "acceptance": acceptance_json(root, t, plan)}, indent=2, sort_keys=True))
+            return 0
         print(render(root, t))
         print("\n".join(status_lines(root, t)))
         for name, ok in checkpoints(root, t):
@@ -2492,8 +3317,24 @@ def main(argv=None) -> int:
         ok, msg = complete(root, key)
     elif a.cmd == "cancel":
         ok, msg = cancel(root, key)
+    elif a.cmd == "check" and (a.observe or a.evidence):
+        if not (a.observe and a.evidence):
+            print("--observe ID and --evidence TEXT go together", file=sys.stderr)
+            return 2
+        ok, msg = observe(root, key, a.observe, a.evidence)
     elif a.cmd == "check":
         ok, msg = check(root, key, a.external_done)
+    elif a.cmd == "acceptance-report":
+        t = load_task(root, key)
+        if not t:
+            print(f"no task {key} in {root}", file=sys.stderr)
+            return 1
+        ok, msg = True, f"acceptance report written: {acceptance_report(root, t)}"
+    elif a.cmd == "waive":
+        if os.environ.get("CLAUDECODE"):
+            print("waive runs only in the owner's own terminal, not inside a Claude Code session", file=sys.stderr)
+            return 2
+        ok, msg = waive(root, key, a.item, " ".join(a.reason))
     elif a.cmd == "note-ref":
         ok, msg = set_note_ref(root, key, a.path)
     elif a.cmd == "approve":

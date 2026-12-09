@@ -224,6 +224,10 @@ Region us-central1, machine type e2-standard-4 (owner to confirm), short-lived i
 ## Verification
 
 - `python3 -m pytest tests -q`
+
+## Acceptance
+
+- none: the fixture has no runtime behaviour
 """
 PLAN_SPEC = """## ADDED Requirements
 
@@ -778,7 +782,8 @@ def test_archive_completes_and_recovery() -> None:
         e.prompt(repo, "COR-127: Migrate the orders database in GCP production")
         change4 = e.task(repo, "COR-127")["change"]
         plan4 = write_plan(repo, change4, "orders-db")
-        (plan4 / "design.md").write_text("## Verification\n\n- `psql -h db -c 'select 1'`\n")
+        (plan4 / "design.md").write_text("## Verification\n\n- `psql -h db -c 'select 1'`\n\n"
+                                         "## Acceptance\n\n- none: the fixture has no runtime behaviour\n")
         tick_all(plan4)
         e.approve(repo, "COR-127")
         ctx = context(e.ran(repo, "psql -h db -c 'select 1'"))

@@ -20,6 +20,10 @@ Owner-approved on 2026-12-06. They apply to every GW-3.0 milestone and are input
 10. Record avoidable test mistakes and unnecessary reruns as quality and efficiency findings.
 11. Report a test matrix with these columns: requirement, scenario, expected result, actual result, status and evidence reference.
 
+### Acceptance tests (3.0.0-rc.2)
+
+Code-level tests are `## Verification`. What only the running system can show is `## Acceptance` (format: `skills/plan/SKILL.md`). A `run:` result needs exit 0 and its `expect:` match; an `observe:` result needs a cited source and is labelled observed; a waiver is the owner's. Pending (waiting for a merge or a time) is never failed or done. Report acceptance results in the test matrix with their state, revision and evidence reference; `groundwork task acceptance-report <KEY>` writes them.
+
 ---
 
 ## Groundwork 2.1.0 (2026-09-28) — context engineering, capability resolution, Routines, setup capability configurator, ECC pinning

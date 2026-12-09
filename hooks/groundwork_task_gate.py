@@ -1470,18 +1470,57 @@ def pr_check(data: dict, ops: list) -> None:
                      f"Before the pull request, {task['key']} still needs:\n" +
                      "\n".join(f"  - {p}" for p in ([why] if why else []) + tree)))
         head_sha = (gt.git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}") or "").strip()
+        untracked = None
         if problems and not why and rev in ("HEAD", head_sha):
             tree_fp = gt.fingerprint(root, task)
+            untracked = untracked_only(root) if tree_fp != fp else None
             if tree_fp != fp and not gt.checks_problems(root, task, fp=tree_fp):
                 # The verified and reviewed change exists only in the working tree: its evidence stays current.
                 deny(f"Groundwork PR gate: {task['key']}'s checks and review passed for the working tree (fingerprint "
-                     f"{tree_fp}), but commit {rev[:12]} (fingerprint {fp}) does not contain that change yet. Commit (and push) "
-                     "first, then run `gh pr create`. The recorded evidence is current: do not re-run the checks or "
-                     "the review.")
+                     f"{tree_fp}), but commit {rev[:12]} (fingerprint {fp}) does not contain that change yet. " +
+                     (f"The difference is only untracked path(s): {_names(untracked)}. If they belong to the change, "
+                      "commit (and push) them, then run `gh pr create`; the recorded evidence is current, so do not "
+                      "re-run the checks or the review. If they are not part of the change, exclude them locally in "
+                      ".git/info/exclude (the fingerprint honours it); that changes the fingerprint, so re-run the "
+                      "declared checks and one fresh review." if untracked else
+                      "Commit (and push) first, then run `gh pr create`. The recorded evidence is current: do not "
+                      "re-run the checks or the review."))
         if problems:
             deny(f"Groundwork PR gate: {task['key']} cannot open a pull request for commit fingerprint {fp} yet:\n" +
                  "\n".join(f"  - {p}" for p in problems) +
-                 "\nCommit exactly what was verified and reviewed; the review's Reviewed: must equal that fingerprint.")
+                 "\nCommit exactly what was verified and reviewed; the review's Reviewed: must equal that fingerprint." +
+                 (f"\nThe working tree differs from the commit only by untracked path(s): {_names(untracked)}. " +
+                  UNTRACKED_REMEDY if untracked else ""))
+
+
+UNTRACKED_REMEDY = ("Either commit them (and push) so the pull request carries them, or, when they are not part of "
+                    "the change, exclude them locally in .git/info/exclude (the fingerprint honours it). Then re-run "
+                    "the declared checks and one fresh review, and run `gh pr create` again.")
+
+
+def _names(paths: list[str] | None, limit: int = 8) -> str:
+    paths = paths or []
+    return ", ".join(paths[:limit]) + (f" (+{len(paths) - limit} more)" if len(paths) > limit else "")
+
+
+def untracked_only(root: str) -> list[str] | None:
+    """The untracked, non-ignored paths when they are the working tree's only difference from HEAD (openspec/ and
+    generated caches aside, as in the fingerprint); None when a tracked file differs or git cannot tell."""
+    out = gt.git(root, "status", "--porcelain", "-z", "--untracked-files=all")
+    if out is None:
+        return None
+    found = []
+    for entry in out.split("\0"):
+        if not entry:
+            continue
+        code, rel = entry[:2], entry[3:]
+        if code != "??":
+            if rel.startswith("openspec/") or gt._generated(rel):
+                continue
+            return None
+        if not rel.startswith("openspec/") and not gt._generated(rel):
+            found.append(rel)
+    return found or None
 
 
 PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
@@ -2043,6 +2082,9 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
         if any(_task_cli(a) and "approve" in a[1:4] for a in (s["argv"], inner)):
             deny("Groundwork: `task approve` records the owner's approval; it runs only in the owner's own terminal. "
                  "Present the plan with ExitPlanMode and wait for the owner's answer.")
+        if any(_task_cli(a) and "waive" in a[1:4] for a in (s["argv"], inner)):
+            deny("Groundwork: `task waive` records the owner's waiver of an acceptance test; it runs only in the "
+                 "owner's own terminal. Report the open item and its evidence to the owner instead.")
     for _s, _argv, label in checked_segments(segs, cwd):
         if label:
             ask(f"{label}.")
@@ -2348,9 +2390,13 @@ def on_post(data: dict) -> None:
         # declares the same command (owner safeguard 1); sensitive operations invalidate every task's evidence.
         bound = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
         vtasks = [bound] if bound else []
-        plans = {t["key"]: (gt.declared_commands(gt.read_plan(root, t)) if evidence and t.get("change") else [])
-                 for t in vtasks}
-        declared = [toks for v in {v for vs in plans.values() for v in vs} if (toks := _norm_tokens(v))]
+        repo = gt.scope_repo(root)
+        read = {t["key"]: (gt.read_plan(root, t) if t.get("change") else None) for t in vtasks}
+        plans = {k: (gt.declared_commands(p, repo) if evidence and p else []) for k, p in read.items()}
+        # A declared acceptance command is a declared check, not an operation; its result is recorded only by the
+        # runner (`groundwork task check KEY -- CMD`), which also checks its expected output.
+        accepted = {v for p in read.values() if p for v in gt.acceptance_commands(p, repo)}
+        declared = [toks for v in {v for vs in plans.values() for v in vs} | accepted if (toks := _norm_tokens(v))]
         events = []
         for t in vtasks:
             for v in plans[t["key"]]:

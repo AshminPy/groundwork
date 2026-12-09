@@ -36,3 +36,7 @@ Run each command the task's plan declares under `## Verification` exactly as dec
 
 ## Done means verified
 Report what was tested → exact command → observed result → what it proves and what it does not. Code written is not done; tests passing is not deployed; deployed is not live-validated. A failing test, including a pre-existing one, makes the result partial: name it and show whether it fails on the base revision. What could not be validated is stated as RUNTIME VALIDATION REQUIRED. For a test-heavy change, give a matrix: requirement · scenario · expected · actual · status · evidence.
+
+## Recording acceptance tests
+Run a `run:` item only through the runner, from the checkout of the item's repository: `groundwork task check <KEY> -- <the expanded command>`. Its output passes through; it passes only when the exit status is 0 and the `expect:` pattern matches. Record an `observe:` item with `groundwork task check <KEY> --observe A<n> --evidence "<source: URL, log query or command and line> + what was seen>"`; it runs nothing and is labelled observed, never passed. A `post` item waits for the merge read-back and an `after:` item for its time: report them as pending, never as failed or done. Only the owner can waive an item (`groundwork task waive`, from their own terminal); never ask to work around one. `groundwork task acceptance-report <KEY>` writes the redacted report.
+
