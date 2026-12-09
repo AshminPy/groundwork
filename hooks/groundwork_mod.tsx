@@ -1,5 +1,6 @@
-// Groundwork Mod: a read-only task workflow pane. It shows the projection printed by
-// `groundwork task status --json` and never writes task records, evaluates completion or calls a model.
+// Groundwork Mod: a read-only task workflow pane (the projection printed by `groundwork task status --json`), the
+// opt-in model routing profile at agent.spawn (decided by `groundwork task routing`), and per-turn usage handed to
+// groundwork_telemetry.py. It never writes task records, evaluates completion or calls a model.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -41,10 +42,14 @@ const COLOR: Record<string, string> = {
 }
 
 let cli: string[] = []
+let telemetry: string[] = []
 let sessionCwd = ''
+let sessionId = ''
+let profile = 'baseline'
 let refreshing = false
 
-// The task CLI Groundwork installs: <config dir>/hooks/groundwork_tasks.py, run with the pinned interpreter.
+// The task CLI Groundwork installs: <config dir>/hooks/groundwork_tasks.py, run with the pinned interpreter; the
+// telemetry script sits beside it.
 async function locateCli($: EngineInterface): Promise<string[]> {
   const home = (await $.env.get('HOME')) || ''
   const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${home}/.claude`
@@ -57,17 +62,37 @@ async function locateCli($: EngineInterface): Promise<string[]> {
   } catch {
     // No pin: the interpreter on PATH.
   }
+  const tele = `${config}/hooks/groundwork_telemetry.py`
+  telemetry = (await $.fs.exists(tele)) ? [python, tele] : []
   return [python, script]
 }
 
-// Runs the status command outside rendering; keeps the last good projection when it fails.
+async function runJson($: EngineInterface, args: string[]): Promise<Record<string, unknown> | null> {
+  try {
+    const r = await $.process.run(args, { timeoutMs: 10_000 })
+    return r.exitCode === 0 ? (JSON.parse(r.stdout) as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+// Runs the status command outside rendering; keeps the last good projection when it fails. Never rejects: it is
+// also started without being awaited.
 async function refresh($: EngineInterface): Promise<void> {
+  try {
+    await refreshOnce($)
+  } catch {
+    // The engine went away (session end); nothing to show.
+  }
+}
+
+async function refreshOnce($: EngineInterface): Promise<void> {
   if (refreshing || cli.length === 0) return
   refreshing = true
   const at = await $.clock.now()
   try {
     const prev = await read($, snapshot)
-    const where = sessionCwd ? ['--cwd', sessionCwd] : []
+    const where = [...(sessionCwd ? ['--cwd', sessionCwd] : []), ...(!prev.pinned && sessionId ? ['--session', sessionId] : [])]
     const args = [...cli, 'status', ...(prev.pinned ? [prev.pinned] : []), '--json', ...where]
     const r = await $.process.run(args, { timeoutMs: 20_000 })
     if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.exitCode}`).trim().slice(0, 200))
@@ -79,8 +104,8 @@ async function refresh($: EngineInterface): Promise<void> {
     await update($, snapshot, s => ({ ...s, lastTry: at, error }))
   } finally {
     refreshing = false
-    await $.ui.invalidate('ui.render')
   }
+  await $.ui.invalidate('ui.render')
 }
 
 async function isOpen($: EngineInterface): Promise<boolean> {
@@ -99,6 +124,9 @@ export const register: Register = on => {
     const started = await next(e)
     cli = await locateCli($)
     sessionCwd = e.cwd || ''
+    sessionId = String((await $.session.id()) ?? '')
+    const routing = cli.length ? await runJson($, [...cli, 'routing', '--json']) : null
+    profile = routing && routing.profile === 'hybrid' ? 'hybrid' : 'baseline'
     await $.command.register({
       name: 'gw-status',
       description: 'Show the Groundwork task workflow pane (read-only)',
@@ -108,7 +136,7 @@ export const register: Register = on => {
     $.clock.every(REFRESH_MS, () => {
       void (async () => {
         if (await isOpen($)) await refresh($)
-      })()
+      })().catch(() => undefined)
     })
     await refresh($)
     const s = await read($, snapshot)
@@ -127,9 +155,46 @@ export const register: Register = on => {
     }
   })
 
+  // Routing: only under the hybrid profile; forks and the decision's exceptions keep the session's model. A failed
+  // decision leaves the spawn unchanged.
+  on('agent.spawn', async ($, e, next) => {
+    if (profile !== 'hybrid' || e.fork || cli.length === 0) return next(e)
+    const requested = String(e.model ?? '')
+    const decision = await runJson($, [...cli, 'routing', '--agent', e.subagentType, '--model', requested])
+    const model = decision && typeof decision.model === 'string' ? decision.model : ''
+    const started = await next(model ? { ...e, model } : e)
+    const record = {
+      session: sessionId,
+      tool_use_id: e.tool_use_id,
+      agent_id: started.agentId ?? '',
+      agent_type: e.subagentType,
+      requested,
+      decided: model || requested,
+      actual: started.model ?? '',
+    }
+    void $.process.run([...cli, 'routing', '--record', JSON.stringify(record)], { timeoutMs: 10_000 }).catch(() => undefined)
+    return started
+  })
+
   on('turn.complete', async ($, e, next) => {
     const out = await next(e)
-    if (await isOpen($)) void refresh($)
+    if (telemetry.length && e.usage) {
+      const u = e.usage
+      const payload = {
+        session: sessionId,
+        turn: e.turnId ?? '',
+        agent: e.agentId ?? '',
+        cwd: sessionCwd,
+        model: u.model ?? '',
+        input_tokens: u.input_tokens ?? 0,
+        output_tokens: u.output_tokens ?? 0,
+        cache_creation_input_tokens: u.cache_creation_input_tokens ?? 0,
+        cache_read_input_tokens: u.cache_read_input_tokens ?? 0,
+        duration_ms: Math.max(0, Math.round(e.durationMs ?? 0)),
+      }
+      void $.process.run([...telemetry, 'turn-usage', JSON.stringify(payload)], { timeoutMs: 10_000 }).catch(() => undefined)
+    }
+    if (await isOpen($).catch(() => false)) void refresh($)
     return out
   })
 

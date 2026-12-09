@@ -79,6 +79,16 @@ A session that records or resumes a task owns it (`session_bound` in the record)
 - **Legacy:** a session bound to several tasks before rc.2 keeps the rc.1 resolution (newest bound task) and gets a warning.
 - **Isolation:** a separate session or worktree isolates files and task records only, never credentials or cloud resources.
 
+## Subagent handover
+
+- **Assignment frame:** a subagent bound to a MATERIAL task (other than a reviewer) is told its task and the handover format at SubagentStart.
+- **Handover:** the agent ends with `HANDOVER RESULT` and one field per line: Status (completed, partial, blocked or failed), Step `N.M`, Deliverables, Files, Verification, Risks, Next.
+  - SubagentStop records it in `handovers[]`. A completed step becomes REPORTED COMPLETE, and a blocked step becomes BLOCKED with the agent's reason.
+  - Without the block, the outcome is `unknown`.
+  - The agent's verification is a report; only the declared checks are evidence.
+- **Step assignment:** an Agent prompt with a line `Step: N.M` starts that step for the agent type. Assigning a step that is already running or reported complete is warned, not refused.
+- **Follow-up:** a finished agent is messaged again only with `Follow-up: <reason>`; new work goes to a fresh agent. Reviewers are never resumed.
+
 ## Workflow tracker
 
 The task's workflow is its approved `tasks.md`: `## N. <phase>` headings and `- [ ] N.M <step>` lines (ids are stable). A step may end with `(repo: owner/name)`, `(after: N.M)` or `(owner)`; a backticked command links it to a declared check.

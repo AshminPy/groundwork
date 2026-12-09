@@ -1746,6 +1746,8 @@ def on_subagent_start(data: dict) -> None:
                f"read-backs, first-pass failures, note path) is in {packet}: read it and check it against the "
                "files. " if packet else "")
             + f"End with a REVIEW RESULT block: Verdict: approve|changes-required, Must-fix: N, Reviewed: {fp}."))
+    elif task.get("tier") == gt.MATERIAL:
+        add_context("SubagentStart", gt.assignment_frame(task))
 
 
 def take_pending_notes(data: dict) -> None:
@@ -1765,8 +1767,15 @@ def on_subagent_stop(data: dict) -> None:
     if not text and data.get("agent_transcript_path"):
         text = agent_text_from_transcript(str(data["agent_transcript_path"]))
     note = capture_review(data, text, "SubagentStop")
-    task = gt.bound_task(gt.repo_root(data.get("cwd") or os.getcwd()) or "", "", str(data.get("agent_id") or "")) \
-        if note else None
+    agent_id, agent_type = str(data.get("agent_id") or ""), str(data.get("agent_type") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd()) or ""
+    task = gt.bound_task(root, "", agent_id) if root and agent_id else None
+    if task and not note and gt.agent_record(task, agent_id) and agent_type not in gt.reviewer_types() \
+            and not parse_review_result(text):
+        h = gt.record_handover(root, task["key"], agent_id, agent_type, text)
+        note = gt.handover_note(task["key"], h)
+    if not note:
+        task = None
     if task:  # SubagentStop output cannot carry context to the main session
         gt.update_task(gt.repo_root(data.get("cwd") or os.getcwd()), task["key"],
                        lambda t: t.setdefault("pending_notes", []).append(note))
@@ -2294,7 +2303,19 @@ def on_pre(data: dict) -> None:
         if root and gt.is_recorded_reviewer(root, target):
             deny("Groundwork: each review round needs a fresh reviewer; a resumed reviewer's report is not counted. "
                  "Dispatch a fresh groundwork:reviewer for the next round instead of messaging this one.")
+        message = ti.get("message")
+        if root and target and gt.stopped_agent(root, target) and not (
+                isinstance(message, str) and gt.FOLLOW_UP.match(message)):
+            deny(f"Groundwork: agent {target} has finished and handed over. Resume it only for a real follow-up: start "
+                 "the message with 'Follow-up: <reason>'; for new work dispatch a fresh agent.")
         return
+    agent_note = ""
+    if tool in ("Agent", "Task") and not data.get("agent_id"):
+        root = gt.repo_root(cwd)
+        task = gt.bound_task(root, str(data.get("session_id") or "")) if root else None
+        if task and task.get("tier") == gt.MATERIAL:
+            agent_note = gt.assign_step(root, task, str(ti.get("prompt") or ""),
+                                        str(ti.get("subagent_type") or "general-purpose"))
     if tool == "ExitPlanMode":
         try:
             plan_gate(data)
@@ -2321,6 +2342,8 @@ def on_pre(data: dict) -> None:
             check_command(ti["command"], cwd, str(data.get("transcript_path") or ""))
         elif tool == "PowerShell" and isinstance(ti.get("command"), str):
             ask("PowerShell commands are not parsed, so Groundwork cannot tell what this one does.")
+        if agent_note:
+            add_context("PreToolUse", f"[Groundwork] {agent_note}")
     except SystemExit:
         raise
     except Exception as exc:

@@ -187,6 +187,16 @@ def _task_for(cwd: str, session_id: str):
     return gt, root, task
 
 
+def count_compaction(data: dict) -> None:
+    """PreCompact: one compaction against the session's task (C7); never blocks or fails the hook."""
+    try:
+        gt, root, task = _task_for(str(data.get("cwd") or ""), str(data.get("session_id") or ""))
+        if task is not None:
+            gt.record_compaction(root, task["key"], str(data.get("session_id") or ""), str(data.get("trigger") or ""))
+    except Exception as exc:
+        print(f"Groundwork brief: compaction not counted ({type(exc).__name__})", file=sys.stderr)
+
+
 def task_facts(cwd: str, session_id: str) -> list:
     """Task state recorded in the snapshot as data (M3 decision 6). Gates read only the ledger, never these lines."""
     try:
@@ -499,6 +509,7 @@ def main() -> None:
             sys.exit(0)
         event = str(data.get("hook_event_name") or "")
         if event == "PreCompact":
+            count_compaction(data)
             refresh(str(data.get("cwd") or ""), str(data.get("session_id") or ""), "PreCompact", [])
         elif event == "Stop":
             on_stop(data)

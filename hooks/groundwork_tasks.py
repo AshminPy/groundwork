@@ -718,7 +718,7 @@ def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows:
         "state": OPEN, "created_at": now(), "blockers": [],
         "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
         "status": PLANNING, "repo": repo_identity(root), "sessions": [session_id] if session_id else [],
-        "session_bound": bool(session_id),
+        "session_bound": bool(session_id), "compactions": [],
     }
     if follows:
         task["follows"] = follows["key"]
@@ -2074,7 +2074,9 @@ def task_metrics(task: dict) -> dict:
             "first_pass": {"verification": v(sum(1 for e in fp if e.get("kind") == "verification")),
                            "review": v(sum(1 for e in fp if e.get("kind") == "review"))},
             "prs": v(len(task.get("prs", []))),
-            "owner_prompts_after_approval": dict(unknown), "compactions": dict(unknown), "tokens": dict(unknown)}
+            "owner_prompts_after_approval": dict(unknown),
+            "compactions": v(len(task["compactions"])) if isinstance(task.get("compactions"), list) else dict(unknown),
+            "tokens": v(usage, "turn_usage") if (usage := turn_usage_totals(task)) else dict(unknown)}
 
 
 def record_task_metrics(root: str, key: str) -> None:
@@ -3269,10 +3271,232 @@ def record_step(root: str, task: dict, step: str, action: str, reason: str = "",
             cp.update(state="done", ended=ts, started=cp.get("started") or ts)
         else:
             cp.update(state="blocked", reason=clip(reason, 200), ended=None)
+        if agent:
+            cp["agent"] = clip(agent, 80)
         cps[step] = cp
         add_history(t, "step", f"{step} {action}" + (f": {clip(reason, 120)}" if reason else ""))
     update_task(root, task["key"], apply)
     return None
+
+
+# Subagent handover (C5): the assignment frame, the HANDOVER RESULT block and step assignment.
+HANDOVER_FIELDS = ("status", "step", "deliverables", "files", "verification", "risks", "next")
+HANDOVER_STATES = ("completed", "partial", "blocked", "failed")
+HANDOVER_LINE = re.compile(r"^\s*[-*]?\s*\**\s*([A-Za-z]+)\s*\**\s*:\s*\**\s*(.*?)\s*$")
+ASSIGNED_STEP = re.compile(r"(?im)^\s*\**\s*Step\s*\**\s*:\s*(\d{1,3}\.\d{1,3})\b")
+FOLLOW_UP = re.compile(r"^\s*Follow-up:\s*\S.{2,}", re.DOTALL)
+
+
+def parse_handover(text: str) -> dict | None:
+    """The last HANDOVER RESULT block of an agent's final message, or None when it has none."""
+    i = (text or "").rfind("HANDOVER RESULT")
+    if i < 0:
+        return None
+    out: dict = {}
+    for line in text[i + len("HANDOVER RESULT"):].splitlines()[:40]:
+        m = HANDOVER_LINE.match(line)
+        if m and m.group(1).lower() in HANDOVER_FIELDS:
+            out.setdefault(m.group(1).lower(), clip(m.group(2), 400))
+    word = ((out.get("status") or "").lower().split() or [""])[0].strip(".,;")
+    out["status"] = word if word in HANDOVER_STATES else "unknown"
+    m = re.match(r"(\d{1,3}\.\d{1,3})\b", out.get("step") or "")
+    out["step"] = m.group(1) if m else ""
+    return out
+
+
+def assignment_frame(task: dict) -> str:
+    return (f"[Groundwork] You work on {task['key']} ({clip(task.get('title'), 80)}) for the main session. Do only "
+            "the assignment you were given. End your final message with a HANDOVER RESULT block, one field per line: "
+            "Status: completed|partial|blocked|failed; Step: N.M (the tasks.md step, if the assignment names one); "
+            "Deliverables; Files; Verification (commands run and their results); Risks; Next. Your verification is "
+            "a report: the task's declared checks decide.")
+
+
+def record_handover(root: str, key: str, agent_id: str, agent_type: str, text: str) -> dict:
+    """SubagentStop of a bound non-reviewer agent: its handover (or `unknown` without a block), its step checkpoint."""
+    parsed = parse_handover(text)
+    h = dict(parsed or {"status": "unknown", "step": ""})
+    h.update(agent_id=agent_id, agent_type=clip(agent_type, 80), ts=now(), block=parsed is not None)
+
+    def apply(t):
+        t.setdefault("handovers", []).append(h)
+        a = agent_record(t, agent_id)
+        if a is not None:
+            a["stopped"] = h["ts"]
+        add_history(t, "handover", f"{agent_type} {agent_id}: {h['status']}" + (f" step {h['step']}" if h["step"]
+                                                                                 else ""))
+    update_task(root, key, apply)
+    if h["step"] and h["status"] in ("completed", "blocked"):
+        reason = h.get("risks") or h.get("next") or "reported blocked by the agent"
+        why = record_step(root, load_task(root, key), h["step"], "done" if h["status"] == "completed" else "block",
+                          reason, agent_type)
+        if why:
+            h["step_error"] = why
+    return h
+
+
+def handover_note(key: str, h: dict) -> str:
+    who = f"{h.get('agent_type') or 'agent'} {h.get('agent_id')}"
+    if not h.get("block"):
+        return (f"[Groundwork] {key}: {who} finished without a HANDOVER RESULT block; its outcome is unknown. Check "
+                "its work before relying on it.")
+    step = f", step {h['step']}" if h.get("step") else ""
+    err = f" ({h['step_error']})" if h.get("step_error") else ""
+    return (f"[Groundwork] {key}: {who} handover: {h['status']}{step}{err}. Its verification is a report; the "
+            "declared checks decide.")
+
+
+def stopped_agent(root: str, agent_id: str) -> dict | None:
+    """The record of a finished agent of any task in this repository, or None."""
+    for t in load_tasks(root):
+        a = agent_record(t, agent_id)
+        if a and a.get("stopped"):
+            return a
+    return None
+
+
+def assign_step(root: str, task: dict, prompt: str, agent_type: str) -> str:
+    """PreToolUse Agent: a prompt naming `Step: N.M` starts that step for the agent type. Returns a note for the main
+    session (an unknown step, or a duplicate assignment), else ''."""
+    m = ASSIGNED_STEP.search(prompt or "")
+    if not m:
+        return ""
+    step = m.group(1)
+    cp = (task.get("steps") or {}).get(step) or {}
+    dup = ""
+    if cp.get("state") in ("running", "done"):
+        who = f" by {cp['agent']}" if cp.get("agent") else ""
+        dup = (f"step {step} is already {'running' if cp['state'] == 'running' else 'reported complete'}{who}: a "
+               "second agent duplicates that work unless this is a deliberate redo.")
+    why = record_step(root, task, step, "start", "", agent_type)
+    return why or dup
+
+
+# Model routing (C6): opt-in profile; reviewers, forks and critical agents always keep the session's model.
+ROUTING_VERSION = 1
+ROUTING_PROFILES = ("baseline", "hybrid")
+HYBRID_MODEL = "sonnet"
+CRITICAL_AGENT = re.compile(r"review|secur|architect|plan|audit", re.IGNORECASE)
+SMALLER_MODEL = re.compile(r"haiku|sonnet", re.IGNORECASE)
+ROUTING_FIELDS = ("session", "tool_use_id", "agent_id", "agent_type", "requested", "decided", "actual", "fork")
+
+
+def routing_profile() -> tuple[str, str]:
+    """(profile, source): GROUNDWORK_ROUTING_PROFILE, else <config>/groundwork/routing.json, else baseline."""
+    raw, source = os.environ.get("GROUNDWORK_ROUTING_PROFILE", ""), "env GROUNDWORK_ROUTING_PROFILE"
+    if not raw:
+        source = "groundwork/routing.json"
+        try:
+            raw = str(json.loads((claude_dir() / "groundwork" / "routing.json").read_text()).get("profile") or "")
+        except (OSError, ValueError, AttributeError):
+            raw, source = "", "default"
+    raw = raw.strip().lower()
+    if raw in ROUTING_PROFILES:
+        return raw, source
+    return "baseline", (f"{source} (invalid {raw!r}: baseline)" if raw else "default")
+
+
+def routing_decision(profile: str, agent_type: str, fork: bool = False, model: str = "") -> dict:
+    """The model a spawned agent gets under the profile: {"model": name or None (unchanged), "reason"}."""
+    if profile != "hybrid":
+        return {"model": None, "reason": "baseline profile: the session's model"}
+    if fork:
+        return {"model": None, "reason": "a fork keeps the session's model"}
+    if agent_type in reviewer_types() or CRITICAL_AGENT.search(agent_type or ""):
+        return {"model": None, "reason": "a critical agent keeps the session's model"}
+    if SMALLER_MODEL.search(model or ""):
+        return {"model": None, "reason": "already on a smaller model"}
+    return {"model": HYBRID_MODEL, "reason": "hybrid profile: routine agent"}
+
+
+def record_spawn_routing(rec: dict) -> None:
+    out = {k: clip(str(rec[k]), 120) for k in ROUTING_FIELDS if rec.get(k) not in (None, "")}
+    out.update(ts=now(), profile=routing_profile()[0])
+    path = claude_dir() / "groundwork" / "telemetry" / "routing.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(out, sort_keys=True) + "\n")
+
+
+def routing_main(argv: list) -> int:
+    p = argparse.ArgumentParser(prog="groundwork task routing", description="model routing profile (read-only "
+                                "unless --record): the profile, a per-spawn decision, or a spawn record")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--agent", metavar="TYPE")
+    p.add_argument("--model", default="")
+    p.add_argument("--fork", action="store_true")
+    p.add_argument("--record", metavar="JSON")
+    a = p.parse_args(argv)
+    profile, source = routing_profile()
+    if a.record is not None:
+        try:
+            rec = json.loads(a.record)
+            if not isinstance(rec, dict):
+                raise ValueError("not an object")
+        except ValueError as exc:
+            print(f"routing --record: {exc}", file=sys.stderr)
+            return 2
+        record_spawn_routing(rec)
+        print(json.dumps({"recorded": True}))
+        return 0
+    if a.agent is not None:
+        print(json.dumps({"version": ROUTING_VERSION, "profile": profile,
+                          **routing_decision(profile, a.agent, a.fork, a.model)}))
+        return 0
+    print(json.dumps({"version": ROUTING_VERSION, "profile": profile, "source": source, "hybrid_model": HYBRID_MODEL,
+                      "critical": "reviewer types, forks, and agent types matching " + CRITICAL_AGENT.pattern},
+                     sort_keys=True))
+    return 0
+
+
+# Usage (C7): per-turn totals written by the Mod through groundwork_telemetry.py; compactions per task.
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+USAGE_TAIL = 8 * 1024 * 1024
+
+
+def turn_usage_path() -> Path:
+    return claude_dir() / "groundwork" / "telemetry" / "turn_usage.jsonl"
+
+
+def turn_usage_totals(task: dict) -> dict | None:
+    """Token totals of the turns of the task's sessions while it was open, each turn id once; None when none were
+    recorded (UNKNOWN). Context occupancy is not usage and is never added in."""
+    sessions = set(task.get("sessions") or [])
+    path = turn_usage_path()
+    if not sessions or not path.is_file():
+        return None
+    start = float(task.get("created_at") or 0)
+    end = float(task.get("completed_at") or now()) + 60
+    with open(path, "rb") as fh:
+        fh.seek(max(0, path.stat().st_size - USAGE_TAIL))
+        lines = fh.read().decode("utf-8", "replace").splitlines()
+    seen, tot, turns, models = set(), {f: 0 for f in TOKEN_FIELDS}, 0, set()
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or r.get("kind", "turn") != "turn" or r.get("session") not in sessions:
+            continue
+        if not start <= float(r.get("ts_epoch") or 0) <= end:
+            continue
+        ident = (r.get("session"), r.get("turn"))
+        if r.get("turn") and ident in seen:
+            continue
+        seen.add(ident)
+        turns += 1
+        for f in TOKEN_FIELDS:
+            tot[f] += int(r.get(f) or 0)
+        if r.get("model"):
+            models.add(str(r["model"]))
+    return {"turns": turns, **tot, "models": sorted(models)} if turns else None
+
+
+def record_compaction(root: str, key: str, session_id: str, trigger: str) -> None:
+    def apply(t):
+        t.setdefault("compactions", []).append({"ts": now(), "session": session_id, "trigger": clip(trigger, 20)})
+    update_task(root, key, apply)
 
 
 def status_json(root: str, task: dict) -> dict:
@@ -3307,8 +3531,8 @@ def status_json(root: str, task: dict) -> dict:
 
 
 def task_usage(task: dict) -> dict | None:
-    """Measured usage for the task, or None (UNKNOWN) when nothing measured it."""
-    return None
+    """Turn usage of the task's sessions (None = UNKNOWN)."""
+    return turn_usage_totals(task)
 
 
 def step_lines(tree: list[dict]) -> list[str]:
@@ -3418,6 +3642,8 @@ def _all_roots() -> list[str]:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["routing"]:
+        return routing_main(argv[1:])
     if argv[:1] == ["check"] and "--" in argv:
         head, cmd = argv[:argv.index("--")], argv[argv.index("--") + 1:]
         root = repo_root(os.getcwd())
@@ -3478,6 +3704,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
+    sub.add_parser("routing", help="model routing profile: --json, --agent TYPE [--model M] [--fork], --record JSON",
+                   add_help=False)
     sub.add_parser("vaults", help="read-only: the configured note vaults and the vaults Obsidian has registered")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")

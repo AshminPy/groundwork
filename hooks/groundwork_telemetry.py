@@ -88,6 +88,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -504,6 +505,10 @@ def build_tool_record(data: dict, event: str) -> dict:
         record["mcp_server"] = server
     if event == "PostToolUseFailure" and data.get("is_interrupt") is True:
         record["interrupted"] = True   # an abort, not an error the tool reported (hooks docs)
+    key = _task_key(data)
+    if key:
+        record["task"] = key
+    record.update(_model_fields(data))
     return record
 
 
@@ -545,6 +550,8 @@ def build_record(data: dict, text: str) -> dict:
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "session_id": data.get("session_id") or "unknown",
         "prompt_id": data.get("prompt_id") or "unknown",
+        **({"task": key} if (key := _task_key(data)) else {}),
+        **_model_fields(data),
         "harness": "Groundwork",
         "harness_version": harness_version(),
         "cwd_hash": hashlib.sha256(cwd.encode()).hexdigest()[:12],
@@ -575,6 +582,155 @@ def build_record(data: dict, text: str) -> dict:
     }
 
 
+def _task_key(data: dict):
+    """The key of the task bound to this session or agent in the call's repository, or None."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(str(data.get("cwd") or os.getcwd()))
+        t = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+        return t["key"] if t else None
+    except Exception:
+        return None
+
+
+def _model_fields(data: dict) -> dict:
+    """model and effort, only when the hook payload carries them (otherwise UNKNOWN: absent)."""
+    out = {}
+    m = data.get("model")
+    m = m.get("id") or m.get("display_name") if isinstance(m, dict) else m
+    if isinstance(m, str) and m.strip():
+        out["model"] = m.strip()[:80]
+    eff = data.get("effort")
+    eff = eff.get("level") if isinstance(eff, dict) else eff
+    if isinstance(eff, str) and eff.strip():
+        out["effort"] = eff.strip()[:20]
+    return out
+
+
+def default_turn_usage_path() -> Path:
+    return default_path().parent / "turn_usage.jsonl"
+
+
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def record_turn_usage(raw: str) -> int:
+    """`turn-usage JSON` (the Mod, at turn.complete): one record per turn id. Step usage is refused: turn totals
+    already include it."""
+    try:
+        p = json.loads(raw)
+        if not isinstance(p, dict):
+            raise ValueError("not an object")
+    except ValueError as exc:
+        print(f"turn-usage: {exc}", file=sys.stderr)
+        return 2
+    if p.get("kind", "turn") != "turn":
+        print("turn-usage: only turn totals are recorded (step usage would be counted twice)", file=sys.stderr)
+        return 2
+    counts = {}
+    for f in USAGE_FIELDS:
+        v = p.get(f, 0)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            print(f"turn-usage: {f} must be a non-negative integer", file=sys.stderr)
+            return 2
+        counts[f] = v
+    session, turn = str(p.get("session") or "unknown")[:64], str(p.get("turn") or "")[:80]
+    path = default_turn_usage_path()
+    if turn and path.is_file():
+        with open(path, "rb") as fh:
+            fh.seek(max(0, path.stat().st_size - 256 * 1024))
+            for line in fh.read().decode("utf-8", "replace").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("session") == session and r.get("turn") == turn:
+                    print("duplicate turn: not recorded")
+                    return 0
+    rec = {"schema": 1, "kind": "turn", "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+           "ts_epoch": round(time.time(), 3), "session": session, "turn": turn, **counts}
+    if p.get("agent"):
+        rec["agent"] = str(p["agent"])[:64]
+    if isinstance(p.get("model"), str) and p["model"]:
+        rec["model"] = p["model"][:80]
+    if isinstance(p.get("duration_ms"), int) and p["duration_ms"] >= 0:
+        rec["duration_ms"] = p["duration_ms"]
+    key = _task_key({"cwd": p.get("cwd") or "", "session_id": session})
+    if key:
+        rec["task"] = key
+    _append_record(path, rec)
+    print("recorded")
+    return 0
+
+
+def _config_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+
+
+def compaction_window() -> dict:
+    """Where the auto-compaction window comes from: the environment, then settings.json modelSettings, else the
+    client default (value unknown here)."""
+    env = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+    if env:
+        return {"value": env, "source": "env CLAUDE_CODE_AUTO_COMPACT_WINDOW"}
+    try:
+        settings = json.loads((_config_dir() / "settings.json").read_text())
+    except (OSError, ValueError):
+        settings = {}
+    found = [(m, (s or {}).get("autoCompactWindow")) for m, s in ((settings or {}).get("modelSettings") or {}).items()
+             if isinstance(s, dict) and s.get("autoCompactWindow") is not None]
+    if found:
+        return {"value": found[0][1], "source": "; ".join(f"settings.json modelSettings.{m}.autoCompactWindow"
+                                                          for m, _ in found)}
+    return {"value": None, "source": "client default (not set; the client decides the window)"}
+
+
+def inventory(cwd: str) -> dict:
+    """Read-only inventory of what loads into context and what telemetry holds."""
+    cfg = _config_dir()
+    files = []
+
+    def add(p: Path, kind: str):
+        if p.is_file():
+            files.append({"path": str(p), "kind": kind, "bytes": p.stat().st_size})
+    add(cfg / "CLAUDE.md", "global instructions")
+    for p in sorted((cfg / "rules").rglob("*.md")) if (cfg / "rules").is_dir() else []:
+        add(p, "rule")
+    try:
+        root = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        root = ""
+    if root:
+        add(Path(root) / "CLAUDE.md", "project instructions")
+        add(Path(root) / ".claude" / "CLAUDE.md", "project instructions")
+    skills = [p for base in (cfg / "skills", cfg / "groundwork" / "plugin" / "skills") if base.is_dir()
+              for p in base.rglob("SKILL.md")]
+    tele = [{"name": p.name, "bytes": p.stat().st_size} for p in sorted(default_path().parent.glob("*.jsonl"))]
+    total = sum(f["bytes"] for f in files)
+    return {"version": 1, "config_dir": str(cfg), "files": files, "skills": len(skills),
+            "instruction_bytes": total, "instruction_tokens_estimate": total // 4,
+            "token_estimate_method": "estimate: bytes / 4 (not a tokenizer count)",
+            "compaction_window": compaction_window(), "telemetry_files": tele}
+
+
+def inventory_main(argv: list) -> int:
+    inv = inventory(os.getcwd())
+    if "--json" in argv:
+        print(json.dumps(inv, indent=2))
+        return 0
+    print(f"Groundwork context inventory ({inv['config_dir']})")
+    for f in inv["files"]:
+        print(f"  {f['bytes']:>8} B  {f['kind']:<20} {f['path']}")
+    print(f"  instructions: {inv['instruction_bytes']} B, about {inv['instruction_tokens_estimate']} tokens "
+          f"({inv['token_estimate_method']}); skills: {inv['skills']}")
+    cw = inv["compaction_window"]
+    print(f"  compaction window: {cw['value'] if cw['value'] is not None else 'unknown'} (source: {cw['source']})")
+    for t in inv["telemetry_files"]:
+        print(f"  telemetry {t['name']}: {t['bytes']} B")
+    return 0
+
+
 def _append_record(path: Path, record: dict) -> None:
     """Shared owner-only append used by both the per-turn and per-tool-call records — one
     permission model, one place that can get it wrong."""
@@ -585,8 +741,12 @@ def _append_record(path: Path, record: dict) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["inventory"]:
+        sys.exit(inventory_main(sys.argv[2:]))
     if os.environ.get("GROUNDWORK_TELEMETRY", "").lower() == "off":
         sys.exit(0)
+    if sys.argv[1:2] == ["turn-usage"]:
+        sys.exit(record_turn_usage(sys.argv[2] if len(sys.argv) > 2 else ""))
     try:
         data = json.load(sys.stdin)
     except ValueError:

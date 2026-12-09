@@ -48,13 +48,13 @@ Remaining:
 
 ## 4. Phase 4 — C5 handover, C7 telemetry, C6 routing profile
 
-- [ ] 4.1 `tests/test_subagent_handover.py` first: assignment frame injected for bound agents; `HANDOVER RESULT` parsed into `handovers[]`; missing block → unknown; `SendMessage` to a completed agent denied without `Follow-up:` reason; duplicate step assignment warned; reviewer freshness unchanged (AC13, AC14)
-- [ ] 4.2 Implement C5 in `on_subagent_start` / `on_subagent_stop` / gate SendMessage branch
-- [ ] 4.3 `tests/test_usage_telemetry.py` first: task attribution; model/effort recorded only when present; compaction count; `turn_usage` dedup by turn id; turn totals not summed with steps; occupancy separate; missing → UNKNOWN (AC17)
-- [ ] 4.4 Implement C7 in `groundwork_telemetry.py`, `task_metrics`, the Mod `turn.complete` writer, and the read-only `groundwork telemetry inventory` report
-- [ ] 4.5 C6 `routing.profile` (`baseline` default, `hybrid` opt-in): Mod `agent.spawn` model override for non-critical agents only; reviewer, forks and critical agents untouched; requested vs actual recorded; tests that routing never changes permissions, approvals, review or validation (AC15, AC16)
+- [x] 4.1 `tests/test_subagent_handover.py` first: assignment frame injected for bound agents; `HANDOVER RESULT` parsed into `handovers[]`; missing block → unknown; `SendMessage` to a completed agent denied without `Follow-up:` reason; duplicate step assignment warned; reviewer freshness unchanged (AC13, AC14)
+- [x] 4.2 Implement C5 in `on_subagent_start` / `on_subagent_stop` / gate SendMessage branch
+- [x] 4.3 `tests/test_usage_telemetry.py` first: task attribution; model/effort recorded only when present; compaction count; `turn_usage` dedup by turn id; turn totals not summed with steps; occupancy separate; missing → UNKNOWN (AC17)
+- [x] 4.4 Implement C7 in `groundwork_telemetry.py`, `task_metrics`, the Mod `turn.complete` writer, and the read-only `groundwork telemetry inventory` report
+- [x] 4.5 C6 `routing.profile` (`baseline` default, `hybrid` opt-in): Mod `agent.spawn` model override for non-critical agents only; reviewer, forks and critical agents untouched; requested vs actual recorded; tests that routing never changes permissions, approvals, review or validation (AC15, AC16)
 - [ ] 4.6 Isolated-profile comparison of `hybrid` vs Opus-medium baseline on the same fixture tasks; report only, default unchanged
-- [ ] 4.7 Docs: `docs/CONTEXT-ENGINEERING.md` (compaction window source and precedence), routing profile, handover contract
+- [x] 4.7 Docs: `docs/CONTEXT-ENGINEERING.md` (compaction window source and precedence), routing profile, handover contract
 
 ## 5. Phase 5 — Integrated validation and release
 
@@ -78,6 +78,7 @@ Remaining:
 - `python3 tests/test_subagent_handover.py`
 - `python3 tests/test_usage_telemetry.py`
 - `claude plugin validate .`
+- `claude plugin test .`
 - `openspec validate gw-2-groundwork-3-0-0-rc --strict`
 
 ## Acceptance

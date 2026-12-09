@@ -67,6 +67,8 @@ INSTALLED_COPILOT_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_copilot.p
 # `task` is the same kind of pass-through to the task ledger (openspec/changes/add-task-lifecycle-gate/). It lives in
 # hooks/ because the task gate hook imports it as a sibling module; one installed copy serves both.
 INSTALLED_TASKS_PY = CLAUDE_DIR / "hooks" / "groundwork_tasks.py"
+# `telemetry` passes through to the installed telemetry hook script: `inventory [--json]` (read-only).
+INSTALLED_TELEMETRY_PY = CLAUDE_DIR / "hooks" / "groundwork_telemetry.py"
 
 
 def _read_version() -> str | None:
@@ -170,6 +172,16 @@ def cmd_copilot(extra_argv: list[str]) -> int:
     return result.returncode
 
 
+def cmd_telemetry(extra_argv: list[str]) -> int:
+    if extra_argv[:1] != ["inventory"]:
+        print("usage: groundwork telemetry inventory [--json]", file=sys.stderr)
+        return 2
+    if not INSTALLED_TELEMETRY_PY.is_file():
+        print(f"groundwork: {INSTALLED_TELEMETRY_PY} is not installed (re-run install.sh)", file=sys.stderr)
+        return 1
+    return subprocess.run([sys.executable, str(INSTALLED_TELEMETRY_PY), *extra_argv]).returncode
+
+
 def cmd_task(extra_argv: list[str]) -> int:
     if not INSTALLED_TASKS_PY.exists():
         print(f"task: {INSTALLED_TASKS_PY} not found — is Groundwork installed? "
@@ -234,6 +246,11 @@ def build_parser() -> argparse.ArgumentParser:
         add_help=False,
     )
     sub.add_parser(
+        "telemetry",
+        help="read-only context inventory and compaction window source (see 'groundwork telemetry inventory')",
+        add_help=False,
+    )
+    sub.add_parser(
         "task",
         help="engineering task tracking: list/show/complete/cancel/block (see 'groundwork task --help')",
         add_help=False,
@@ -249,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
     # build_parser()).
     if argv and argv[0] == "integrations":
         return cmd_integrations(argv[1:])
+    if argv and argv[0] == "telemetry":
+        return cmd_telemetry(argv[1:])
     if argv and argv[0] == "update":
         return cmd_update(argv[1:])
     if argv and argv[0] == "rollback":
