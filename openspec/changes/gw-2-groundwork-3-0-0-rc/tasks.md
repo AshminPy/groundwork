@@ -111,8 +111,7 @@ Remaining:
 - A9 The tracker shows completed, active, remaining and blocked work accurately
   - req: AC09
   - env: isolated profile, client 2.1.316
-  - observe: pane screenshot compared with `groundwork task status GW-2 --json` at the same time
-  - observe: in a Desktop session started in a folder with one open MATERIAL task and linked to none, `/gw-status` shows no task; after `continue KEY` in that session the pane shows that task
+  - observe: pane screenshot compared with `groundwork task status GW-2 --json` at the same time; and in a Desktop session started in a folder with one open MATERIAL task and linked to none, `/gw-status` shows no task; after `continue KEY` in that session the pane shows that task
 - A10 Progress survives compaction, restart and session recovery
   - req: AC10
   - env: isolated profile
