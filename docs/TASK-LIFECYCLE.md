@@ -68,6 +68,17 @@ groundwork task step COR-123 2.1 start                          # step checkpoin
 groundwork task acceptance-report COR-123                       # redacted report under ~/.claude/groundwork/reports/
 ```
 
+## One task per session
+
+A session that records or resumes a task owns it (`session_bound` in the record).
+- **Blocked:** a prompt in that session naming another ticket as its work, or asking for new tracked work, is blocked (UserPromptSubmit `decision: "block"`). The message names the owned task and the command that starts a new session: `cd <repo> && claude "<request>"`, or a new Desktop session.
+- **Passes:** questions, corrections, continuations and investigations of the owned task. Another key that is only referenced (`as part of COR-1; COR-2 has the sizing`) creates no task.
+- **After completion:** new work goes to a new session; housekeeping of the finished task (`archive the COR-1 change`) passes.
+- **Recovery:** a fresh session resumes a task when the prompt names its key with a continuation (`continue COR-1`).
+- **Attribution:** tools resolve the session's own task, so one session cannot use another task's approval or evidence.
+- **Legacy:** a session bound to several tasks before rc.2 keeps the rc.1 resolution (newest bound task) and gets a warning.
+- **Isolation:** a separate session or worktree isolates files and task records only, never credentials or cloud resources.
+
 ## Workflow tracker
 
 The task's workflow is its approved `tasks.md`: `## N. <phase>` headings and `- [ ] N.M <step>` lines (ids are stable). A step may end with `(repo: owner/name)`, `(after: N.M)` or `(owner)`; a backticked command links it to a declared check.

@@ -395,6 +395,7 @@ def test_plan_check() -> None:
         check("a subagent's ExitPlanMode is not checked or recorded", out is None
               and (e.task(repo, "COR-395").get("plan_presented") or {}).get("tool_use_id") != "toolu_ag", str(out))
 
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(repo, "COR-396: deploy a GoldenGate VM in AWS with terraform")
         r = denied(plan_call(e, repo, "# a plan\n", "toolu_2"))
         check("two open MATERIAL tasks and the plan names neither -> denied before the dialog, keys listed",
@@ -466,8 +467,9 @@ def test_standard_and_worktrees() -> None:
               "not bound to any task" in denied(out), str(out))
 
         # an agent of unapproved task A cannot write under approved task B
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(a, "COR-340: deploy a Memorystore instance in GCP")
-        e.hook({"hook_event_name": "SubagentStart", "cwd": str(a), "session_id": "s1", "agent_id": "implA",
+        e.hook({"hook_event_name": "SubagentStart", "cwd": str(a), "session_id": e.session, "agent_id": "implA",
                 "agent_type": "general-purpose"})
         out = write(e, b, agent_id="implA")
         check("negative: unapproved task A's agent writing in approved task B's repository is denied",

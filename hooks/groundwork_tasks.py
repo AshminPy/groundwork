@@ -596,6 +596,38 @@ def ensure_openspec_change(root: str, change: str) -> str:
     return "not created: " + clip((r.stderr or r.stdout or "openspec new change failed").strip(), 200)
 
 
+def session_owner(root: str, session_id: str) -> tuple[dict | None, list[dict]]:
+    """The task a session owns, and the open tasks of a legacy session bound to several.
+
+    A session owns the one open task it is bound to, else the task it last closed. Only a task recorded with
+    `session_bound` (rc.2 and later) is enforced; a session bound to several open tasks before rc.2 owns none and
+    keeps the rc.1 resolution (newest bound task)."""
+    if not session_id:
+        return None, []
+    mine = [t for t in load_tasks(root) if session_id in t.get("sessions", [])]
+    opened = [t for t in mine if is_open(t)]
+    if len(opened) > 1:
+        return None, opened
+    if opened:
+        owner = opened[0]
+    elif mine:
+        owner = max(mine, key=lambda t: float(t.get("completed_at") or t.get("updated_at") or t.get("created_at") or 0))
+    else:
+        return None, []
+    return (owner if owner.get("session_bound") else None), []
+
+
+def new_session_reason(root: str, owner: dict, text: str) -> str:
+    """The UserPromptSubmit block reason for work that belongs in its own session."""
+    request = clip(" ".join((text or "").split()), 300)
+    state = "is bound to" if is_open(owner) else "finished"
+    return (f"This session {state} {owner['key']} ({clip(owner.get('title'), 80)}): one engineering task per "
+            f"session. Start a new session for this request: in a new terminal, cd {shlex.quote(root)} and run "
+            f"claude {shlex.quote(request)} - or open a new Desktop session and paste the request. Questions, "
+            f"corrections and continuations of {owner['key']} stay here. A separate session or worktree isolates "
+            "files and task records only, never credentials or cloud resources.")
+
+
 def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     """Classify a prompt and record a task when it is engineering work. Never blocks anything.
 
@@ -607,6 +639,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if cls is None and (text or "").strip()[:1] in ("/", "<", "!"):
         return None
     existing = [t for t in (load_task(root, k) for k in find_keys(text or "")) if t]
+    owner, legacy = session_owner(root, session_id)
     is_task = bool(cls) and cls["kind"] == "task"
     # Which key the work is for (follow-up tickets name the old ticket too, in any order): a new key that starts the
     # prompt or heads a clause; else an open key; else a closed key that starts the prompt or heads a clause (a fresh
@@ -620,6 +653,10 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         closed = [k for k in cls["keys"] if known[k] and k not in opened]
         primary = next((k for k in new if work_key(text, k)), None) or next(iter(opened), None) or \
             next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
+    if owner and primary and primary != owner["key"] and owner["key"] in cls["keys"]:
+        # Work that names the session's own task: the other keys are references and create nothing.
+        return {"action": "existing", "tasks": [owner] + [t for t in existing if t["key"] != owner["key"]],
+                "root": root, "owner": owner, "legacy": legacy}
     current = load_task(root, primary) if primary else None
     if current and not is_open(current):
         # Work already continuing a closed ticket under its own key is that open task.
@@ -627,6 +664,10 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         if successor:
             primary, current = successor["key"], successor
             existing = [successor] + [t for t in existing if t["key"] != successor["key"]]
+    if owner and is_task and current and current["key"] != owner["key"] and work_key(text, primary) \
+            and cls.get("action") and not housekeeping(text):
+        return {"action": "refused", "owner": owner, "root": root, "tasks": [],
+                "reason": new_session_reason(root, owner, text)}
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action"):
         return _escalate(root, current, cls, text)
@@ -636,19 +677,27 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text) and not continuation(text, current)
     if not is_task or (current and not reopen):
-        return {"action": "existing", "tasks": existing, "root": root} if existing else None
+        if existing or legacy:
+            return {"action": "existing", "tasks": existing, "root": root, "owner": owner, "legacy": legacy}
+        return None
     if cls["tier"] == STANDARD and not cls["keys"]:
         return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
     if not cls["keys"]:
         # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision).
         active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
+        if owner and is_open(owner):
+            active = [owner]
         if active:
-            return {"action": "existing", "tasks": active, "root": root, "suppressed": True}
+            return {"action": "existing", "tasks": active, "root": root, "suppressed": True, "owner": owner,
+                    "legacy": legacy}
         # Otherwise a keyless reminder, duplicate or continuation of a task this session closed is not new work.
         closed = [t for t in load_tasks(root) if not is_open(t) and session_id and session_id in t.get("sessions", [])
                   and continuation(text, t)]
         if closed:
             return {"action": "existing", "tasks": [closed[-1]], "root": root}
+    if owner:
+        return {"action": "refused", "owner": owner, "root": root, "tasks": [],
+                "reason": new_session_reason(root, owner, text)}
     with locked(root):
         follows = current if current and reopen else None
         key = next_gw_key(root) if follows or not primary else primary
@@ -669,6 +718,7 @@ def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows:
         "state": OPEN, "created_at": now(), "blockers": [],
         "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
         "status": PLANNING, "repo": repo_identity(root), "sessions": [session_id] if session_id else [],
+        "session_bound": bool(session_id),
     }
     if follows:
         task["follows"] = follows["key"]

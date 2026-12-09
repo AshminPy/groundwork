@@ -173,6 +173,7 @@ def test_cross_repo_scoping() -> None:
         # a declared repo with zero checks of its own is refused, never an empty passing set
         repo_a2 = make_repo(tmp, "home-a2")
         ready_task(e, tmp, repo_a2, "COR-701", outcome=f"- pr: merged\n- pr: {sb}", acceptance="- none: fixture")
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(repo_b, "COR-701: deploy a GoldenGate VM in GCP with terraform")
         left = problems_at(e, repo_b, "COR-701")
         check("filtering bypass: a declared repo with zero declared checks is refused",

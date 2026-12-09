@@ -653,6 +653,7 @@ def test_status_and_metrics() -> None:
               and rec["owner_prompts_after_approval"]["source"] == "unknown"
               and rec["elapsed_s"]["source"] == "ledger", json.dumps(rec))
 
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(repo, "COR-591: deploy a GoldenGate VM in GCP with terraform")
         e.cli(repo, "block", "COR-591", "waiting for the owner", "--partial")
         out = e.cli(repo, "status", "COR-591").stdout
@@ -660,6 +661,7 @@ def test_status_and_metrics() -> None:
         rec = [json.loads(x) for x in (e.cfg / "groundwork" / "telemetry" / "task_metrics.jsonl").read_text().splitlines()]
         check("metrics: BLOCKED with PARTIAL is recorded with its outcome",
               any(x["key"] == "COR-591" and x["status"] == "BLOCKED" and x["outcome"] == "PARTIAL" for x in rec))
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(repo, "COR-592: deploy a GoldenGate VM in GCP with terraform")
         out = e.cli(repo, "status", "COR-592").stdout
         check("status: open task in planning asks the owner to approve the plan",

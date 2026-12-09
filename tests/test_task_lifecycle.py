@@ -83,6 +83,13 @@ class Env:
         self.env = {**os.environ, **GIT_ENV, "CLAUDE_CONFIG_DIR": str(self.cfg), **self.vault_env}
         self.env.pop("GROUNDWORK_TASK_GATE", None)
         self.env.pop("CLAUDECODE", None)  # the CLI runs as the owner's terminal; Claude's shell is tested explicitly
+        self.session = "s1"  # the Claude Code session the hooks report; new_session() models a fresh one
+        self.sessions = 1
+
+    def new_session(self) -> str:
+        self.sessions += 1
+        self.session = f"s{self.sessions}"
+        return self.session
 
     def hook(self, payload: dict, extra_env: dict | None = None) -> dict | None:
         r = subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
@@ -95,17 +102,18 @@ class Env:
                               timeout=120, env=self.env)
 
     def prompt(self, repo: Path, text: str):
-        return self.hook({"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": "s1", "prompt": text})
+        return self.hook({"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": self.session,
+                          "prompt": text})
 
     def pre(self, repo: Path, tool: str, tool_input: dict, **extra):
-        return self.hook({"hook_event_name": "PreToolUse", "cwd": str(repo), "session_id": "s1", "tool_name": tool,
-                          "tool_input": tool_input, **extra})
+        return self.hook({"hook_event_name": "PreToolUse", "cwd": str(repo), "session_id": self.session,
+                          "tool_name": tool, "tool_input": tool_input, **extra})
 
     def bash(self, repo: Path, command: str):
         return self.pre(repo, "Bash", {"command": command})
 
     def post(self, repo: Path, tool: str, tool_input: dict, event: str = "PostToolUse", **extra):
-        return self.hook({"hook_event_name": event, "cwd": str(repo), "session_id": "s1", "tool_name": tool,
+        return self.hook({"hook_event_name": event, "cwd": str(repo), "session_id": self.session, "tool_name": tool,
                           "tool_input": tool_input, **extra})
 
     def ran(self, repo: Path, command: str, ok: bool = True, **tool_input):
@@ -114,7 +122,7 @@ class Env:
         return self.post(repo, "Bash", {"command": command, **tool_input}, event="PostToolUseFailure", error="Exit code 1")
 
     def reviewed(self, repo: Path, text: str, agent_type: str = "groundwork:reviewer", fingerprint: str | None = None,
-                 session: str = "s1"):
+                 session: str | None = None):
         """A reviewer subagent as Claude Code reports it: SubagentStart, then SubagentStop with its final message.
         A REVIEW RESULT block without `Reviewed:` gets the current fingerprint (or the one given)."""
         self.agents = getattr(self, "agents", 0) + 1
@@ -122,19 +130,21 @@ class Env:
         if "REVIEW RESULT" in text and "Reviewed:" not in text:
             fp = fingerprint or self._with_cfg(lambda: gt.fingerprint(gt.repo_root(repo), {}))
             text = text.rstrip("\n") + f"\nReviewed:  {fp}\n"
-        base = {"cwd": str(repo), "session_id": session, "agent_id": agent_id, "agent_type": agent_type}
+        base = {"cwd": str(repo), "session_id": session or self.session, "agent_id": agent_id,
+                "agent_type": agent_type}
         self.hook({"hook_event_name": "SubagentStart", **base})
         self.hook({"hook_event_name": "SubagentStop", **base, "last_assistant_message": text, "stop_hook_active": False})
         # the review note reaches the main session with its next tool result
         return self.post(repo, "Read", {"file_path": str(repo / "README.md")})
 
-    def approve(self, repo: Path, key: str, session: str = "s1", plan: str | None = None):
+    def approve(self, repo: Path, key: str, session: str | None = None, plan: str | None = None):
         """The owner approves the plan in Plan mode, as Claude Code reports it: PreToolUse of ExitPlanMode in Plan mode
         (the dialog is shown), then PostToolUse of the same call after the owner's answer, out of Plan mode."""
         plan = plan or f"# Plan for {key}\n\nImplement the change."
         self.calls = getattr(self, "calls", 0) + 1
         call = f"toolu_plan{self.calls:04d}"
-        base = {"cwd": str(repo), "session_id": session, "tool_name": "ExitPlanMode", "tool_input": {"plan": plan},
+        base = {"cwd": str(repo), "session_id": session or self.session, "tool_name": "ExitPlanMode",
+                "tool_input": {"plan": plan},
                 "tool_use_id": call}
         pre = self.hook({"hook_event_name": "PreToolUse", **base, "permission_mode": "plan"})
         if pre and (pre.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
@@ -757,6 +767,7 @@ def test_archive_completes_and_recovery() -> None:
         out = e.cli(repo, "complete", "COR-124")
         check("an archived task completes on its evidence", out.returncode == 0, out.stdout + out.stderr)
 
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(repo, "COR-125: Deploy a GoldenGate VM in GCP.")
         change2 = e.task(repo, "COR-125")["change"]
         tick_all(write_plan(repo, change2, "goldengate-vm"))
@@ -771,6 +782,7 @@ def test_archive_completes_and_recovery() -> None:
         ctx = context(e.prompt(repo, "Archive the COR-125 OpenSpec change the native way."))
         check("live run: housekeeping on a finished task does not reopen it",
               e.task(repo, "COR-125")["state"] == "complete" and not e.ledgers("COR-125.closed-*.json"), ctx[:200])
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         ctx = context(e.prompt(repo, "COR-125: change of plan, deploy a second GoldenGate VM in europe-west1"))
         t = e.task(repo, "GW-1") or {}
         check("live run: a follow-up on a closed ticket keeps its title and gets a change name unused by the archive",
@@ -779,6 +791,7 @@ def test_archive_completes_and_recovery() -> None:
               and (t.get("change") == f"{change2}-2" and (repo / "openspec" / "changes" / f"{change2}-2").is_dir()
                    or not HAS_OPENSPEC), str(t))
         e.cli(repo, "cancel", "GW-1")
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(repo, "COR-127: Migrate the orders database in GCP production")
         change4 = e.task(repo, "COR-127")["change"]
         plan4 = write_plan(repo, change4, "orders-db")
@@ -794,6 +807,7 @@ def test_archive_completes_and_recovery() -> None:
               "recorded as PASSED" in ctx and "sensitive operation recorded" not in ctx and out.returncode == 0,
               ctx + out.stdout + out.stderr)
         if HAS_OPENSPEC:
+            e.new_session()  # independent work starts in a fresh session (one task per session)
             e.prompt(repo, "COR-126: Deploy a Memorystore cache in GCP production")
             change3 = e.task(repo, "COR-126")["change"]
             tick_all(write_plan(repo, change3, "memorystore"))
@@ -843,6 +857,7 @@ def test_closed_task_identity() -> None:
                   ctx[:300])
         check("a continuation of a DONE task shows it as DONE", "COR-300" in ctx and "DONE" in ctx, ctx[:300])
 
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         ctx = context(e.prompt(repo, "COR-300: change of plan, deploy a second GoldenGate VM in europe-west1"))
         new = e.task(repo, "GW-1") or {}
         check("explicit new work on a DONE ticket keeps the DONE record and its evidence",
@@ -900,6 +915,7 @@ def test_closed_task_identity() -> None:
             ctx = context(e.prompt(repo, text))
             check(f"{label} after DONE creates no replacement task and leaves GW-1 DONE",
                   not e.ledgers("GW-2.json") and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         ctx = context(e.prompt(repo, "Deploy a Memcached cluster to the production GCP project"))
         check("new keyless MATERIAL work after DONE is still recorded as a new task",
               len(e.ledgers("GW-2.json")) == 1 and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
@@ -930,6 +946,7 @@ def test_tracking_and_boundaries() -> None:
         check("STANDARD completes on request", out.returncode == 0 and e.task(a, "COR-200")["state"] == "complete", out.stdout + out.stderr)
 
         # ---- escalation
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(a, "COR-201: rename the helper module")
         ctx = context(e.prompt(a, "COR-201: now deploy it to the production GKE cluster"))
         t = e.task(a, "COR-201")
@@ -938,6 +955,7 @@ def test_tracking_and_boundaries() -> None:
 
         # ---- keyless MATERIAL with nothing open -> GW key
         e.cli(a, "cancel", "COR-201")
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(a, "Deploy a Redis cache to the production GCP project")
         check("keyless MATERIAL work gets a GW key", len(e.ledgers("GW-1.json")) == 1)
         e.cli(a, "cancel", "GW-1")
@@ -945,6 +963,7 @@ def test_tracking_and_boundaries() -> None:
         # ---- cancel and reopen
         out = e.cli(a, "cancel", "COR-201")
         check("cancel twice says so", out.returncode == 1 and "already cancelled" in out.stderr, out.stderr)
+        e.new_session()  # independent work starts in a fresh session (one task per session)
         ctx = context(e.prompt(a, "COR-201: redo it in europe-west1 and deploy it to production"))
         follow = next((t for t in e._with_cfg(lambda: gt.load_tasks(gt.repo_root(a))) if t.get("follows") == "COR-201"), {})
         check("new work on a closed key opens a fresh task under a new key; the old record is kept",

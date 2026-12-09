@@ -1991,10 +1991,19 @@ def on_prompt(data: dict) -> None:
             add_context("UserPromptSubmit", "[Groundwork] " + directive)
         return
     root = res["root"]
+    if res["action"] == "refused":
+        emit({"decision": "block", "reason": res["reason"]})
+    owner = res.get("owner")
     for t in res.get("tasks") or []:
-        if t and sid and sid not in t.get("sessions", []):
+        # A session that owns a task is bound to nothing else; an unowned session resumes the tasks it names.
+        if t and sid and sid not in t.get("sessions", []) and (not owner or t["key"] == owner["key"]):
             gt.bind_session(root, t["key"], sid)
     lead_line = f"[Groundwork] {directive}\n" if directive else ""
+    if res.get("legacy"):
+        keys = ", ".join(t["key"] for t in res["legacy"])
+        newest = max(res["legacy"], key=lambda t: float(t.get("created_at", 0)))["key"]
+        lead_line += (f"[Groundwork] This session is bound to several tasks from before rc.2 ({keys}); the newest, "
+                      f"{newest}, governs its tools (rc.1 resolution). Start a new session for each further task.\n")
     if res["action"] == "created":
         t = res["tasks"][0]
         if t.get("tier") == gt.MATERIAL:

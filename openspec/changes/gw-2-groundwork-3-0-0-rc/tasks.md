@@ -33,10 +33,10 @@ Remaining:
 
 ## 2. Phase 2 — C3 one task per session
 
-- [ ] 2.1 `tests/test_task_session.py` first: unrelated request blocked in a bound session; a second key named as work blocked; a key only referenced creates no task; questions and continuations pass; recovery binding by key + continuation; legacy multi-bound session keeps rc.1 resolution with a warning; PreToolUse cannot use another task's approval or evidence (AC07, AC08)
-- [ ] 2.2 `session_owner` in the record; `intake`/`on_prompt` block via UserPromptSubmit `decision: "block"` with the new-session action (`claude "<request>"` or a new Desktop session)
-- [ ] 2.3 `bound_task` resolves the session owner's task; gate attribution uses it
-- [ ] 2.4 Docs: one task per session, worktrees isolate files only
+- [x] 2.1 `tests/test_task_session.py` first: unrelated request blocked in a bound session; a second key named as work blocked; a key only referenced creates no task; questions and continuations pass; recovery binding by key + continuation; legacy multi-bound session keeps rc.1 resolution with a warning; PreToolUse cannot use another task's approval or evidence (AC07, AC08)
+- [x] 2.2 `session_bound` in the record, `session_owner()` derives the owned task; `intake`/`on_prompt` block via UserPromptSubmit `decision: "block"` with the new-session action (`claude "<request>"` or a new Desktop session)
+- [x] 2.3 `bound_task` resolves the session owner's task; gate attribution uses it
+- [x] 2.4 Docs: one task per session, worktrees isolate files only
 
 ## 3. Phase 3 — C4 workflow tracker
 
