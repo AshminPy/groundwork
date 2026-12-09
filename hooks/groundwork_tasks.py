@@ -3664,7 +3664,8 @@ def main(argv=None) -> int:
     s.add_argument("key", nargs="?")
     s.add_argument("--json", action="store_true", help="the versioned read-only status projection of KEY (without "
                    "KEY: of the task this worktree or --session is bound to)")
-    s.add_argument("--session", metavar="ID", help="with --json and no KEY: the task bound to this session")
+    s.add_argument("--session", metavar="ID", help="with --json and no KEY: the open task linked to this session "
+                   "(no fallback to this worktree's task)")
     s.add_argument("--cwd", metavar="DIR", help="resolve the repository from DIR instead of the working directory")
     s = sub.add_parser("step", help="record a workflow step checkpoint: start, done or block (with a reason)")
     s.add_argument("key")
@@ -3763,7 +3764,11 @@ def main(argv=None) -> int:
         print("not inside a git repository: tasks are recorded per repository", file=sys.stderr)
         return 2
     if a.cmd == "status" and a.json and not a.key:
-        t = bound_task(root, a.session or "")
+        if a.session:
+            mine = [x for x in open_tasks(root) if a.session in x.get("sessions", [])]
+            t = max(mine, key=lambda x: float(x.get("created_at", 0)), default=None)
+        else:
+            t = bound_task(root)
         if not t:
             print(f"no task bound to this worktree{' or session' if a.session else ''} in {root}", file=sys.stderr)
             return 1

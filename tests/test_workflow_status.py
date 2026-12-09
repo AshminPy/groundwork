@@ -177,6 +177,19 @@ def test_terminal_fallback_and_mod() -> None:
         out = e.cli(repo, "status", "COR-901").stdout
         check("`status KEY` prints the step tree", "1.1" in out and "RUNNING" in out and "2.2" in out
               and "WAITING" in out, out)
+        unlinked = e.cli(repo, "status", "--json", "--session", "s-other")
+        check("`status --json --session` shows no task for a session not linked to one, even with one open here",
+              unlinked.returncode == 1 and "COR-901" not in unlinked.stdout, unlinked.stdout + unlinked.stderr)
+        e.hook({"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": "s-other",
+                "prompt": "continue COR-901"})
+        linked = e.cli(repo, "status", "--json", "--session", "s-other")
+        check("after `continue COR-901` the same session shows COR-901",
+              linked.returncode == 0 and json.loads(linked.stdout or "{}").get("key") == "COR-901",
+              linked.stdout + linked.stderr)
+        folder = e.cli(repo, "status", "--json")
+        check("without --session, `status --json` still shows this worktree's one open task",
+              folder.returncode == 0 and json.loads(folder.stdout or "{}").get("key") == "COR-901",
+              folder.stdout + folder.stderr)
         hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())
         mods = hooks.get("modules", [])
         check("hooks.json registers the Groundwork Mod module", any(m.endswith("groundwork_mod.tsx") for m in mods),

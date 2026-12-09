@@ -52,11 +52,11 @@ const PROJECTION = {
   updated: '',
 }
 
-type World = { calls: string[][]; opened: string[]; failStatus: boolean; root: string }
+type World = { calls: string[][]; opened: string[]; failStatus: boolean; root: string; projection: object }
 
 function world(on: On, opts: { profile?: string; decision?: string | null } = {}): World {
   mock.store(on, {})
-  const w: World = { calls: [], opened: [], failStatus: false, root: '/work/repo' }
+  const w: World = { calls: [], opened: [], failStatus: false, root: '/work/repo', projection: PROJECTION }
   on('env.get', ($, e) => ({ value: e.name === 'CLAUDE_CONFIG_DIR' ? '/cfg' : e.name === 'HOME' ? '/home/u' : undefined }))
   on('fs.exists', () => ({ value: true }))
   on('fs.read', () => ({ value: '/usr/bin/python3\n' }))
@@ -79,7 +79,7 @@ function world(on: On, opts: { profile?: string; decision?: string | null } = {}
     const tail = args.slice(2)
     if (tail[0] === 'status') {
       if (w.failStatus) return { value: { exitCode: 1, stdout: '', stderr: 'ledger unreadable' } }
-      return { value: { exitCode: 0, stdout: JSON.stringify(PROJECTION), stderr: '' } }
+      return { value: { exitCode: 0, stdout: JSON.stringify(w.projection), stderr: '' } }
     }
     if (tail[0] === 'routing' && tail[1] === '--json')
       return { value: { exitCode: 0, stdout: JSON.stringify({ version: 1, profile: opts.profile ?? 'baseline' }), stderr: '' } }
@@ -91,6 +91,25 @@ function world(on: On, opts: { profile?: string; decision?: string | null } = {}
 }
 
 describe('groundwork mod', () => {
+  test('a done step shows a full check; a check-proven one also says verified', async ($, on) => {
+    const w = world(on)
+    const step = (id: string, state: string) => ({ id, title: `step ${id}`, state, why: '', repo: '', agent: '' })
+    const steps = [{ id: '1', title: 'Build', state: 'RUNNING', steps: [step('1.1', 'REPORTED COMPLETE'), step('1.2', 'VERIFIED'), step('1.3', 'PENDING')] }]
+    w.projection = { ...PROJECTION, steps }
+    await $.session.start(session)
+    const ui = await $.ui.mount({
+      plugin: 'groundwork',
+      component: 'Pane',
+      requestId: 'groundwork-task',
+      surface: 'desktop',
+      props: { title: 'Groundwork', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+    })
+    expect((await ui.find({ type: 'Text', text: /1\.1/ }))?.text).toBe('  ✓ 1.1 step 1.1')
+    expect((await ui.find({ type: 'Text', text: /1\.2/ }))?.text).toBe('  ✓ 1.2 step 1.2 · verified')
+    expect((await ui.find({ type: 'Text', text: /1\.3/ }))?.text).toBe('  ○ 1.3 step 1.3')
+    await ui.unmount()
+  })
+
   test('asks for the task in the folder the session is in now, not the one it started in', async ($, on) => {
     const w = world(on)
     w.root = '/work/repo'

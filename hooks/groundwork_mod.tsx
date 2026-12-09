@@ -22,7 +22,7 @@ const collapsed = atom({ plugin: 'groundwork', key: 'collapsed' } as const, [] a
 const GLYPH: Record<string, string> = {
   PENDING: '○',
   RUNNING: '●',
-  'REPORTED COMPLETE': '◐',
+  'REPORTED COMPLETE': '✓',
   VERIFIED: '✓',
   FAILED: '✗',
   STALE: '↺',
@@ -264,6 +264,7 @@ export const register: Register = on => {
                     {GLYPH[st.state] || '?'} {st.id} {st.title}
                     {st.repo ? ` [${st.repo}]` : ''}
                     {st.agent ? ` · ${st.agent}` : ''}
+                    {st.state === 'VERIFIED' ? ' · verified' : ''}
                     {st.why && st.state !== 'REPORTED COMPLETE' && st.state !== 'VERIFIED' ? ` — ${st.why}` : ''}
                   </Text>
                 ))}
