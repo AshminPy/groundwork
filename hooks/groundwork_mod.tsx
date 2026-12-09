@@ -87,6 +87,15 @@ async function refresh($: EngineInterface): Promise<void> {
   }
 }
 
+// The session's project folder now: a desktop session starts in a temporary folder and is moved into its project.
+async function currentCwd($: EngineInterface): Promise<string> {
+  try {
+    return String((await $.session.root()) || sessionCwd)
+  } catch {
+    return sessionCwd
+  }
+}
+
 async function refreshOnce($: EngineInterface): Promise<void> {
   if (refreshing || cli.length === 0) return
   refreshing = true
@@ -94,7 +103,8 @@ async function refreshOnce($: EngineInterface): Promise<void> {
   try {
     at = await $.clock.now()
     const prev = await read($, snapshot)
-    const where = [...(sessionCwd ? ['--cwd', sessionCwd] : []), ...(!prev.pinned && sessionId ? ['--session', sessionId] : [])]
+    const cwd = await currentCwd($)
+    const where = [...(cwd ? ['--cwd', cwd] : []), ...(!prev.pinned && sessionId ? ['--session', sessionId] : [])]
     const args = [...cli, 'status', ...(prev.pinned ? [prev.pinned] : []), '--json', ...where]
     const r = await $.process.run(args, { timeoutMs: 20_000 })
     if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.exitCode}`).trim().slice(0, 200))
@@ -188,7 +198,7 @@ export const register: Register = on => {
         session: sessionId,
         turn: e.turnId ?? '',
         agent: e.agentId ?? '',
-        cwd: sessionCwd,
+        cwd: await currentCwd($),
         model: u.model ?? '',
         input_tokens: u.input_tokens ?? 0,
         output_tokens: u.output_tokens ?? 0,

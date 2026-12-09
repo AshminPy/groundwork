@@ -52,16 +52,17 @@ const PROJECTION = {
   updated: '',
 }
 
-type World = { calls: string[][]; opened: string[]; failStatus: boolean }
+type World = { calls: string[][]; opened: string[]; failStatus: boolean; root: string }
 
 function world(on: On, opts: { profile?: string; decision?: string | null } = {}): World {
   mock.store(on, {})
-  const w: World = { calls: [], opened: [], failStatus: false }
+  const w: World = { calls: [], opened: [], failStatus: false, root: '/work/repo' }
   on('env.get', ($, e) => ({ value: e.name === 'CLAUDE_CONFIG_DIR' ? '/cfg' : e.name === 'HOME' ? '/home/u' : undefined }))
   on('fs.exists', () => ({ value: true }))
   on('fs.read', () => ({ value: '/usr/bin/python3\n' }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'S1' }))
+  on('session.root', () => ({ value: w.root }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('ui.panes', () => ({ value: w.opened.map(id => ({ id })) }))
   on('ui.open', ($, e) => {
@@ -90,6 +91,19 @@ function world(on: On, opts: { profile?: string; decision?: string | null } = {}
 }
 
 describe('groundwork mod', () => {
+  test('asks for the task in the folder the session is in now, not the one it started in', async ($, on) => {
+    const w = world(on)
+    w.root = '/work/repo'
+    await $.session.start({ ...session, cwd: '/home/u/.claude/spares/spare-X' })
+    const cwdOf = (c: string[]) => c[c.indexOf('--cwd') + 1]
+    const first = w.calls.filter(c => c[2] === 'status').at(-1) ?? []
+    expect(cwdOf(first)).toBe('/work/repo')
+    w.root = '/work/other'
+    await $.command.run(run(''))
+    const later = w.calls.filter(c => c[2] === 'status').at(-1) ?? []
+    expect(cwdOf(later)).toBe('/work/other')
+  })
+
   test('opens the pane on a bound task and keeps the last good projection', async ($, on) => {
     const w = world(on)
     await $.session.start(session)
