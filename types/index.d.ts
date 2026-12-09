@@ -53,7 +53,7 @@ declare module 'claude-code' {
   interface PluginState {
     groundwork: {
       status: Snapshot
-      collapsed: string[]
+      toggled: string[]
     }
   }
 }

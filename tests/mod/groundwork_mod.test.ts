@@ -91,22 +91,44 @@ function world(on: On, opts: { profile?: string; decision?: string | null } = {}
 }
 
 describe('groundwork mod', () => {
-  test('a done step shows a full check; a check-proven one also says verified', async ($, on) => {
+  test('the pane lists what needs you first, short step titles, and only the current phase open', async ($, on) => {
     const w = world(on)
-    const step = (id: string, state: string) => ({ id, title: `step ${id}`, state, why: '', repo: '', agent: '' })
-    const steps = [{ id: '1', title: 'Build', state: 'RUNNING', steps: [step('1.1', 'REPORTED COMPLETE'), step('1.2', 'VERIFIED'), step('1.3', 'PENDING')] }]
-    w.projection = { ...PROJECTION, steps }
+    const step = (id: string, state: string, title: string) => ({ id, title, state, why: '', repo: '', agent: '' })
+    w.projection = {
+      ...PROJECTION,
+      title: '**Demo** build. Verify: later',
+      steps: [
+        { id: '1', title: 'Day 1 checks', state: 'REPORTED COMPLETE', steps: [
+          step('1.1', 'REPORTED COMPLETE', '`gcloud auth login` (token expired on 2026-12-09). Verify: `gcloud auth list`.'),
+        ] },
+        { id: '2', title: 'PagerDuty (owner)', state: 'RUNNING', steps: [
+          step('2.1', 'VERIFIED', 'Role checked. Done: yes'),
+          step('2.2', 'WAITING', '**PagerDuty admin** creates a **read-only** REST API key'),
+          step('2.3', 'PENDING', 'Create service `demo` with a policy — then test it'),
+        ] },
+        { id: '3', title: 'Teams', state: 'PENDING', steps: [step('3.1', 'PENDING', 'Create the channel')] },
+      ],
+    }
     await $.session.start(session)
     const ui = await $.ui.mount({
       plugin: 'groundwork',
       component: 'Pane',
       requestId: 'groundwork-task',
       surface: 'desktop',
-      props: { title: 'Groundwork', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+      props: { title: 'Groundwork', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
     })
-    expect((await ui.find({ type: 'Text', text: /1\.1/ }))?.text).toBe('  ✓ 1.1 step 1.1')
-    expect((await ui.find({ type: 'Text', text: /1\.2/ }))?.text).toBe('  ✓ 1.2 step 1.2 · verified')
-    expect((await ui.find({ type: 'Text', text: /1\.3/ }))?.text).toBe('  ○ 1.3 step 1.3')
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    expect(texts).toContain('COR-1 · Demo build')
+    expect(texts.indexOf('Needs you')).toBeLessThan(texts.indexOf('2.2 PagerDuty admin creates a read-only REST API key'))
+    expect(texts).toContain('2.1 Role checked · verified')
+    expect(texts).toContain('2.3 Create service demo with a policy')
+    expect(texts.filter(t => t.startsWith('1.1'))).toEqual([])
+    expect(texts.filter(t => t.startsWith('3.1'))).toEqual([])
+    expect((await ui.find({ type: 'Button', key: 'phase-1' }))?.text).toBe('▸ 1. Day 1 checks  1/1')
+    expect((await ui.find({ type: 'Button', key: 'phase-2' }))?.text).toBe('▾ 2. PagerDuty (owner)  1/3')
+    await ui.press({ key: 'phase-1' })
+    const opened = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    expect(opened).toContain('1.1 gcloud auth login')
     await ui.unmount()
   })
 

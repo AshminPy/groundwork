@@ -4,7 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Projection, Snapshot } from '../types'
+import type { PhaseNode, Projection, Snapshot, Step } from '../types'
 
 const PANE = 'groundwork-task'
 const REFRESH_MS = 15_000
@@ -17,7 +17,8 @@ const snapshot = atom({ plugin: 'groundwork', key: 'status' } as const, {
   error: '',
   pinned: '',
 } as Snapshot)
-const collapsed = atom({ plugin: 'groundwork', key: 'collapsed' } as const, [] as string[])
+// Phases whose fold the person changed from the default (the current phase open, the others folded).
+const toggled = atom({ plugin: 'groundwork', key: 'toggled' } as const, [] as string[])
 
 const GLYPH: Record<string, string> = {
   PENDING: '○',
@@ -40,6 +41,19 @@ const COLOR: Record<string, string> = {
   STALE: 'yellow',
   WAITING: 'yellow',
 }
+const DONE = new Set(['REPORTED COMPLETE', 'VERIFIED', 'WAIVED'])
+const NEEDS_YOU = new Set(['WAITING', 'BLOCKED', 'FAILED', 'STALE'])
+
+// A step's first clause as plain text: no Markdown marks, nothing from "Verify:", "Done:", a sentence break or a
+// long bracket on.
+export function shortTitle(title: string): string {
+  const plain = title.replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim()
+  const first = plain.split(/\s(?:Verify|Done|Note|Evidence|Expected):|\.\s|\s—\s/)[0] ?? plain
+  const cut = first.replace(/\s*\([^)]{20,}(\)|$).*$/, '').trim()
+  return cut || first
+}
+
+const doneCount = (p: PhaseNode): number => p.steps.filter(st => DONE.has(st.state)).length
 
 let cli: string[] = []
 let telemetry: string[] = []
@@ -215,11 +229,11 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const s = await read($, snapshot)
-    const shut = await read($, collapsed)
+    const flipped = await read($, toggled)
     const nowMs = await $.clock.now()
     const isStale = !!s.error || (s.lastOk > 0 && nowMs - s.lastOk > STALE_MS)
     const d = s.data
-    const header = (
+    const refreshed = (
       <Text dimColor key="refreshed">
         last refresh {hhmm(s.lastOk)}
         {isStale ? ` · stale${s.error ? `: ${s.error}` : ''}` : ''}
@@ -229,65 +243,73 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Text>No Groundwork task for this session.</Text>
-          {header}
+          {refreshed}
         </Box>
       )
     }
+    const row = (st: Step, key: string) => (
+      <Box key={key} flexDirection="row">
+        <Text color={COLOR[st.state]}>{`  ${GLYPH[st.state] || '?'} `}</Text>
+        <Text wrap="truncate-end" dimColor={DONE.has(st.state)}>
+          {`${st.id} ${shortTitle(st.title)}${st.repo ? ` [${st.repo}]` : ''}${st.agent ? ` · ${st.agent}` : ''}${
+            st.state === 'VERIFIED' ? ' · verified' : ''
+          }`}
+        </Text>
+      </Box>
+    )
+    const all = d.steps.flatMap(p => p.steps)
+    const needsYou = all.filter(st => NEEDS_YOU.has(st.state))
+    const running = all.filter(st => st.state === 'RUNNING')
+    const current = d.steps.find(p => doneCount(p) < p.steps.length)?.id ?? ''
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
           <Text bold wrap="truncate-end">
-            {d.key} · {d.title}
+            {`${d.key} · ${shortTitle(d.title)}`}
           </Text>
-          <Text>
-            {d.status} · {d.phase} · {d.counts.done}/{d.counts.total} steps · ETA unknown
-          </Text>
-          {header}
+          <Text>{`${d.status} · ${d.counts.done}/${d.counts.total} done`}</Text>
+          {refreshed}
         </Box>
-        {d.steps.map(p => {
-          const isShut = shut.includes(p.id)
-          return (
-            <Box key={p.id} flexDirection="column">
-              <Button
-                plain
-                label={`${isShut ? '▸' : '▾'} ${p.id}. ${p.title} · ${p.state}`}
-                onPress={() =>
-                  void update($, collapsed, prev =>
-                    prev.includes(p.id) ? prev.filter(x => x !== p.id) : [...prev, p.id],
-                  ).catch(() => undefined)
-                }
-              />
-              {!isShut &&
-                p.steps.map(st => (
-                  <Text key={st.id} wrap="truncate-end" color={COLOR[st.state]}>
-                    {'  '}
-                    {GLYPH[st.state] || '?'} {st.id} {st.title}
-                    {st.repo ? ` [${st.repo}]` : ''}
-                    {st.agent ? ` · ${st.agent}` : ''}
-                    {st.state === 'VERIFIED' ? ' · verified' : ''}
-                    {st.why && st.state !== 'REPORTED COMPLETE' && st.state !== 'VERIFIED' ? ` — ${st.why}` : ''}
-                  </Text>
-                ))}
-            </Box>
-          )
-        })}
-        {d.blockers.length > 0 && (
+        {(needsYou.length > 0 || d.blockers.length > 0) && (
           <Box flexDirection="column">
-            <Text color="red">Blockers</Text>
+            <Text bold>Needs you</Text>
+            {needsYou.map(st => row(st, `n${st.id}`))}
             {d.blockers.map((b, i) => (
-              <Text key={`b${i}`} wrap="truncate-end">
-                {'  '}
-                {b}
-              </Text>
+              <Box key={`b${i}`} flexDirection="row">
+                <Text color="red">{'  ■ '}</Text>
+                <Text wrap="truncate-end">{b}</Text>
+              </Box>
             ))}
           </Box>
         )}
-        <Text wrap="truncate-end">owner action: {d.owner_action}</Text>
+        {running.length > 0 && (
+          <Box flexDirection="column">
+            <Text bold>In progress</Text>
+            {running.map(st => row(st, `r${st.id}`))}
+          </Box>
+        )}
+        <Box flexDirection="column">
+          {d.steps.map(p => {
+            const isOpen = (p.id === current) !== flipped.includes(p.id)
+            return (
+              <Box key={p.id} flexDirection="column">
+                <Button
+                  key={`phase-${p.id}`}
+                  plain
+                  label={`${isOpen ? '▾' : '▸'} ${p.id}. ${shortTitle(p.title)}  ${doneCount(p)}/${p.steps.length}`}
+                  onPress={() =>
+                    void update($, toggled, prev =>
+                      prev.includes(p.id) ? prev.filter(x => x !== p.id) : [...prev, p.id],
+                    ).catch(() => undefined)
+                  }
+                />
+                {isOpen && p.steps.map(st => row(st, st.id))}
+              </Box>
+            )
+          })}
+        </Box>
         <Text wrap="truncate-end" dimColor>
-          evidence: {d.evidence}
-        </Text>
-        <Text wrap="truncate-end" dimColor>
-          next: {d.next}
+          {`next: ${d.next}`}
         </Text>
       </Box>
     )
