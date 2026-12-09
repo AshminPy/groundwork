@@ -2,7 +2,7 @@
 
 ## 3.0.0-rc.2 — 2026-12-09
 
-Release candidate for the controlled pilot; not a stable release. Fixes the PR-gate refusals found on a cross-repository pilot task and adds acceptance tests (OpenSpec change `gw-2-groundwork-3-0-0-rc`). Rollback: `setup.sh --rollback` restores rc.1; the `v3.0.0-rc.1` tag is unchanged.
+Release candidate for the controlled pilot; not a stable release. Fixes the PR-gate refusals found on a cross-repository pilot task and adds acceptance tests, one task per session, a workflow tracker, subagent handover, an opt-in model routing profile and usage telemetry (OpenSpec change `gw-2-groundwork-3-0-0-rc`). Rollback: `setup.sh --rollback` restores rc.1; the `v3.0.0-rc.1` tag is unchanged.
 
 - Acceptance tests: a `## Acceptance` section in `tasks.md` or `design.md` lists items `A<n>` with `req:` (`run:` with `expect:`, or `observe:`; optional `needs:`, `stage: pre|post`, `repo:`, `env:`, `resource:`, `each:`, `paths:`, `after:`), or `- none: <reason>`. Items are not tasks.
   - `run:` items are recorded only through `groundwork task check KEY -- CMD`; the output passes through, PASS needs exit 0 and the `expect:` match, and only the matched line is stored, redacted.
@@ -13,6 +13,23 @@ Release candidate for the controlled pilot; not a stable release. Fixes the PR-g
 - `<id>` placeholders under `## Verification` are still refused, now pointing to `## Acceptance` with `each:`. Runtime prerequisites declared as `stage: pre` acceptance items are not bound to the code fingerprint, so a commit does not make them stale.
 - When the working tree differs from the PR commit only by untracked paths, the PR refusal names them and both remedies: commit them when they belong to the change (evidence stays current), or exclude them in `.git/info/exclude` and re-run the checks and one review.
 - Reporting: `accept n/m (…)` in `status`, an acceptance table in `show`, `status KEY --json` with an `acceptance` block, and `groundwork task acceptance-report KEY` (redacted Markdown under `~/.claude/groundwork/reports/`).
+- One task per session: a session owns the task it records or resumes. In that session, new work on another ticket, or new work after its task closed, is blocked before it reaches Claude, with the command that starts a new session. Questions, corrections and continuations pass; another key that is only referenced creates no task. `continue KEY` resumes a task in a fresh session; naming a key in a question binds nothing. A session whose task closed resolves no other task, so it never uses another session's approval; its housekeeping passes unless another MATERIAL task is open in the same worktree. Sessions bound to several tasks before rc.2 keep rc.1 resolution.
+- Workflow tracker:
+  - `groundwork task status KEY --json` is a versioned read-only projection: phases and steps from `tasks.md`, derived step states (PENDING, RUNNING, REPORTED COMPLETE, VERIFIED, FAILED, STALE, BLOCKED, WAITING), ready and active steps, blockers, owner action and evidence.
+  - `groundwork task step KEY N.M start|done|block` records a step checkpoint.
+  - `status KEY` prints the step tree.
+  - A read-only Mod pane (`/gw-status`) shows the same projection, refreshing after each turn and every 15 seconds while open. It keeps the last good projection and marks it stale on failure.
+- Subagent handover:
+  - Bound helper agents get an assignment frame.
+  - Their `HANDOVER RESULT` (status, step, deliverables, files, verification, risks, next) is recorded and moves its step to REPORTED COMPLETE or BLOCKED; without it the outcome is unknown.
+  - An Agent prompt naming `Step: N.M` starts that step, with a warning on duplicate assignment.
+  - A finished agent is messaged again only with `Follow-up: <reason>`.
+- Model routing: `GROUNDWORK_ROUTING_PROFILE` or `groundwork/routing.json`. `baseline` is the default and changes nothing. With `hybrid` (opt-in), the Mod runs routine agents on `sonnet`. Reviewers, forks, critical agents (review, security, architecture, planning, audit, debugging, incident) and permissions, approvals and reviews are never changed. Requested, decided and actual models are recorded.
+- Usage telemetry:
+  - Telemetry records name the session's task, plus model and effort when the hook payload carries them.
+  - PreCompact counts compactions per task.
+  - The Mod hands each turn's token totals to `turn_usage.jsonl`, once per turn id. Task metrics and `status --json` report them; missing data stays unknown.
+  - `groundwork telemetry inventory` reports instruction and memory files, enabled plugins with skill and agent counts, MCP server names and the compaction window source, and writes a Markdown report (`--json` writes nothing).
 - Task records move to schema 5. The first save keeps a `.schema4.bak` that rc.1 reads after rollback.
 
 ## 3.0.0-rc.1 — 2026-12-08

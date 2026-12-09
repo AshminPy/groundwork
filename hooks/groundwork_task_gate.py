@@ -1316,6 +1316,15 @@ def approval_check(data: dict, ops: list) -> None:
             if agent_id and any(t.get("tier") == gt.MATERIAL for t in gt.open_tasks(root)):
                 deny(f"Groundwork approval gate: this subagent is not bound to any task, and {repo_label(root)} has "
                      "an open MATERIAL task; delegated work runs inside the dispatching session's task.")
+            # A session whose task closed resolves no task (bound_task). While a MATERIAL task is open in this
+            # worktree its covered operations are denied; otherwise housekeeping of the finished task (archive,
+            # commit, push, pull) passes as in rc.1. Another worktree's tasks never count.
+            owner = gt.session_owner(root, sid)
+            if owner is not None and not gt.is_open(owner) and not (cls == "edit" and _in_change(path, root, owner)) \
+                    and gt.local_material_tasks(root):
+                deny(f"Groundwork approval gate: this session finished {owner['key']}, and its approval does not carry "
+                     "to new work, nor does another task's. One engineering task per session: start a new session "
+                     f"for this work (in a new terminal, cd {shlex.quote(root)} and run claude).")
             task = gt.session_task_elsewhere(root, sid, agent_id)
             if task is None:
                 continue
@@ -1746,7 +1755,7 @@ def on_subagent_start(data: dict) -> None:
                f"read-backs, first-pass failures, note path) is in {packet}: read it and check it against the "
                "files. " if packet else "")
             + f"End with a REVIEW RESULT block: Verdict: approve|changes-required, Must-fix: N, Reviewed: {fp}."))
-    elif task.get("tier") == gt.MATERIAL:
+    else:
         add_context("SubagentStart", gt.assignment_frame(task))
 
 
@@ -2003,16 +2012,14 @@ def on_prompt(data: dict) -> None:
     if res["action"] == "refused":
         emit({"decision": "block", "reason": res["reason"]})
     owner = res.get("owner")
-    for t in res.get("tasks") or []:
-        # A session that owns a task is bound to nothing else; an unowned session resumes the tasks it names.
-        if t and sid and sid not in t.get("sessions", []) and (not owner or t["key"] == owner["key"]):
-            gt.bind_session(root, t["key"], sid)
+    # A session that owns a task is bound to nothing else. An unowned session is bound only when its prompt names
+    # one open task with a continuation request (`continue KEY`); naming a key in a question binds nothing.
+    named = set(gt.find_keys(prompt))
+    resumed = [t for t in res.get("tasks") or [] if t and gt.is_open(t) and t["key"] in named
+               and gt.continuation(prompt, t)]
+    if sid and not owner and len(resumed) == 1 and sid not in resumed[0].get("sessions", []):
+        gt.bind_session(root, resumed[0]["key"], sid)
     lead_line = f"[Groundwork] {directive}\n" if directive else ""
-    if res.get("legacy"):
-        keys = ", ".join(t["key"] for t in res["legacy"])
-        newest = max(res["legacy"], key=lambda t: float(t.get("created_at", 0)))["key"]
-        lead_line += (f"[Groundwork] This session is bound to several tasks from before rc.2 ({keys}); the newest, "
-                      f"{newest}, governs its tools (rc.1 resolution). Start a new session for each further task.\n")
     if res["action"] == "created":
         t = res["tasks"][0]
         if t.get("tier") == gt.MATERIAL:
@@ -2314,8 +2321,11 @@ def on_pre(data: dict) -> None:
         root = gt.repo_root(cwd)
         task = gt.bound_task(root, str(data.get("session_id") or "")) if root else None
         if task and task.get("tier") == gt.MATERIAL:
-            agent_note = gt.assign_step(root, task, str(ti.get("prompt") or ""),
-                                        str(ti.get("subagent_type") or "general-purpose"))
+            try:
+                agent_note = gt.assign_step(root, task, str(ti.get("prompt") or ""),
+                                            str(ti.get("subagent_type") or "general-purpose"))
+            except Exception as exc:
+                agent_note = f"the step assignment was not recorded ({type(exc).__name__})"
     if tool == "ExitPlanMode":
         try:
             plan_gate(data)
@@ -2425,10 +2435,9 @@ def on_post(data: dict) -> None:
         repo = gt.scope_repo(root)
         read = {t["key"]: (gt.read_plan(root, t) if t.get("change") else None) for t in vtasks}
         plans = {k: (gt.declared_commands(p, repo) if evidence and p else []) for k, p in read.items()}
-        # A declared acceptance command is a declared check, not an operation; its result is recorded only by the
-        # runner (`groundwork task check KEY -- CMD`), which also checks its expected output.
-        accepted = {v for p in read.values() if p for v in gt.acceptance_commands(p, repo)}
-        declared = [toks for v in {v for vs in plans.values() for v in vs} | accepted if (toks := _norm_tokens(v))]
+        # A sensitive acceptance command is still an operation (it may change the system): verifications run again
+        # after it. Its acceptance result is recorded only by the runner (`groundwork task check KEY -- CMD`).
+        declared = [toks for v in {v for vs in plans.values() for v in vs} if (toks := _norm_tokens(v))]
         events = []
         for t in vtasks:
             for v in plans[t["key"]]:

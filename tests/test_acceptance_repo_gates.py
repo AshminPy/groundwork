@@ -441,6 +441,10 @@ def test_runner_and_waiver_bypass() -> None:
         out = e.bash(repo, "groundwork task check COR-780 -- kubectl delete pod x")
         check("a sensitive command declared in Acceptance still needs authorization through the runner",
               (asked(out) or denied(out)) != "", str(out))
+        e.ran(repo, "kubectl delete pod x")
+        ops = [o.get("cmd") for o in e.task(repo, "COR-780")["evidence"].get("operations", [])]
+        check("a sensitive acceptance command is still recorded as an operation (verifications run again after it)",
+              "kubectl delete pod x" in ops, str(ops))
         pwned = repo / "pwned"
         r = e.cli(repo, "check", "COR-780", "--observe", "A2", "--evidence", "https://x.example/1 seen", "--",
                   "touch", str(pwned))

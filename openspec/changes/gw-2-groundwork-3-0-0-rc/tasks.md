@@ -33,7 +33,7 @@ Remaining:
 
 ## 2. Phase 2 — C3 one task per session
 
-- [x] 2.1 `tests/test_task_session.py` first: unrelated request blocked in a bound session; a second key named as work blocked; a key only referenced creates no task; questions and continuations pass; recovery binding by key + continuation; legacy multi-bound session keeps rc.1 resolution with a warning; PreToolUse cannot use another task's approval or evidence (AC07, AC08)
+- [x] 2.1 `tests/test_task_session.py` first: unrelated request blocked in a bound session; a second key named as work blocked; a key only referenced creates no task; questions and continuations pass; recovery binding by key + continuation; legacy multi-bound session keeps rc.1 resolution; a finished session's housekeeping passes and is denied only beside an open MATERIAL task in the same worktree; PreToolUse cannot use another task's approval or evidence (AC07, AC08)
 - [x] 2.2 `session_bound` in the record, `session_owner()` derives the owned task; `intake`/`on_prompt` block via UserPromptSubmit `decision: "block"` with the new-session action (`claude "<request>"` or a new Desktop session)
 - [x] 2.3 `bound_task` resolves the session owner's task; gate attribution uses it
 - [x] 2.4 Docs: one task per session, worktrees isolate files only
@@ -58,10 +58,10 @@ Remaining:
 
 ## 5. Phase 5 — Integrated validation and release
 
-- [ ] 5.1 Version 3.0.0-rc.2 in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `CHANGELOG.md` (already applied in Phase 1 WIP; update the entry for C3–C7)
-- [ ] 5.2 One consolidated regression run (all Verification commands)
-- [ ] 5.3 Isolated-profile install of rc.2 and `setup.sh --rollback` to rc.1; 2.6 backups untouched (AC18)
-- [ ] 5.4 One independent review on the final fingerprint; targeted corrections and delta review if needed
+- [x] 5.1 Version 3.0.0-rc.2 in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `CHANGELOG.md` (already applied in Phase 1 WIP; update the entry for C3–C7)
+- [x] 5.2 One consolidated regression run (all Verification commands)
+- [x] 5.3 Isolated-profile install of rc.2 and `setup.sh --rollback` to rc.1; 2.6 backups untouched (AC18)
+- [x] 5.4 One independent review on the final fingerprint; targeted corrections and delta review if needed
 - [ ] 5.5 Owner go-ahead to commit, push and open the PR (owner)
 - [ ] 5.6 Owner installs rc.2; live pilot evidence on a real Jira task (AC20, owner-authorised)
 

@@ -46,6 +46,7 @@ let telemetry: string[] = []
 let sessionCwd = ''
 let sessionId = ''
 let profile = 'baseline'
+let timerStarted = false
 let refreshing = false
 
 // The task CLI Groundwork installs: <config dir>/hooks/groundwork_tasks.py, run with the pinned interpreter; the
@@ -89,8 +90,9 @@ async function refresh($: EngineInterface): Promise<void> {
 async function refreshOnce($: EngineInterface): Promise<void> {
   if (refreshing || cli.length === 0) return
   refreshing = true
-  const at = await $.clock.now()
+  let at = 0
   try {
+    at = await $.clock.now()
     const prev = await read($, snapshot)
     const where = [...(sessionCwd ? ['--cwd', sessionCwd] : []), ...(!prev.pinned && sessionId ? ['--session', sessionId] : [])]
     const args = [...cli, 'status', ...(prev.pinned ? [prev.pinned] : []), '--json', ...where]
@@ -133,6 +135,8 @@ export const register: Register = on => {
       argumentHint: '[TASK-KEY]',
       immediate: true,
     })
+    if (!timerStarted) timerStarted = true
+    else return started
     $.clock.every(REFRESH_MS, () => {
       void (async () => {
         if (await isOpen($)) await refresh($)
@@ -238,7 +242,9 @@ export const register: Register = on => {
                 plain
                 label={`${isShut ? '▸' : '▾'} ${p.id}. ${p.title} · ${p.state}`}
                 onPress={() =>
-                  update($, collapsed, prev => (prev.includes(p.id) ? prev.filter(x => x !== p.id) : [...prev, p.id]))
+                  void update($, collapsed, prev =>
+                    prev.includes(p.id) ? prev.filter(x => x !== p.id) : [...prev, p.id],
+                  ).catch(() => undefined)
                 }
               />
               {!isShut &&

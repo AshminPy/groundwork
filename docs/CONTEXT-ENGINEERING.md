@@ -33,7 +33,7 @@ None found. This was checked deliberately, not assumed: Groundwork's own capabil
 
 ## Usage, compaction and routing (3.0.0-rc.2)
 
-- **Inventory:** `groundwork telemetry inventory [--json]` lists the instruction files that load into context (global `CLAUDE.md`, `rules/**/*.md`, the project's `CLAUDE.md`) with sizes and a token estimate (bytes / 4, labelled as an estimate), the skill count, the telemetry files and the compaction window source. Read-only.
+- **Inventory:** `groundwork telemetry inventory [--json]` lists the instruction files that load into context (global `CLAUDE.md`, `rules/**/*.md`, the project's `CLAUDE.md`) and project memory files with sizes and a token estimate (bytes / 4, labelled as an estimate); enabled plugins with their skill and agent counts; user skills and agents; MCP server names (never their configuration); the telemetry files and the compaction window source. The text form also writes a Markdown report (0600) under `groundwork/reports/`; `--json` writes nothing.
 - **Compaction window source**, first match wins:
   1. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the environment.
   2. `settings.json` `modelSettings.<model>.autoCompactWindow`.
@@ -43,7 +43,7 @@ None found. This was checked deliberately, not assumed: Groundwork's own capabil
 - **Model routing profile** (`GROUNDWORK_ROUTING_PROFILE`, else `groundwork/routing.json` `{"profile": ...}`):
   - `baseline` (default): every agent keeps the session's model.
   - `hybrid` (opt-in): the Mod asks `groundwork task routing --agent TYPE --model M` at each `agent.spawn`, and routine agents run on `sonnet`.
-  - Never routed: forks, reviewer types, agent types matching review, security, architect, plan or audit, and agents already on a smaller model.
+  - Never routed: forks, reviewer types, agent types matching review, security, architect, plan, audit, debug or incident, and agents already on a smaller model.
   - Each routed spawn records the requested, decided and actual model in `telemetry/routing.jsonl`.
   - Routing never changes permissions, approvals, reviews or validation.
   - Per-spawn effort is not settable from a Mod (not documented), so effort is not routed.

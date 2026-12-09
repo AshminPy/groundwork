@@ -70,18 +70,29 @@ groundwork task acceptance-report COR-123                       # redacted repor
 
 ## One task per session
 
-A session that records or resumes a task owns it (`session_bound` in the record).
-- **Blocked:** a prompt in that session naming another ticket as its work, or asking for new tracked work, is blocked (UserPromptSubmit `decision: "block"`). The message names the owned task and the command that starts a new session: `cd <repo> && claude "<request>"`, or a new Desktop session.
-- **Passes:** questions, corrections, continuations and investigations of the owned task. Another key that is only referenced (`as part of COR-1; COR-2 has the sizing`) creates no task.
-- **After completion:** new work goes to a new session; housekeeping of the finished task (`archive the COR-1 change`) passes.
-- **Recovery:** a fresh session resumes a task when the prompt names its key with a continuation (`continue COR-1`).
-- **Attribution:** tools resolve the session's own task, so one session cannot use another task's approval or evidence.
-- **Legacy:** a session bound to several tasks before rc.2 keeps the rc.1 resolution (newest bound task) and gets a warning.
+A session that records or resumes a task owns it (`session_bound` in the record). The existing classifier decides what a
+new prompt in that session is:
+
+| Request | What happens |
+|---|---|
+| General question | Answered. The task, its tracker and its binding do not change. |
+| Related work (corrections, continuations, investigations, the next step) | Continues the owned task. Claude asks for a new plan approval in Plan mode only when the approved requirements, scope or risk materially change; routine corrections and progress do not. |
+| Independent engineering task (another ticket as the work, or new tracked work) | Blocked (UserPromptSubmit `decision: "block"`) with the owned task's key and the command for a new session: `cd <repo> && claude "<request>"`, or a new Desktop session. A hook cannot start a session itself. The new session classifies it as SMALL or MATERIAL and gives it its own workflow, tracker, approval and evidence. |
+| Ambiguous | Routed to clarify only when the answer changes the result. |
+
+- **References:** another key that is only referenced (`as part of COR-1; COR-2 has the sizing`) creates no task.
+- **Recovery:** a fresh session resumes a task only when the prompt names its key with a continuation (`continue COR-1`). Naming a key in a question binds nothing.
+- **Attribution:** tools resolve the session's own task, so one session never uses another task's approval or evidence.
+- **After completion:**
+  - A session whose task closed resolves no other task.
+  - Housekeeping of the finished task (archive, commit, push, pull) passes as in rc.1.
+  - While another MATERIAL task is open in the same worktree, its covered operations outside its own OpenSpec change are denied. A task in another worktree never affects it.
+- **Before rc.2:** a session bound to several tasks keeps the rc.1 resolution (newest bound task).
 - **Isolation:** a separate session or worktree isolates files and task records only, never credentials or cloud resources.
 
 ## Subagent handover
 
-- **Assignment frame:** a subagent bound to a MATERIAL task (other than a reviewer) is told its task and the handover format at SubagentStart.
+- **Assignment frame:** a subagent bound to a task (other than a reviewer) is told its task and the handover format at SubagentStart.
 - **Handover:** the agent ends with `HANDOVER RESULT` and one field per line: Status (completed, partial, blocked or failed), Step `N.M`, Deliverables, Files, Verification, Risks, Next.
   - SubagentStop records it in `handovers[]`. A completed step becomes REPORTED COMPLETE, and a blocked step becomes BLOCKED with the agent's reason.
   - Without the block, the outcome is `unknown`.

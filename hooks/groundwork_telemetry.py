@@ -685,6 +685,49 @@ def compaction_window() -> dict:
     return {"value": None, "source": "client default (not set; the client decides the window)"}
 
 
+def _settings(cfg: Path) -> dict:
+    try:
+        d = json.loads((cfg / "settings.json").read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _plugins(cfg: Path) -> list:
+    """Enabled plugins (settings.json enabledPlugins) with the skills and agents their cached copy ships."""
+    out = []
+    for name, on in sorted((_settings(cfg).get("enabledPlugins") or {}).items()):
+        if not on:
+            continue
+        plugin, _, market = str(name).partition("@")
+        base = cfg / "plugins" / "cache" / market / plugin
+        vers = sorted((d for d in base.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime) if base.is_dir() else []
+        top = vers[-1] if vers else None
+        out.append({"name": name, "skills": len(list(top.rglob("SKILL.md"))) if top else None,
+                    "agents": len(list((top / "agents").glob("*.md"))) if top and (top / "agents").is_dir() else 0})
+    return out
+
+
+def _mcp_servers(cfg: Path, root: str) -> list:
+    """MCP server names only (never their configuration): settings.json, the user config file and the project."""
+    servers = _settings(cfg).get("mcpServers")
+    names = set(servers.keys()) if isinstance(servers, dict) else set()
+    user = cfg / ".claude.json" if (cfg / ".claude.json").is_file() else Path.home() / ".claude.json"
+    if cfg == Path.home() / ".claude" or user.parent == cfg:
+        try:
+            d = json.loads(user.read_text())
+            names |= set((d.get("mcpServers") or {}).keys())
+            names |= set((((d.get("projects") or {}).get(root) or {}).get("mcpServers") or {}).keys()) if root else set()
+        except (OSError, ValueError, AttributeError):
+            pass
+    if root:
+        try:
+            names |= set((json.loads((Path(root) / ".mcp.json").read_text()).get("mcpServers") or {}).keys())
+        except (OSError, ValueError, AttributeError):
+            pass
+    return sorted(str(n) for n in names)
+
+
 def inventory(cwd: str) -> dict:
     """Read-only inventory of what loads into context and what telemetry holds."""
     cfg = _config_dir()
@@ -707,11 +750,36 @@ def inventory(cwd: str) -> dict:
     skills = [p for base in (cfg / "skills", cfg / "groundwork" / "plugin" / "skills") if base.is_dir()
               for p in base.rglob("SKILL.md")]
     tele = [{"name": p.name, "bytes": p.stat().st_size} for p in sorted(default_path().parent.glob("*.jsonl"))]
+    if root:
+        mem = cfg / "projects" / root.replace("/", "-").replace(".", "-") / "memory"
+        for p in sorted(mem.glob("*.md")) if mem.is_dir() else []:
+            add(p, "memory")
     total = sum(f["bytes"] for f in files)
     return {"version": 1, "config_dir": str(cfg), "files": files, "skills": len(skills),
+            "plugins": _plugins(cfg), "agents": len(list((cfg / "agents").glob("*.md"))) if (cfg / "agents").is_dir()
+            else 0, "mcp_servers": _mcp_servers(cfg, root),
             "instruction_bytes": total, "instruction_tokens_estimate": total // 4,
             "token_estimate_method": "estimate: bytes / 4 (not a tokenizer count)",
             "compaction_window": compaction_window(), "telemetry_files": tele}
+
+
+def inventory_markdown(inv: dict) -> str:
+    cw = inv["compaction_window"]
+    lines = [f"# Context inventory ({time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())})", "",
+             f"Config: `{inv['config_dir']}`", "", "## Instruction and memory files", "",
+             "| Bytes | Kind | Path |", "|---:|---|---|"]
+    lines += [f"| {f['bytes']} | {f['kind']} | `{f['path']}` |" for f in inv["files"]]
+    lines += ["", f"Total {inv['instruction_bytes']} B, about {inv['instruction_tokens_estimate']} tokens "
+              f"({inv['token_estimate_method']}).", "", "## Plugins", "", "| Plugin | Skills | Agents |", "|---|---:|---:|"]
+    lines += [f"| {p['name']} | {p['skills'] if p['skills'] is not None else 'unknown'} | {p['agents']} |"
+              for p in inv["plugins"]]
+    lines += ["", f"User skills: {inv['skills']} · user agents: {inv['agents']}", "", "## MCP servers", ""]
+    lines += [f"- {n}" for n in inv["mcp_servers"]] or ["- none found"]
+    lines += ["", "## Compaction window", "",
+              f"{cw['value'] if cw['value'] is not None else 'unknown'} (source: {cw['source']})", "",
+              "## Telemetry files", ""]
+    lines += [f"- {t['name']}: {t['bytes']} B" for t in inv["telemetry_files"]] or ["- none"]
+    return "\n".join(lines) + "\n"
 
 
 def inventory_main(argv: list) -> int:
@@ -719,6 +787,11 @@ def inventory_main(argv: list) -> int:
     if "--json" in argv:
         print(json.dumps(inv, indent=2))
         return 0
+    out = _config_dir() / "groundwork" / "reports" / f"context-inventory-{time.strftime('%Y%m%d-%H%M%S')}.md"
+    out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(inventory_markdown(inv))
     print(f"Groundwork context inventory ({inv['config_dir']})")
     for f in inv["files"]:
         print(f"  {f['bytes']:>8} B  {f['kind']:<20} {f['path']}")
@@ -728,6 +801,8 @@ def inventory_main(argv: list) -> int:
     print(f"  compaction window: {cw['value'] if cw['value'] is not None else 'unknown'} (source: {cw['source']})")
     for t in inv["telemetry_files"]:
         print(f"  telemetry {t['name']}: {t['bytes']} B")
+    print(f"  plugins: {len(inv['plugins'])}; MCP servers: {len(inv['mcp_servers'])}")
+    print(f"report: {out}")
     return 0
 
 

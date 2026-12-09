@@ -596,25 +596,20 @@ def ensure_openspec_change(root: str, change: str) -> str:
     return "not created: " + clip((r.stderr or r.stdout or "openspec new change failed").strip(), 200)
 
 
-def session_owner(root: str, session_id: str) -> tuple[dict | None, list[dict]]:
-    """The task a session owns, and the open tasks of a legacy session bound to several.
+def session_owner(root: str, session_id: str) -> dict | None:
+    """The task a session owns: the one open task it is bound to, else the task it last closed.
 
-    A session owns the one open task it is bound to, else the task it last closed. Only a task recorded with
-    `session_bound` (rc.2 and later) is enforced; a session bound to several open tasks before rc.2 owns none and
-    keeps the rc.1 resolution (newest bound task)."""
+    Only a task recorded with `session_bound` (rc.2 and later) is owned; a session bound to several open tasks
+    before rc.2 owns none and keeps the rc.1 resolution in `bound_task` (newest bound task)."""
     if not session_id:
-        return None, []
+        return None
     mine = [t for t in load_tasks(root) if session_id in t.get("sessions", [])]
     opened = [t for t in mine if is_open(t)]
     if len(opened) > 1:
-        return None, opened
-    if opened:
-        owner = opened[0]
-    elif mine:
-        owner = max(mine, key=lambda t: float(t.get("completed_at") or t.get("updated_at") or t.get("created_at") or 0))
-    else:
-        return None, []
-    return (owner if owner.get("session_bound") else None), []
+        return None
+    owner = opened[0] if opened else max(mine, key=lambda t: float(
+        t.get("completed_at") or t.get("updated_at") or t.get("created_at") or 0), default=None)
+    return owner if owner and owner.get("session_bound") else None
 
 
 def new_session_reason(root: str, owner: dict, text: str) -> str:
@@ -639,7 +634,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if cls is None and (text or "").strip()[:1] in ("/", "<", "!"):
         return None
     existing = [t for t in (load_task(root, k) for k in find_keys(text or "")) if t]
-    owner, legacy = session_owner(root, session_id)
+    owner = session_owner(root, session_id)
     is_task = bool(cls) and cls["kind"] == "task"
     # Which key the work is for (follow-up tickets name the old ticket too, in any order): a new key that starts the
     # prompt or heads a clause; else an open key; else a closed key that starts the prompt or heads a clause (a fresh
@@ -656,7 +651,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if owner and primary and primary != owner["key"] and owner["key"] in cls["keys"]:
         # Work that names the session's own task: the other keys are references and create nothing.
         return {"action": "existing", "tasks": [owner] + [t for t in existing if t["key"] != owner["key"]],
-                "root": root, "owner": owner, "legacy": legacy}
+                "root": root, "owner": owner}
     current = load_task(root, primary) if primary else None
     if current and not is_open(current):
         # Work already continuing a closed ticket under its own key is that open task.
@@ -677,19 +672,20 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text) and not continuation(text, current)
     if not is_task or (current and not reopen):
-        if existing or legacy:
-            return {"action": "existing", "tasks": existing, "root": root, "owner": owner, "legacy": legacy}
+        if existing:
+            return {"action": "existing", "tasks": existing, "root": root, "owner": owner}
         return None
     if cls["tier"] == STANDARD and not cls["keys"]:
         return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
     if not cls["keys"]:
-        # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision).
-        active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
-        if owner and is_open(owner):
-            active = [owner]
+        # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision):
+        # the session's own task when it has one open; none when its task closed (new work then needs a new session).
+        if owner:
+            active = [owner] if is_open(owner) else []
+        else:
+            active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
         if active:
-            return {"action": "existing", "tasks": active, "root": root, "suppressed": True, "owner": owner,
-                    "legacy": legacy}
+            return {"action": "existing", "tasks": active, "root": root, "suppressed": True, "owner": owner}
         # Otherwise a keyless reminder, duplicate or continuation of a task this session closed is not new work.
         closed = [t for t in load_tasks(root) if not is_open(t) and session_id and session_id in t.get("sessions", [])
                   and continuation(text, t)]
@@ -1918,10 +1914,18 @@ def bound_task(root: str, session_id: str = "", agent_id: str = "") -> dict | No
         bound = [t for t in tasks if session_id in t.get("sessions", [])]
         if bound:
             return max(bound, key=lambda t: float(t.get("created_at", 0)))
-    here = os.path.abspath(root)
-    local = [t for t in tasks if t.get("tier") == MATERIAL and here in
-             {t.get("repo_root"), (current_approval(t) or {}).get("worktree")}]
+        if session_owner(root, session_id) is not None:
+            return None  # the session's own task is closed: no other task's authority
+    local = local_material_tasks(root, tasks)
     return local[0] if len(local) == 1 else None
+
+
+def local_material_tasks(root: str, tasks: list[dict] | None = None) -> list[dict]:
+    """The open MATERIAL tasks recorded in this worktree (their repository root or approved worktree). Tasks of other
+    worktrees of the same repository never count."""
+    here = os.path.abspath(root)
+    return [t for t in (open_tasks(root) if tasks is None else tasks) if t.get("tier") == MATERIAL and here in
+            {t.get("repo_root"), (current_approval(t) or {}).get("worktree")}]
 
 
 # Transitions (C04 table in design.md). Status changes only here.
@@ -3376,7 +3380,7 @@ def assign_step(root: str, task: dict, prompt: str, agent_type: str) -> str:
 ROUTING_VERSION = 1
 ROUTING_PROFILES = ("baseline", "hybrid")
 HYBRID_MODEL = "sonnet"
-CRITICAL_AGENT = re.compile(r"review|secur|architect|plan|audit", re.IGNORECASE)
+CRITICAL_AGENT = re.compile(r"review|secur|architect|plan|audit|debug|incident", re.IGNORECASE)
 SMALLER_MODEL = re.compile(r"haiku|sonnet", re.IGNORECASE)
 ROUTING_FIELDS = ("session", "tool_use_id", "agent_id", "agent_type", "requested", "decided", "actual", "fork")
 

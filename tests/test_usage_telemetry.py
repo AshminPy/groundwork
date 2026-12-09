@@ -150,8 +150,17 @@ def test_inventory() -> None:
         (e.cfg / "rules" / "groundwork").mkdir(parents=True)
         (e.cfg / "rules" / "groundwork" / "core.md").write_text("rule\n" * 20)
         (repo / "CLAUDE.md").write_text("# project\n")
-        (e.cfg / "settings.json").write_text(json.dumps({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow":
-                                                                                                "auto"}}}))
+        (e.cfg / "settings.json").write_text(json.dumps({
+            "modelSettings": {"claude-opus-5-5": {"autoCompactWindow": "auto"}},
+            "enabledPlugins": {"ecc@ecc": True, "off@x": False},
+            "mcpServers": {"github": {"command": "gh-mcp", "env": {"TOKEN": "secret-value"}}}}))
+        skills = e.cfg / "plugins" / "cache" / "ecc" / "ecc" / "2.2.1" / "skills" / "a"
+        skills.mkdir(parents=True)
+        (skills / "SKILL.md").write_text("x")
+        (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"jira": {}}}))
+        mem = e.cfg / "projects" / str(repo.resolve()).replace("/", "-").replace(".", "-") / "memory"
+        mem.mkdir(parents=True)
+        (mem / "MEMORY.md").write_text("- note\n")
         before = {p: p.stat().st_mtime_ns for p in e.cfg.rglob("*") if p.is_file()}
         r = tele(e, "inventory", "--json", cwd=repo)
         try:
@@ -164,6 +173,12 @@ def test_inventory() -> None:
               and any(n.endswith(f"{repo.name}/CLAUDE.md") for n in names), str(names) + r.stderr)
         check("  ... with sizes and a labelled token estimate", all("bytes" in f for f in inv.get("files", []))
               and "estimate" in inv.get("token_estimate_method", ""), str(inv)[:300])
+        check("enabled plugins are attributed with their skills (ECC included); disabled ones are not",
+              [(p["name"], p["skills"]) for p in inv.get("plugins", [])] == [("ecc@ecc", 1)], str(inv.get("plugins")))
+        check("MCP servers are listed by name only", inv.get("mcp_servers") == ["github", "jira"]
+              and "secret-value" not in r.stdout, str(inv.get("mcp_servers")))
+        check("project memory files are listed", any(f.get("kind") == "memory" for f in inv.get("files", [])),
+              str(names))
         cw = inv.get("compaction_window") or {}
         check("the compaction window comes from settings.json modelSettings", cw.get("value") == "auto"
               and "modelSettings.claude-opus-5-5.autoCompactWindow" in cw.get("source", ""), str(cw))
@@ -172,11 +187,18 @@ def test_inventory() -> None:
         cw = inv.get("compaction_window") or {}
         check("the environment variable takes precedence", cw.get("value") == "300000"
               and "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in cw.get("source", ""), str(cw))
-        r = tele(e, "inventory", cwd=repo)
-        check("a text report is printed", r.returncode == 0 and "compaction window" in r.stdout.lower(), r.stdout[:300])
         after = {p: p.stat().st_mtime_ns for p in e.cfg.rglob("*") if p.is_file()}
-        check("the inventory writes nothing", before == after,
+        check("the JSON inventory writes nothing", before == after,
               str(set(after) ^ set(before)) + str([p for p in before if before[p] != after.get(p)]))
+        r = tele(e, "inventory", cwd=repo)
+        reports = list((e.cfg / "groundwork" / "reports").glob("context-inventory-*.md"))
+        text = reports[0].read_text() if reports else ""
+        check("the text inventory writes one Markdown report and names it", r.returncode == 0 and len(reports) == 1
+              and str(reports[0]) in r.stdout and "## MCP servers" in text and "ecc@ecc" in text
+              and "## Compaction window" in text and (reports[0].stat().st_mode & 0o077) == 0, r.stdout[:300])
+        check("  ... without MCP configuration values", "secret-value" not in text)
+        changed = {p for p in after if p.stat().st_mtime_ns != after[p]}
+        check("  ... and changes no other file", not changed, str(changed))
         e2 = dict(e.env)
         e2.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
         (e.cfg / "settings.json").write_text("{}")

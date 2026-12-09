@@ -147,6 +147,12 @@ def test_handover() -> None:
         out = e.hook({"hook_event_name": "SubagentStop", "cwd": str(repo), "session_id": e.session,
                       "agent_id": "stranger", "agent_type": "Explore", "last_assistant_message": HANDOVER})
         check("an unbound agent's handover records nothing", len(e.task(repo, "COR-800")["handovers"]) == 3, str(out))
+
+        e.new_session()  # a STANDARD task in its own session
+        e.prompt(repo, "COR-801: fix the typo in the README")
+        ctx = context(start(e, repo, "s1agent", "general-purpose"))
+        check("a STANDARD task's agent gets the same frame its handover is recorded against",
+              "COR-801" in ctx and "HANDOVER RESULT" in ctx, ctx)
     finish()
 
 
@@ -169,7 +175,8 @@ def test_model_routing() -> None:
     check("hybrid routes a routine agent to sonnet", d("hybrid", "Explore", False, "opus")["model"] == "sonnet")
     check("hybrid routes general-purpose", d("hybrid", "general-purpose", False, "claude-opus-5-5")["model"]
           == "sonnet")
-    for agent in ("groundwork:reviewer", "ecc:code-reviewer", "ecc:security-reviewer", "Plan", "ecc:architect"):
+    for agent in ("groundwork:reviewer", "ecc:code-reviewer", "ecc:security-reviewer", "Plan", "ecc:architect",
+                  "groundwork:debug", "incident-responder"):
         check(f"negative: hybrid leaves the critical agent {agent} alone", d("hybrid", agent, False, "opus")["model"]
               is None)
     check("negative: hybrid leaves a fork alone", d("hybrid", "general-purpose", True, "opus")["model"] is None)

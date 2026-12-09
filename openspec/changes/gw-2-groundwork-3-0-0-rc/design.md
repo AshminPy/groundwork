@@ -80,7 +80,7 @@ Compaction window: `~/.claude/settings.json` sets `modelSettings.claude-opus-5-5
 
 **C1 / C2 / Defect C (Phase 1, WIP).** As built: `acceptance_entries`/`acceptance_items` (each-expansion, plan errors), `run_check` records acceptance commands with `expect:` matching and redacted matched line, `observe` (source reference required, runs nothing), `waive` (owner-only), `acceptance_state` (digest, approval revision, merge timing, `paths:` invalidation from the item's repository), `completion_acceptance_problems` for schema-5 approvals, `scoped_verify`/`checks_problems(repo=)` for PR, push and state gates, `home_plan` for a record of the same key in a declared repository (requires `pr: <origin slug>` in the home plan and a current home approval), zero-check refusal, Defect C wording folded into the existing commit-first refusal. Added after approval: `req:` and `needs:` fields; `needs:` items stay WAITING until their prerequisites pass. Exit 0 counts only with `expect: exit 0`.
 
-**C3 (Phase 2).** In `intake`/`on_prompt`: when the session already owns an open task, a prompt that names a different key as its work (`work_key`) or classifies as a new task without naming the bound key is blocked with "This session is bound to KEY. Start a new session for: <request>" plus the exact command to start one (`claude "<request>"` in a new terminal, or a new Desktop session). A key that is only referenced creates no task. Questions and continuations pass. `bound_task` returns the session owner's task; a legacy session bound to several tasks keeps rc.1 resolution with a warning. Recovery: a prompt naming the key with a continuation phrase binds a new session explicitly. Worktrees isolate files only, never credentials or cloud resources (stated in the message and docs).
+**C3 (Phase 2).** In `intake`/`on_prompt`: when the session already owns an open task, a prompt that names a different key as its work (`work_key`) or classifies as a new task without naming the bound key is blocked with "This session is bound to KEY. Start a new session for: <request>" plus the exact command to start one (`claude "<request>"` in a new terminal, or a new Desktop session). A key that is only referenced creates no task. Questions and continuations pass. `bound_task` returns the session owner's task; a session whose task closed resolves no task, and its covered operations are denied only while a MATERIAL task is open in the same worktree (`local_material_tasks`), so housekeeping passes and another worktree's task never counts. A legacy session bound to several tasks keeps rc.1 resolution. Recovery: a prompt naming the key with a continuation phrase binds a new session explicitly. Worktrees isolate files only, never credentials or cloud resources (stated in the message and docs).
 
 **C4 (Phase 3).** `status_json(root, task)` builds the projection from `read_plan` steps, ledger evidence and step checkpoints. `groundwork_mod.tsx`: on `session.start` resolve the bound task (via `status --json` of the session), `$.ui.open` the pane; refresh on `turn.complete`, agent events and a 15-second timer while the pane is open; render from the last successful projection with its timestamp, and a "stale/unavailable" line after a failed refresh. The Mod never writes the ledger and never evaluates completion. Fallback: `groundwork task status KEY` prints the same step tree as text.
 
@@ -106,6 +106,8 @@ Compaction window: `~/.claude/settings.json` sets `modelSettings.claude-opus-5-5
 - Worktrees and separate sessions do not isolate cloud credentials or shared external resources.
 - A manual cloud change outside git does not invalidate an acceptance result; `resource:`/`env:` are kept for audit.
 - Automatic new-session creation from a hook is not documented: C3 stops and instructs.
+- Session ownership is read from the ledger of the prompt's repository: a session that owns a task in one repository is not blocked from recording a task in another repository's ledger (task records are per repository).
+- Routed model per spawn is recorded by the Mod (`started.model`); hook payloads may not carry model or effort, so telemetry records them only when present.
 - Effort cannot be set per spawn by a Mod; per-invocation and frontmatter effort are the only routes.
 - `model`/`effort` in tool hook payloads is unconfirmed on 2.1.316; when absent, routing records show UNKNOWN.
 - Org policy can disable Mods or hooks; enforcement in hooks is unaffected by a missing Mod, and a disabled hook layer is reported by the existing health check.
@@ -115,7 +117,7 @@ Compaction window: `~/.claude/settings.json` sets `modelSettings.claude-opus-5-5
 
 - Schema 4 → 5 on first save, `.schema4.bak` kept once; rc.1 reports schema 5 as unknown and reads the backup after rollback (tested).
 - Plans without tags, `## Acceptance` or step checkpoints behave as rc.1. Tasks approved before schema 5 show "acceptance gate: not active" instead of being blocked.
-- Sessions bound to several tasks before RC2 keep rc.1 resolution with a warning.
+- Sessions bound to several tasks before RC2 keep rc.1 resolution.
 - New telemetry fields are additive; readers ignore unknown fields.
 
 ## 9. Implementation phases

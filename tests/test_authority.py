@@ -468,6 +468,9 @@ def test_standard_and_worktrees() -> None:
 
         # an agent of unapproved task A cannot write under approved task B
         e.new_session()  # independent work starts in a fresh session (one task per session)
+        e.prompt(b, "continue COR-330")  # the same session also owns approved task B in repository b's ledger
+        check("a fresh session resumes approved task B by key with a continuation",
+              e.session in e.task(b, "COR-330")["sessions"])
         e.prompt(a, "COR-340: deploy a Memorystore instance in GCP")
         e.hook({"hook_event_name": "SubagentStart", "cwd": str(a), "session_id": e.session, "agent_id": "implA",
                 "agent_type": "general-purpose"})

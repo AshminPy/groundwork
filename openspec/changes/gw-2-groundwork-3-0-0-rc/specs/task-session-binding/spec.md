@@ -18,12 +18,20 @@ A session that owns an open task SHALL NOT bind a second independent task. A pro
 - **THEN** it is answered without rebinding
 
 ### Requirement: Attribution uses explicit session and task identity
-PreToolUse attribution SHALL resolve the task owned by the session (or the subagent's bound task), not the most recently mentioned key, so an unrelated request cannot use another task's approval or evidence. A task MAY resume in a new session only when the prompt names its key with a continuation request. Sessions bound to several tasks before RC2 SHALL keep the RC1 resolution and show a warning.
+PreToolUse attribution SHALL resolve the task owned by the session (or the subagent's bound task), not the most recently mentioned key, so an unrelated request cannot use another task's approval or evidence. A task MAY resume in a new session only when the prompt names its key with a continuation request. A session whose task closed SHALL resolve no other task; its covered operations SHALL be denied only while another MATERIAL task is open in the same worktree, so housekeeping of the finished task passes and a task in another worktree never affects it. Sessions bound to several tasks before RC2 SHALL keep the RC1 resolution.
 
 #### Scenario: Recovery session
 - **WHEN** a fresh session receives "continue KEY"
 - **THEN** the session is bound to KEY and its approval and evidence apply
 
+#### Scenario: Housekeeping after completion
+- **WHEN** a session whose task closed commits or archives it while a MATERIAL task is open only in another worktree
+- **THEN** the operation passes and the other worktree's approval is not used
+
+#### Scenario: Finished session beside an open task in its worktree
+- **WHEN** a session whose task closed writes outside its own change while a MATERIAL task is open in the same worktree
+- **THEN** the write is denied with the new-session action
+
 #### Scenario: Legacy multi-bound session
 - **WHEN** a session was bound to two tasks under RC1
-- **THEN** RC1 resolution applies and status warns about the multiple binding
+- **THEN** RC1 resolution applies
