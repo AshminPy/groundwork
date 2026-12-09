@@ -5,8 +5,8 @@ The installer stages the plugin into <config dir>/groundwork/plugin/ and registe
 marketplace. Claude Code runs a directory marketplace's hooks in place, so staging keeps the installed controls out
 of the editable checkout.
 
-Staged files: .claude-plugin/plugin.json, .claude-plugin/marketplace.json, skills/, agents/, hooks/hooks.json,
-hooks/groundwork_run.sh, README.md, LICENSE. Hook scripts are not staged; they are installed to <config dir>/hooks/
+Staged files: .claude-plugin/plugin.json, .claude-plugin/marketplace.json, types/index.d.ts, skills/, agents/, hooks/hooks.json,
+hooks/groundwork_run.sh, hooks/groundwork_mod.tsx, README.md, LICENSE. Hook scripts are not staged; they are installed to <config dir>/hooks/
 and reached from hooks.json as ${CLAUDE_PLUGIN_ROOT}/../../hooks/<script>.
 
 --guidance-only stages the manifest, skills and agents without hooks/, for `claude plugin eval` runs, whose temporary
@@ -24,9 +24,9 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "README.md", "LICENSE")
+FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "types/index.d.ts", "README.md", "LICENSE")
 DIRS = ("skills", "agents")
-HOOK_FILES = ("hooks/hooks.json", "hooks/groundwork_run.sh")
+HOOK_FILES = ("hooks/hooks.json", "hooks/groundwork_run.sh", "hooks/groundwork_mod.tsx")
 
 
 def stage(repo: Path, dest: Path, guidance_only: bool = False) -> list[str]:

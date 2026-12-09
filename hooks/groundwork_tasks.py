@@ -3077,6 +3077,206 @@ def acceptance_report(root: str, task: dict) -> Path:
     return path
 
 
+
+# ---------------------------------------------------------------------------------------------- workflow steps
+
+STATUS_VERSION = 1
+STEP_PHASE = re.compile(r"^##[ \t]+(.+?)[ \t]*#*[ \t]*$")
+STEP_LINE = re.compile(r"^[ \t]*-[ \t]*\[([ xX])\][ \t]+(?:(\d+(?:\.\d+)+)\.?[ \t]+)?(.*?)[ \t]*$")
+STEP_REPO = re.compile(r"\(repo:[ \t]*([^)\s]+)[ \t]*\)", re.IGNORECASE)
+STEP_AFTER = re.compile(r"\(after:[ \t]*([^)]*)\)", re.IGNORECASE)
+STEP_OWNER = re.compile(r"\(owner\b[^)]*\)", re.IGNORECASE)
+STEP_CMD = re.compile(r"`([^`\n]+)`")
+NOT_STEP_SECTIONS = ("verification", "acceptance", "acceptance tests", "outcome")
+STEP_DONE = ("REPORTED COMPLETE", "VERIFIED")
+STEP_ACTIONS = ("start", "done", "block")
+
+
+def plan_steps(tasks_text: str) -> list[dict]:
+    """The approved workflow: `## N. <phase>` headings and `- [ ] N.M <step>` lines of tasks.md, in order. A step may
+    end with `(repo: owner/name)`, `(after: N.M, ...)` and `(owner)`; backticked commands link it to declared checks.
+    Headings with no steps (and Verification, Acceptance, Outcome) are not phases. Fenced code is skipped."""
+    phases, current, fenced = [], None, False
+    for line in tasks_text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        h = STEP_PHASE.match(line)
+        if h:
+            title = h.group(1)
+            m = re.match(r"^(\d+)\.?[ \t]+(.*)$", title)
+            if title.strip().lower() in NOT_STEP_SECTIONS:
+                current = None
+                continue
+            current = {"id": m.group(1) if m else str(len(phases) + 1), "title": m.group(2) if m else title,
+                       "steps": []}
+            phases.append(current)
+            continue
+        s = STEP_LINE.match(line)
+        if not s or line[:1].isspace():
+            continue
+        if current is None:
+            current = {"id": str(len(phases) + 1), "title": "Tasks", "steps": []}
+            phases.append(current)
+        text = s.group(3)
+        after = STEP_AFTER.search(text)
+        title = " ".join(STEP_OWNER.sub("", STEP_AFTER.sub("", STEP_REPO.sub("", text))).split())
+        current["steps"].append({
+            "id": s.group(2) or f"{current['id']}.{len(current['steps']) + 1}", "title": title,
+            "done": s.group(1) in "xX", "repo": (STEP_REPO.search(text).group(1).lower() if STEP_REPO.search(text)
+                                                else ""),
+            "after": [a.strip() for a in (after.group(1).split(",") if after else []) if a.strip()],
+            "owner": bool(STEP_OWNER.search(text)), "cmds": [" ".join(c.split()) for c in STEP_CMD.findall(text)]})
+    return [p for p in phases if p["steps"]]
+
+
+def step_ids(steps: list[dict]) -> set[str]:
+    return {s["id"] for p in steps for s in p["steps"]}
+
+
+def _step_state(step: dict, cp: dict | None, verify: dict) -> tuple[str, str]:
+    """(state, why) of one step, derived from its checkbox, its checkpoint and its linked checks' evidence."""
+    linked = [verify[c] for c in step["cmds"] if c in verify]
+    reported = step["done"] or (cp or {}).get("state") == "done"
+    if reported:
+        if "failed" in linked:
+            return "FAILED", "a linked check failed at the current code"
+        if linked and all(v == "passed" for v in linked):
+            return "VERIFIED", "linked check passed at the current code"
+        if "stale" in linked:
+            return "STALE", "a linked check passed for older code; re-run it"
+        return "REPORTED COMPLETE", "ticked" if step["done"] else "reported done"
+    if (cp or {}).get("state") == "running":
+        return "RUNNING", ""
+    if (cp or {}).get("state") == "blocked":
+        return "BLOCKED", (cp or {}).get("reason", "")
+    if step["owner"]:
+        return "WAITING", "owner action"
+    return "PENDING", ""
+
+
+def _phase_state(states: list[str]) -> str:
+    for s in ("RUNNING", "FAILED", "BLOCKED", "STALE"):
+        if s in states:
+            return s
+    if all(s == "VERIFIED" for s in states):
+        return "VERIFIED"
+    if all(s in STEP_DONE for s in states):
+        return "REPORTED COMPLETE"
+    if all(s == "WAITING" for s in states):
+        return "WAITING"
+    return "PENDING"
+
+
+def step_tree(root: str, task: dict, plan: dict | None = None, state: dict | None = None) -> list[dict]:
+    """Phases with their steps, each with a derived state (PENDING, RUNNING, REPORTED COMPLETE, VERIFIED, FAILED,
+    STALE, BLOCKED, WAITING), its checkpoint times and agent. Nothing here is stored."""
+    plan = plan or (read_plan(root, task) if task.get("change") else None)
+    if not plan or not plan.get("exists"):
+        return []
+    steps = plan_steps(_md(change_dir(root, task) / "tasks.md"))
+    if not steps:
+        return []
+    state = state or (evidence_state(root, task, plan) if task.get("tier") == MATERIAL else {"verify": {}})
+    cps = task.get("steps") or {}
+    tree = []
+    for p in steps:
+        rows = []
+        for s in p["steps"]:
+            cp = cps.get(s["id"])
+            st, why = _step_state(s, cp, state.get("verify", {}))
+            rows.append({"id": s["id"], "title": s["title"], "repo": s["repo"], "after": s["after"],
+                         "owner": s["owner"], "checks": s["cmds"], "state": st, "why": why,
+                         "started": (cp or {}).get("started"), "ended": (cp or {}).get("ended"),
+                         "agent": (cp or {}).get("agent", "")})
+        tree.append({"id": p["id"], "title": p["title"], "state": _phase_state([r["state"] for r in rows]),
+                     "steps": rows})
+    return tree
+
+
+def record_step(root: str, task: dict, step: str, action: str, reason: str = "", agent: str = "") -> str | None:
+    """Record a step checkpoint (start, done, block). Returns the refusal, or None. Only an approved step id of the
+    task's tasks.md is accepted; the checkbox stays the plan's record of completion."""
+    if action not in STEP_ACTIONS:
+        return f"unknown action {action!r}: use start, done or block"
+    plan = read_plan(root, task) if task.get("change") else None
+    ids = step_ids(plan_steps(_md(change_dir(root, task) / "tasks.md"))) if plan and plan.get("exists") else set()
+    if step not in ids:
+        return f"{task['key']} has no step {step} in its tasks.md" + (f" (steps: {', '.join(sorted(ids))})" if ids
+                                                                       else "")
+    if action == "block" and not reason.strip():
+        return "a blocked step needs a reason"
+
+    def apply(t):
+        cps = t.setdefault("steps", {})
+        cp = dict(cps.get(step) or {})
+        ts = now()
+        if action == "start":
+            cp.update(state="running", started=ts, ended=None, reason="", agent=agent or cp.get("agent", ""))
+        elif action == "done":
+            cp.update(state="done", ended=ts, started=cp.get("started") or ts)
+        else:
+            cp.update(state="blocked", reason=clip(reason, 200), ended=None)
+        cps[step] = cp
+        add_history(t, "step", f"{step} {action}" + (f": {clip(reason, 120)}" if reason else ""))
+    update_task(root, task["key"], apply)
+    return None
+
+
+def status_json(root: str, task: dict) -> dict:
+    """The versioned read-only status projection (`status KEY --json`)."""
+    plan = read_plan(root, task) if task.get("change") else None
+    state = evidence_state(root, task, plan) if plan and task.get("tier") == MATERIAL else None
+    tree = step_tree(root, task, plan, state)
+    flat = [s for p in tree for s in p["steps"]]
+    done = {s["id"] for s in flat if s["state"] in STEP_DONE}
+    blockers = [clip(b.get("reason"), 200) for b in task.get("blockers") or []]
+    blockers += [f"step {s['id']}: {s['why']}" for s in flat if s["state"] == "BLOCKED"]
+    stamps = [float(h.get("ts", 0)) for h in task.get("history", [])] + [float(task.get("created_at", 0))]
+    verify = (state or {}).get("verify", {})
+    return {
+        "version": STATUS_VERSION, "key": task["key"], "title": task.get("title"), "tier": task.get("tier"),
+        "status": task.get("status"), "outcome": task.get("outcome"), "phase": phase(root, task, plan),
+        "sessions": list(task.get("sessions", [])),
+        "tasks": {"done": plan["tasks_done"], "total": plan["tasks_total"]} if plan else None,
+        "steps": tree, "active": [s["id"] for s in flat if s["state"] == "RUNNING"],
+        "ready": [s["id"] for s in flat if s["state"] == "PENDING" and all(a in done for a in s["after"])],
+        "counts": {"total": len(flat), "done": len(done), "remaining": len(flat) - len(done)},
+        "blockers": blockers, "owner_action": owner_action(root, task),
+        "verification": {"passed": sum(1 for v in verify.values() if v == "passed"), "total": len(verify),
+                         "commands": verify},
+        "review": None if not state or state.get("review") is None else {"must_fix": state["review"]},
+        "prs": [{"repo": p.get("repo"), "number": p.get("number"), "head": p.get("head")} for p in task.get("prs", [])],
+        "evidence": evidence_summary(root, task, plan, state) if plan else evidence_summary(root, task),
+        "next": next_action(root, task, plan, state), "acceptance": acceptance_json(root, task, plan),
+        "elapsed_s": round(now() - float(task.get("created_at") or now())), "updated": iso(max(stamps)),
+        "eta": None, "usage": task_usage(task),
+    }
+
+
+def task_usage(task: dict) -> dict | None:
+    """Measured usage for the task, or None (UNKNOWN) when nothing measured it."""
+    return None
+
+
+def step_lines(tree: list[dict]) -> list[str]:
+    """The terminal step tree for `status KEY` (the fallback when no pane is available)."""
+    if not tree:
+        return []
+    flat = [s for p in tree for s in p["steps"]]
+    done = sum(1 for s in flat if s["state"] in STEP_DONE)
+    out = [f"  steps: {done}/{len(flat)} done"]
+    for p in tree:
+        out.append(f"  {p['id']}. {clip(p['title'], 70)} · {p['state']}")
+        for s in p["steps"]:
+            extra = f" — {s['why']}" if s["why"] and s["state"] not in ("REPORTED COMPLETE",) else ""
+            repo = f" [{s['repo']}]" if s["repo"] else ""
+            out.append(f"    {s['id']} {s['state']}  {clip(s['title'], 70)}{repo}{extra}")
+    return out
+
+
 def render(root: str, task: dict, detail: bool = False) -> str:
     """Task, phase, progress, evidence, next action."""
     plan = read_plan(root, task) if task.get("change") else None
@@ -3180,9 +3380,17 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("list", help="open tasks in this repository (--all: every repository, every state)")
     s.add_argument("--all", action="store_true")
-    s = sub.add_parser("status", help="open tasks, or one task's status and checkpoints")
+    s = sub.add_parser("status", help="open tasks, or one task's status, steps and checkpoints")
     s.add_argument("key", nargs="?")
-    s.add_argument("--json", action="store_true", help="one task's status as JSON, with its acceptance block")
+    s.add_argument("--json", action="store_true", help="the versioned read-only status projection of KEY (without "
+                   "KEY: of the task this worktree or --session is bound to)")
+    s.add_argument("--session", metavar="ID", help="with --json and no KEY: the task bound to this session")
+    s.add_argument("--cwd", metavar="DIR", help="resolve the repository from DIR instead of the working directory")
+    s = sub.add_parser("step", help="record a workflow step checkpoint: start, done or block (with a reason)")
+    s.add_argument("key")
+    s.add_argument("step")
+    s.add_argument("action", choices=STEP_ACTIONS)
+    s.add_argument("reason", nargs="*")
     s = sub.add_parser("show", help="one task in full")
     s.add_argument("key")
     s = sub.add_parser("intake", help="record a task from a description (normally done by the prompt hook)")
@@ -3263,10 +3471,34 @@ def main(argv=None) -> int:
         if not found:
             print("no tasks recorded")
         return 0
+    if a.cmd == "status" and a.cwd:
+        if not os.path.isdir(a.cwd):
+            print(f"no directory {a.cwd}", file=sys.stderr)
+            return 2
+        os.chdir(a.cwd)
     root = repo_root(os.getcwd())
     if not root:
         print("not inside a git repository: tasks are recorded per repository", file=sys.stderr)
         return 2
+    if a.cmd == "status" and a.json and not a.key:
+        t = bound_task(root, a.session or "")
+        if not t:
+            print(f"no task bound to this worktree{' or session' if a.session else ''} in {root}", file=sys.stderr)
+            return 1
+        print(json.dumps(status_json(root, t), indent=2, sort_keys=True))
+        return 0
+    if a.cmd == "step":
+        key = a.key.upper()
+        t = load_task(root, key) if KEY_SAFE.match(key) else None
+        if not t:
+            print(f"no task {key} in {root}", file=sys.stderr)
+            return 1
+        why = record_step(root, t, a.step, a.action, " ".join(a.reason))
+        if why:
+            print(why, file=sys.stderr)
+            return 2
+        print(f"{key} step {a.step}: {a.action}")
+        return 0
     if a.cmd == "status" and a.key:
         key = a.key.upper()
         t = load_task(root, key) if KEY_SAFE.match(key) else None
@@ -3274,15 +3506,13 @@ def main(argv=None) -> int:
             print(f"no task {key} in {root}", file=sys.stderr)
             return 1
         if a.json:
-            plan = read_plan(root, t) if t.get("change") else None
-            print(json.dumps({"key": key, "title": t.get("title"), "tier": t.get("tier"), "status": t.get("status"),
-                              "outcome": t.get("outcome"), "phase": phase(root, t, plan),
-                              "tasks": {"done": plan["tasks_done"], "total": plan["tasks_total"]} if plan else None,
-                              "evidence": evidence_summary(root, t, plan), "next": next_action(root, t, plan),
-                              "acceptance": acceptance_json(root, t, plan)}, indent=2, sort_keys=True))
+            print(json.dumps(status_json(root, t), indent=2, sort_keys=True))
             return 0
         print(render(root, t))
         print("\n".join(status_lines(root, t)))
+        tree = step_lines(step_tree(root, t))
+        if tree:
+            print("\n".join(tree))
         for name, ok in checkpoints(root, t):
             print(f"  [{'x' if ok else ' '}] {key}: {name}")
         return 0

@@ -63,9 +63,17 @@ groundwork task fingerprint     # the content fingerprint a reviewer reports as 
 groundwork task check COR-123 -- <command>                      # run a declared check or acceptance command
 groundwork task check COR-123 --observe A2 --evidence "<source + what was seen>"   # record an observation
 groundwork task waive COR-123 A12 "<reason>"                    # owner only, from your own terminal
-groundwork task status COR-123 --json                           # status with the acceptance block
+groundwork task status COR-123 --json                           # versioned read-only projection: steps, evidence, acceptance
+groundwork task step COR-123 2.1 start                          # step checkpoint: start | done | block "<reason>"
 groundwork task acceptance-report COR-123                       # redacted report under ~/.claude/groundwork/reports/
 ```
+
+## Workflow tracker
+
+The task's workflow is its approved `tasks.md`: `## N. <phase>` headings and `- [ ] N.M <step>` lines (ids are stable). A step may end with `(repo: owner/name)`, `(after: N.M)` or `(owner)`; a backticked command links it to a declared check.
+- **States** (derived, never stored): PENDING, RUNNING (a `step … start` checkpoint), REPORTED COMPLETE (ticked or `step … done`), VERIFIED (ticked and its linked check passed at the current code), FAILED, STALE (rework since the check), BLOCKED, WAITING (owner step). Progress can move backward. No percentages or ETAs.
+- **Projection:** `groundwork task status KEY --json` (`"version": 1`) is read-only; `status KEY` prints the same step tree as text.
+- **Pane:** the Groundwork Mod opens a read-only pane at session start when the worktree has a task, and `/gw-status [KEY]` reopens it without a Claude turn. It refreshes after each turn and every 15 seconds while open, renders the last good projection with its time, and marks it stale when a refresh fails. It makes no model calls and writes no task record. Without Mods (policy, older client), use `status KEY`.
 
 ## Acceptance tests
 

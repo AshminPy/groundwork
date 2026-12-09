@@ -40,7 +40,7 @@ Release: version 3.0.0-rc.2 (`.claude-plugin/plugin.json`, `.claude-plugin/marke
 
 ## Impact
 
-- Code: `hooks/groundwork_tasks.py`, `hooks/groundwork_task_gate.py`, `hooks/groundwork_telemetry.py`, `hooks/groundwork_brief.py`, `hooks/hooks.json`; new Mod module `hooks/groundwork_mod.js`.
+- Code: `hooks/groundwork_tasks.py`, `hooks/groundwork_task_gate.py`, `hooks/groundwork_telemetry.py`, `hooks/groundwork_brief.py`, `hooks/hooks.json`; new Mod module `hooks/groundwork_mod.tsx`.
 - Guidance: `skills/plan`, `skills/validate`, `skills/status`, `agents/reviewer.md`, `docs/TASK-LIFECYCLE.md`, `docs/VALIDATION.md`, `docs/CONTEXT-ENGINEERING.md`.
 - Tests: one file per capability group (`tests/test_acceptance_repo_gates.py`, `tests/test_task_session.py`, `tests/test_workflow_status.py`, `tests/test_subagent_handover.py`, `tests/test_usage_telemetry.py`) plus fixture updates in existing tests.
 - Release files above. Installed rc.1, the `v3.0.0-rc.1` tag and the 2.6 backups under `~/.claude-backups/` are not touched.

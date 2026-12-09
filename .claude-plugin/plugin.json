@@ -9,5 +9,6 @@
   "homepage": "https://github.com/AshminPy/groundwork",
   "repository": "https://github.com/AshminPy/groundwork",
   "license": "MIT",
+  "types": "./types/index.d.ts",
   "keywords": ["engineering", "evidence", "openspec", "validation", "review", "safety"]
 }
