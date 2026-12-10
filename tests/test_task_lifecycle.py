@@ -710,7 +710,7 @@ def test_material_lifecycle() -> None:
               and f"complete {key}" in out.stdout, out.stdout)
         out = e.cli(repo, "complete", key)
         check("complete succeeds on evidence and points to the native archive", out.returncode == 0
-              and "COR-123 is DONE." in out.stdout and f"openspec archive {change}" in out.stdout, out.stdout + out.stderr)
+              and "COR-123 is DONE (verified" in out.stdout and f"openspec archive {change}" in out.stdout, out.stdout + out.stderr)
         check("completed task leaves the open list", "no open tasks" in e.cli(repo, "list").stdout)
 
         # ---- native archive still works; the record follows the archived change
@@ -778,7 +778,7 @@ def test_archive_completes_and_recovery() -> None:
         cmd = archive(repo, change2, native_move=True)
         ctx = context(e.ran(repo, cmd))
         check("the native /opsx:archive move completes a task whose evidence is in place",
-              "COR-125: change archived; COR-125 is DONE." in ctx and e.task(repo, "COR-125")["state"] == "complete", ctx)
+              "COR-125: change archived; COR-125 is DONE (verified" in ctx and e.task(repo, "COR-125")["state"] == "complete", ctx)
         ctx = context(e.prompt(repo, "Archive the COR-125 OpenSpec change the native way."))
         check("live run: housekeeping on a finished task does not reopen it",
               e.task(repo, "COR-125")["state"] == "complete" and not e.ledgers("COR-125.closed-*.json"), ctx[:200])

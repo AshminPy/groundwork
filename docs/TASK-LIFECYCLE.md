@@ -56,7 +56,7 @@ groundwork task list            # open tasks in this repository (--all: every re
 groundwork task show COR-123    # one task: phase, progress, verification state, review, history
 groundwork task complete COR-123
 groundwork task cancel COR-123
-groundwork task block COR-123 "waiting for the network team"   # or --clear
+groundwork task block COR-123 "waiting for the network team" --on external   # --on owner|external|claude (default claude); or --clear
 groundwork task intake "deploy the cache to production"        # record work the intake missed
 groundwork task note COR-123 "the retry helper has a stale TODO"  # record an unrelated finding; no task, no change
 groundwork task fingerprint     # the content fingerprint a reviewer reports as `Reviewed:` (--commit REV for a commit)
@@ -105,7 +105,7 @@ new prompt in that session is:
 The task's workflow is its approved `tasks.md`: `## N. <phase>` headings and `- [ ] N.M <step>` lines (ids are stable). A step may end with `(repo: owner/name)`, `(after: N.M)` or `(owner)`; a backticked command links it to a declared check.
 - **States** (derived, never stored): PENDING, RUNNING (a `step … start` checkpoint), REPORTED COMPLETE (ticked or `step … done`), VERIFIED (ticked and its linked check passed at the current code), FAILED, STALE (rework since the check), BLOCKED, WAITING (owner step). Progress can move backward. No percentages or ETAs.
 - **Projection:** `groundwork task status KEY --json` (`"version": 1`) is read-only; `status KEY` prints the same step tree as text.
-- **Pane:** the Groundwork Mod opens a read-only pane at session start when the session is linked to a task (another task open in the same folder is not shown; `continue KEY` links one), and `/gw-status [KEY]` reopens it without a Claude turn. It refreshes after each turn and every 15 seconds while open, renders the last good projection with its time, and marks it stale when a refresh fails. It makes no model calls and writes no task record. Without Mods (policy, older client), use `status KEY`.
+- **Pane:** the Groundwork Mod opens a read-only pane at session start when the session is linked to a task (another task open in the same folder is not shown; `continue KEY` links one), and `/gw-status [KEY]` reopens it without a Claude turn. It refreshes after each turn and every 15 seconds while open, renders the last good projection with its time, and marks it stale when a refresh fails. Sections: **Needs you** (owner steps, blockers recorded `--on owner`, a plan to approve or a PR to merge), **Waiting on others** (`--on external`), **Claude to fix** (FAILED, STALE and non-owner BLOCKED steps, Claude's own and unclassified older blockers) and **In progress**. A failed or stale check is never shown as the owner's. It makes no model calls and writes no task record. Without Mods (policy, older client), use `status KEY`.
 
 ## Acceptance tests
 
@@ -114,6 +114,7 @@ Acceptance tests prove the task's workflow works in the real environment. Code-l
 - **Recording:** `run:` items only through `groundwork task check KEY -- <command>`, so the gate classifies the real command; PASS needs exit 0 and the `expect:` match, and only the matched line is kept, redacted. `observe:` items with `--observe … --evidence …`, which runs nothing and needs a source.
 - **States:** passed, observed, waived, failed, stale, pending (a `post` item before the merge read-back, an `after:` item before its time, an item whose `needs:` prerequisites are not resolved) and untested. A result recorded before its prerequisites were resolved is stale. A result goes stale when its item text changes, the plan is re-approved, or a newer merged change of its repository touches its `paths:` (default: the files the task changed there). Unrelated commits do not invalidate it.
 - **Completion gate:** a MATERIAL task approved under schema 5 needs the section and every item passed, observed or waived. Waivers are owner-only. Tasks approved earlier show a warning in `status` until they are re-approved.
+- **How it completed:** DONE records an outcome, shown by `complete`, `status`, `status --json`, the pane and the usage report: `VERIFIED` (every item passed or observed, or `- none: <reason>`), `EXCEPTIONS` (one or more items waived by the owner; each is listed with its reason) or `UNGATED` (a MATERIAL plan approved before schema 5, so acceptance was not checked). Only `VERIFIED` means the acceptance criteria were proven.
 - **Limitation:** a manual cloud change made outside git does not invalidate a result; `env:` and `resource:` are kept for audit.
 
 ## Tasks that span repositories
@@ -162,6 +163,7 @@ Set `"GROUNDWORK_TASK_GATE": "off"` in the `env` of `~/.claude/settings.json`. E
 
 ## Limits
 
+- **Evidence freshness.** The evidence fingerprint covers the repository's files only. It does not see installed copies (`~/.claude`), cloud or cluster state, environment variables, credentials or external services, so a change there does not make a check or acceptance result stale. `observe:` evidence is a point-in-time observation and is not re-checked; a waiver is never re-validated. Re-run the relevant check or observation after such a change.
 - **Headless runs.** In a non-interactive `claude -p` run nobody can answer the prompt, so sensitive actions are denied, and Claude sees the reason. Run them interactively.
 - **Not a sandbox.** Programs such as Python or Node are not inspected. A script Claude writes can call a cloud API that the shell check cannot see. MCP tools are left to Claude Code's own permission rules.
 - **Intake is keyword-based.** It can miss MATERIAL work or flag harmless work. Use `groundwork task intake` or `groundwork task cancel`.

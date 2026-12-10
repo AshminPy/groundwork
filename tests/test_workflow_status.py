@@ -134,8 +134,29 @@ def test_projection_and_states() -> None:
 
         e.cli(repo, "step", "COR-900", "1.3", "block", "waiting for the network team")
         js = status(e, repo, "COR-900")
-        check("a blocked step is BLOCKED and listed with its reason", state(js, "1.3") == "BLOCKED"
-              and any("network team" in b for b in js.get("blockers", [])), str(js.get("blockers")))
+        s13 = next(s for p in js["steps"] for s in p["steps"] if s["id"] == "1.3")
+        check("a blocked step is BLOCKED with its reason, and is not a task blocker", state(js, "1.3") == "BLOCKED"
+              and "network team" in s13["why"] and js.get("blockers") == [], str(s13) + str(js.get("blockers")))
+
+        e.cli(repo, "block", "COR-900", "flaky", "lint", "run")
+        js = status(e, repo, "COR-900")
+        check("a task blocker with no --on is Claude's: kind claude, owner action none",
+              js.get("blockers") == [{"reason": "flaky lint run", "kind": "claude"}] and js.get("owner_action") == "none",
+              str(js.get("blockers")) + js.get("owner_action", ""))
+        e.cli(repo, "block", "COR-900", "vendor", "API", "down", "--on", "external")
+        js = status(e, repo, "COR-900")
+        check("--on external is waiting on others, not the owner", js["blockers"][-1]["kind"] == "external"
+              and js.get("owner_action") == "none", str(js.get("blockers")) + js.get("owner_action", ""))
+        e.cli(repo, "block", "COR-900", "choose", "the", "region", "--on", "owner")
+        js = status(e, repo, "COR-900")
+        check("--on owner is the owner's action", js["blockers"][-1]["kind"] == "owner"
+              and js.get("owner_action", "").startswith("resolve the blocker: choose the region"),
+              str(js.get("blockers")) + js.get("owner_action", ""))
+        bad = e.cli(repo, "block", "COR-900", "x", "--on", "someone")
+        check("negative: an unknown --on kind is refused", bad.returncode != 0, bad.stdout + bad.stderr)
+        e.cli(repo, "block", "COR-900", "--clear")
+        check("a cleared task lists no blockers", status(e, repo, "COR-900").get("blockers") == [],
+              str(status(e, repo, "COR-900").get("blockers")))
 
         e.cli(repo, "step", "COR-900", "1.1", "done")
         js = status(e, repo, "COR-900")

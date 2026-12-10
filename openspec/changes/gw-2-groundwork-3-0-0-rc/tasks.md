@@ -60,7 +60,7 @@ Remaining:
 
 - [x] 5.1 Version 3.0.0-rc.2 in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `CHANGELOG.md` (already applied in Phase 1 WIP; update the entry for C3–C7)
 - [x] 5.2 One consolidated regression run (all Verification commands)
-- [x] 5.3 Isolated-profile install of rc.2 and `setup.sh --rollback` to rc.1; 2.6 backups untouched (AC18)
+- [x] 5.3 Isolated-profile install of rc.2 and rollback to rc.1 with the configuration-only procedure (design §11), rehearsed on an isolated copy; 2.6 backups untouched (AC18)
 - [x] 5.4 One independent review on the final fingerprint; targeted corrections and delta review if needed
 - [ ] 5.5 Owner go-ahead to commit, push and open the PR (owner)
 - [ ] 5.6 Owner installs rc.2; live pilot evidence on a real Jira task (AC20, owner-authorised)
@@ -95,7 +95,7 @@ Remaining:
   - observe: test_placeholder_items_and_runtime_pre and test_pending_events results
 - A4 Required acceptance criteria prevent a false verified DONE
   - req: AC04
-  - observe: test_completion_gate result (complete refused until every item passed, observed or waived)
+  - observe: test_completion_gate result (complete refused until every item passed, observed or waived; DONE records VERIFIED, EXCEPTIONS with each owner waiver listed, or UNGATED)
 - A5 Invalid, stale, failed or fabricated evidence cannot pass
   - req: AC05
   - observe: test_evidence_invalidation and test_runner_and_waiver_bypass results
@@ -111,7 +111,7 @@ Remaining:
 - A9 The tracker shows completed, active, remaining and blocked work accurately
   - req: AC09
   - env: isolated profile, client 2.1.316
-  - observe: pane screenshot compared with `groundwork task status GW-2 --json` at the same time; and in a Desktop session started in a folder with one open MATERIAL task and linked to none, `/gw-status` shows no task; after `continue KEY` in that session the pane shows that task
+  - observe: pane screenshot compared with `groundwork task status GW-2 --json` at the same time; and in a Desktop session started in a folder with one open MATERIAL task and linked to none, `/gw-status` shows no task; after `continue KEY` in that session the pane shows that task; while the task has a failed or stale check, the pane lists it under Claude to fix and Needs you shows only owner steps and owner blockers
 - A10 Progress survives compaction, restart and session recovery
   - req: AC10
   - env: isolated profile
@@ -141,7 +141,7 @@ Remaining:
   - observe: `tests/test_usage_telemetry.py` results and one isolated-profile session's `turn_usage.jsonl` against the client's `/cost` view
 - A18 RC1 behaviour, active records, installation health and rollback stay compatible
   - req: AC18
-  - observe: full regression output, test_schema5_rollback_to_rc1, isolated-profile install and `setup.sh --rollback` output
+  - observe: full regression output, test_schema5_rollback_to_rc1, isolated-profile install and the configuration-only rollback rehearsal on an isolated copy
 - A19 Both RC1 defects reproduced before the fix and proven fixed after
   - req: AC19
   - observe: rc.1 failing output of `tests/test_acceptance_repo_gates.py` and the passing rc.2 output

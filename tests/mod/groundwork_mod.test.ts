@@ -47,6 +47,7 @@ const PROJECTION = {
   counts: { total: 0, done: 0, remaining: 0 },
   blockers: [],
   owner_action: 'none',
+  outcome: null,
   next: 'implement',
   evidence: 'verify 0/1',
   updated: '',
@@ -129,6 +130,78 @@ describe('groundwork mod', () => {
     await ui.press({ key: 'phase-1' })
     const opened = (await ui.findAll({ type: 'Text' })).map(t => t.text)
     expect(opened).toContain('1.1 gcloud auth login')
+    await ui.unmount()
+  })
+
+  test('Needs you holds only owner work; failed, stale and non-owner blockers go to Claude to fix', async ($, on) => {
+    const w = world(on)
+    const step = (id: string, state: string, title: string, owner = false) =>
+      ({ id, title, state, why: '', repo: '', agent: '', owner })
+    w.projection = {
+      ...PROJECTION,
+      status: 'BLOCKED',
+      outcome: null,
+      owner_action: 'resolve the blocker: choose the region',
+      blockers: [
+        { reason: 'choose the region', kind: 'owner' },
+        { reason: 'vendor API down', kind: 'external' },
+        { reason: 'flaky lint run', kind: 'claude' },
+        { reason: 'old note', kind: 'unclassified' },
+      ],
+      steps: [
+        { id: '1', title: 'Build', state: 'FAILED', steps: [
+          step('1.1', 'FAILED', 'Unit tests'),
+          step('1.2', 'STALE', 'Lint'),
+          step('1.3', 'BLOCKED', 'Deploy to dev'),
+          step('1.4', 'WAITING', 'Owner approves the key', true),
+          step('1.5', 'FAILED', 'Owner smoke test', true),
+          step('1.6', 'STALE', 'Owner sign-off', true),
+          step('1.7', 'BLOCKED', 'Owner picks the zone', true),
+        ] },
+      ],
+    }
+    await $.session.start(session)
+    const ui = await $.ui.mount({
+      plugin: 'groundwork',
+      component: 'Pane',
+      requestId: 'groundwork-task',
+      surface: 'desktop',
+      props: { title: 'Groundwork', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
+    })
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    const at = (t: string) => texts.indexOf(t)
+    const needs = at('Needs you'), others = at('Waiting on others'), fix = at('Claude to fix')
+    expect(needs).toBeGreaterThanOrEqual(0)
+    expect(others).toBeGreaterThan(needs)
+    expect(fix).toBeGreaterThan(others)
+    const between = (a: number, b: number) => texts.slice(a + 1, b)
+    expect(between(needs, others)).toEqual(
+      expect.arrayContaining(['1.4 Owner approves the key', '1.7 Owner picks the zone', 'choose the region']),
+    )
+    expect(between(needs, others).filter(t => /^1\.[12356] |lint|vendor|old note/.test(t))).toEqual([])
+    expect(between(others, fix)).toContain('vendor API down')
+    const fixed = texts.slice(fix + 1, at('old note (unclassified blocker)') + 1)
+    for (const t of ['1.1 Unit tests', '1.2 Lint', '1.3 Deploy to dev', '1.5 Owner smoke test', '1.6 Owner sign-off',
+                     'flaky lint run', 'old note (unclassified blocker)']) {
+      expect(fixed).toContain(t)
+    }
+    expect(fixed).not.toContain('1.7 Owner picks the zone')
+    await ui.unmount()
+  })
+
+  test('the header says how a DONE task was completed', async ($, on) => {
+    const w = world(on)
+    w.projection = { ...PROJECTION, status: 'DONE', outcome: 'EXCEPTIONS' }
+    await $.session.start(session)
+    const ui = await $.ui.mount({
+      plugin: 'groundwork',
+      component: 'Pane',
+      requestId: 'groundwork-task',
+      surface: 'desktop',
+      props: { title: 'Groundwork', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
+    })
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    expect(texts).toContain('DONE · with exceptions (waived by owner) · 0/0 done')
     await ui.unmount()
   })
 

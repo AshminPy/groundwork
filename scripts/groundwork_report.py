@@ -749,7 +749,7 @@ def task_metrics_path() -> Path:
 
 def task_quality(path: Path, window_days: int, ref: dt.date) -> dict:
     """Totals over the window from task_metrics.jsonl. Values recorded as unknown are counted as unknown, never as 0."""
-    out = {"tasks": 0, "done": 0, "blocked": 0, "partial": 0, "first_pass_verification": 0, "first_pass_review": 0,
+    out = {"tasks": 0, "done": 0, "done_verified": 0, "done_exceptions": 0, "done_ungated": 0, "blocked": 0, "partial": 0, "first_pass_verification": 0, "first_pass_review": 0,
            "unattributed_runs": 0, "tokens_unknown": 0, "malformed": 0}
     start = dt.datetime.combine(ref - dt.timedelta(days=window_days - 1), dt.time.min).timestamp()
     try:
@@ -763,6 +763,8 @@ def task_quality(path: Path, window_days: int, ref: dt.date) -> dict:
                 continue
             out["tasks"] += 1
             out["done"] += r.get("status") == "DONE"
+            for k in ("VERIFIED", "EXCEPTIONS", "UNGATED"):
+                out[f"done_{k.lower()}"] += r.get("status") == "DONE" and r.get("outcome") == k
             out["blocked"] += r.get("status") == "BLOCKED"
             out["partial"] += r.get("outcome") == "PARTIAL"
             out["first_pass_verification"] += int((r["first_pass"]["verification"] or {}).get("value") or 0)
@@ -780,6 +782,8 @@ def render_task_quality(q: dict) -> str:
     return "\n".join(["", "## Task quality (task ledger)", "",
                       f"- Tasks with a terminal record: {q['tasks']} (DONE {q['done']}, BLOCKED {q['blocked']}, "
                       f"PARTIAL {q['partial']})",
+                      f"- DONE by acceptance: verified {q['done_verified']}, with owner-waived exceptions "
+                      f"{q['done_exceptions']}, without an acceptance gate {q['done_ungated']}",
                       f"- First-pass failures kept after repair: {q['first_pass_verification']} check(s), "
                       f"{q['first_pass_review']} review(s) with must-fix",
                       f"- Declared runs with unknown result (inside compound commands): {q['unattributed_runs']}",

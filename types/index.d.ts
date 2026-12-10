@@ -13,6 +13,8 @@ export type StepState =
   | 'WAIVED'
   | 'UNKNOWN'
 
+export type Blocker = { reason: string; kind: 'owner' | 'external' | 'claude' | 'unclassified' }
+
 export type Step = {
   id: string
   title: string
@@ -20,6 +22,7 @@ export type Step = {
   why: string
   repo: string
   agent: string
+  owner: boolean
 }
 
 export type PhaseNode = { id: string; title: string; state: StepState; steps: Step[] }
@@ -34,8 +37,9 @@ export type Projection = {
   active: string[]
   ready: string[]
   counts: { total: number; done: number; remaining: number }
-  blockers: string[]
+  blockers: Blocker[]
   owner_action: string
+  outcome: string | null
   next: string
   evidence: string
   updated: string

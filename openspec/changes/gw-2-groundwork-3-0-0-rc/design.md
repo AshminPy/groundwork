@@ -115,7 +115,7 @@ Compaction window: `~/.claude/settings.json` sets `modelSettings.claude-opus-5-5
 
 ## 8. Migration and backward compatibility
 
-- Schema 4 → 5 on first save, `.schema4.bak` kept once; rc.1 reports schema 5 as unknown and reads the backup after rollback (tested).
+- Schema 4 → 5 on first save, `.schema4.bak` kept once. rc.1 refuses schema-5 records; the configuration-only rollback (§11) marks each one as schema 4 in place with every field kept (`.schema5.bak` beside it) and never restores the older `.schema4.bak` (tested). RC1 rollback keeps RC2 task data but cannot enforce RC2-specific acceptance controls: rc.1 ignores the added fields (acceptance items, waivers, the VERIFIED/EXCEPTIONS/UNGATED outcome, blocker kind), so a task completed under rc.1 has no acceptance gate and no such outcome.
 - Plans without tags, `## Acceptance` or step checkpoints behave as rc.1. Tasks approved before schema 5 show "acceptance gate: not active" instead of being blocked.
 - Sessions bound to several tasks before RC2 keep rc.1 resolution.
 - New telemetry fields are additive; readers ignore unknown fields.
@@ -139,6 +139,6 @@ A blocker in Phase 3 or C6 (for example Mod compatibility) is reported and the f
 ## 11. Rollback
 
 - Before install: nothing installed; discard the branch.
-- After an owner-approved install: `setup.sh --rollback` restores the latest backup (rc.1); the `v3.0.0-rc.1` tag is unchanged; schema-5 records fall back to `.schema4.bak`.
+- After an owner-approved install: the configuration-only procedure in `docs/UPGRADE-ROLLBACK.md` restores rc.1's `hooks/groundwork_*` and `groundwork/{VERSION,plugin,bin}` from the `setup.sh` backup, checks them byte for byte, and marks schema-5 records as schema 4 with every field kept (`.schema5.bak` beside each). `setup.sh --rollback` is not used: it replaces the whole config directory. Task records, telemetry and session history stay. Evidence: a personal kit outside the repository (the rc.1 kit format) was rehearsed on an isolated copy (60 records kept, 7 marked schema 4, rc.1 `list --all` reads them, 4,973 other files unchanged), and the documented commands were run as written on another isolated copy (7 converted with every field kept, session and record counts unchanged; the procedure now stops on a missing rc.1 backup and fails if any schema-5 record is left). The automated test covers only rc.1 read compatibility of a schema-4-marked record. A packaged kit builder is deferred to rc.3. The `v3.0.0-rc.1` tag is unchanged. RC1 rollback keeps RC2 task data but cannot enforce RC2-specific acceptance controls: rc.1 ignores the added fields (acceptance items, waivers, the VERIFIED/EXCEPTIONS/UNGATED outcome, blocker kind), so a task completed under rc.1 has no acceptance gate and no such outcome.
 - The 2.6 backups (`~/.claude-backups/gw26-pre-rc1-20261208-050001`, `groundwork-20261208-051534`) are never pruned or overwritten; RC2 setup writes a new timestamped backup.
 - The Mod is removed with the plugin; it holds no state outside `$.store` and its telemetry file.

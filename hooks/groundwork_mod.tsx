@@ -42,7 +42,14 @@ const COLOR: Record<string, string> = {
   WAITING: 'yellow',
 }
 const DONE = new Set(['REPORTED COMPLETE', 'VERIFIED', 'WAIVED'])
-const NEEDS_YOU = new Set(['WAITING', 'BLOCKED', 'FAILED', 'STALE'])
+// Steps Claude repairs itself: a failed or stale check, or a step blocked on something other than the owner.
+const CLAUDE_FIX = new Set(['BLOCKED', 'FAILED', 'STALE'])
+const OUTCOME: Record<string, string> = {
+  VERIFIED: 'verified',
+  EXCEPTIONS: 'with exceptions (waived by owner)',
+  UNGATED: 'acceptance not checked',
+  PARTIAL: 'partial',
+}
 
 // A step's first clause as plain text: no Markdown marks, nothing from "Verify:", "Done:", a sentence break or a
 // long bracket on.
@@ -258,7 +265,22 @@ export const register: Register = on => {
       </Box>
     )
     const all = d.steps.flatMap(p => p.steps)
-    const needsYou = all.filter(st => NEEDS_YOU.has(st.state))
+    const needsYou = all.filter(st => st.state === 'WAITING' || (st.owner && st.state === 'BLOCKED'))
+    const claudeFix = all.filter(st => CLAUDE_FIX.has(st.state) && !(st.owner && st.state === 'BLOCKED'))
+    const blockers = d.blockers ?? []
+    const ownerBlocks = blockers.filter(b => b.kind === 'owner')
+    const external = blockers.filter(b => b.kind === 'external')
+    const claudeBlocks = blockers.filter(b => b.kind !== 'owner' && b.kind !== 'external')
+    const action =
+      d.owner_action && d.owner_action !== 'none' && !d.owner_action.startsWith('resolve the blocker')
+        ? d.owner_action
+        : ''
+    const mark = (text: string, color: string, key: string) => (
+      <Box key={key} flexDirection="row">
+        <Text color={color}>{'  ■ '}</Text>
+        <Text wrap="truncate-end">{text}</Text>
+      </Box>
+    )
     const running = all.filter(st => st.state === 'RUNNING')
     const current = d.steps.find(p => doneCount(p) < p.steps.length)?.id ?? ''
     return (
@@ -267,19 +289,32 @@ export const register: Register = on => {
           <Text bold wrap="truncate-end">
             {`${d.key} · ${shortTitle(d.title)}`}
           </Text>
-          <Text>{`${d.status} · ${d.counts.done}/${d.counts.total} done`}</Text>
+          <Text>
+            {`${d.status}${d.outcome ? ` · ${OUTCOME[d.outcome] ?? d.outcome}` : ''} · ${d.counts.done}/${d.counts.total} done`}
+          </Text>
           {refreshed}
         </Box>
-        {(needsYou.length > 0 || d.blockers.length > 0) && (
+        {(needsYou.length > 0 || ownerBlocks.length > 0 || action) && (
           <Box flexDirection="column">
             <Text bold>Needs you</Text>
             {needsYou.map(st => row(st, `n${st.id}`))}
-            {d.blockers.map((b, i) => (
-              <Box key={`b${i}`} flexDirection="row">
-                <Text color="red">{'  ■ '}</Text>
-                <Text wrap="truncate-end">{b}</Text>
-              </Box>
-            ))}
+            {ownerBlocks.map((b, i) => mark(b.reason, 'red', `ob${i}`))}
+            {action ? mark(action, 'red', 'action') : null}
+          </Box>
+        )}
+        {external.length > 0 && (
+          <Box flexDirection="column">
+            <Text bold>Waiting on others</Text>
+            {external.map((b, i) => mark(b.reason, 'yellow', `eb${i}`))}
+          </Box>
+        )}
+        {(claudeFix.length > 0 || claudeBlocks.length > 0) && (
+          <Box flexDirection="column">
+            <Text bold>Claude to fix</Text>
+            {claudeFix.map(st => row(st, `c${st.id}`))}
+            {claudeBlocks.map((b, i) =>
+              mark(b.kind === 'unclassified' ? `${b.reason} (unclassified blocker)` : b.reason, 'yellow', `cb${i}`),
+            )}
           </Box>
         )}
         {running.length > 0 && (

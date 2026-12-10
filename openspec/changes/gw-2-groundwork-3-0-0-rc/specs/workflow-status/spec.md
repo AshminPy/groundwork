@@ -21,7 +21,7 @@ A step SHALL become RUNNING only through `groundwork task step KEY N.M start` or
 - **THEN** both steps show RUNNING with their agents
 
 ### Requirement: Read-only progress pane with fallback
-The Groundwork Mod SHALL open a task pane at session start when the session has a bound task, SHALL show only the task linked to the session (never another open task of the same folder), reopen it with `/gw-status` without a Claude turn, refresh on turn and agent events and a bounded timer, render only from the last successful projection, show its timestamp, and show a stale indicator after a failed refresh. It SHALL make no model calls and SHALL NOT write task records. When Mods are unavailable, `groundwork task status KEY` SHALL print the same step tree.
+The Groundwork Mod SHALL open a task pane at session start when the session has a bound task, SHALL show only the task linked to the session (never another open task of the same folder), reopen it with `/gw-status` without a Claude turn, refresh on turn and agent events and a bounded timer, render only from the last successful projection, show its timestamp, and show a stale indicator after a failed refresh. It SHALL make no model calls and SHALL NOT write task records. When Mods are unavailable, `groundwork task status KEY` SHALL print the same step tree. The pane's Needs you section SHALL list only owner work: owner steps, blockers recorded as waiting on the owner, and the owner action; failed and stale checks and other blockers SHALL be listed under Claude to fix or Waiting on others.
 
 #### Scenario: Refresh failure
 - **WHEN** the status command fails during a refresh
@@ -30,6 +30,10 @@ The Groundwork Mod SHALL open a task pane at session start when the session has 
 #### Scenario: Session not linked to a task
 - **WHEN** a session linked to no task runs `/gw-status` in a folder with one open task
 - **THEN** the pane shows no task, and after `continue KEY` in that session it shows that task
+
+#### Scenario: A failed check is not the owner's action
+- **WHEN** a step's linked check fails, or a blocker is recorded without `--on owner`
+- **THEN** Needs you does not list it and the owner action is not set by it
 
 #### Scenario: Mod disabled
 - **WHEN** Mods are disabled by policy

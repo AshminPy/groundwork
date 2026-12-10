@@ -1726,7 +1726,7 @@ def capture_review(data: dict, text: str, source: str) -> str:
     if (rec["must_fix"] or 0) > 0:
         rounds = gt.review_rounds(gt.load_task(root, key))
         if rounds > gt.MAX_REVIEW_ROUNDS:
-            gt.set_blocker(root, key, f"third review with MUST FIX ({rec['must_fix']}); owner decision needed")
+            gt.set_blocker(root, key, f"third review with MUST FIX ({rec['must_fix']}); owner decision needed", kind="owner")
             return (f"[Groundwork] {key}: a third review reported MUST FIX; {key} is BLOCKED. Report the findings to "
                     "the owner; do not dispatch another review.")
         gt.advance(root, key)

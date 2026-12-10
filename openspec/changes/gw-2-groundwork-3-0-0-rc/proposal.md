@@ -27,7 +27,7 @@ Phases are independently testable. Phase 1 must not wait on Phases 3–4.
 | 4 | C7 context and telemetry | PARTIAL (turn/tool records; tokens and compactions hard-coded unknown) | Task attribution, model/effort, compaction counts and per-turn token usage (Mod `turn.complete`), deduplicated; read-only context inventory report. |
 | 5 | Integrated validation | — | One consolidated regression run, one independent review, isolated-profile install check, rollback check. |
 
-Release: version 3.0.0-rc.2 (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `CHANGELOG.md`). Task records move to schema 5 with a `.schema4.bak` for rc.1 rollback.
+Release: version 3.0.0-rc.2 (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `CHANGELOG.md`). Task records move to schema 5 (additive fields); rollback to rc.1 marks them schema 4 and keeps every field.
 
 ## Non-goals
 

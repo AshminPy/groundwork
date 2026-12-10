@@ -2,7 +2,7 @@
 
 ## 3.0.0-rc.2 — 2026-12-09
 
-Release candidate for the controlled pilot; not a stable release. Fixes the PR-gate refusals found on a cross-repository pilot task and adds acceptance tests, one task per session, a workflow tracker, subagent handover, an opt-in model routing profile and usage telemetry (OpenSpec change `gw-2-groundwork-3-0-0-rc`). Rollback: `setup.sh --rollback` restores rc.1; the `v3.0.0-rc.1` tag is unchanged.
+Release candidate for the controlled pilot; not a stable release. Fixes the PR-gate refusals found on a cross-repository pilot task and adds acceptance tests, one task per session, a workflow tracker, subagent handover, an opt-in model routing profile and usage telemetry (OpenSpec change `gw-2-groundwork-3-0-0-rc`). Rollback: the configuration-only procedure restores rc.1's Groundwork files and keeps task records, telemetry and session history (`docs/UPGRADE-ROLLBACK.md`); rc.1 then cannot enforce the rc.2 acceptance controls. The `v3.0.0-rc.1` tag is unchanged.
 
 - Acceptance tests: a `## Acceptance` section in `tasks.md` or `design.md` lists items `A<n>` with `req:` (`run:` with `expect:`, or `observe:`; optional `needs:`, `stage: pre|post`, `repo:`, `env:`, `resource:`, `each:`, `paths:`, `after:`), or `- none: <reason>`. Items are not tasks.
   - `run:` items are recorded only through `groundwork task check KEY -- CMD`; the output passes through, PASS needs exit 0 and the `expect:` match, and only the matched line is stored, redacted.
@@ -18,7 +18,7 @@ Release candidate for the controlled pilot; not a stable release. Fixes the PR-g
   - `groundwork task status KEY --json` is a versioned read-only projection: phases and steps from `tasks.md`, derived step states (PENDING, RUNNING, REPORTED COMPLETE, VERIFIED, FAILED, STALE, BLOCKED, WAITING), ready and active steps, blockers, owner action and evidence.
   - `groundwork task step KEY N.M start|done|block` records a step checkpoint.
   - `status KEY` prints the step tree.
-  - A read-only Mod pane (`/gw-status`) shows the same projection, refreshing after each turn and every 15 seconds while open. It keeps the last good projection and marks it stale on failure. It shows only the task linked to the session, from the folder the session is in now (a desktop session starts in a temporary folder); a session linked to no task shows none, and `continue KEY` or `/gw-status KEY` shows one. A done step shows ✓; a step a passing check proves shows ✓ and `verified`. Steps that need the owner (waiting, blocked, failed, stale) and running steps are listed first; each step shows its first clause without Markdown; each phase shows its done count, and only the current phase starts open.
+  - A read-only Mod pane (`/gw-status`) shows the same projection, refreshing after each turn and every 15 seconds while open. It keeps the last good projection and marks it stale on failure. It shows only the task linked to the session, from the folder the session is in now (a desktop session starts in a temporary folder); a session linked to no task shows none, and `continue KEY` or `/gw-status KEY` shows one. A done step shows ✓; a step a passing check proves shows ✓ and `verified`. Steps that need attention are listed first (Needs you: waiting and owner-blocked steps; Claude to fix: failed, stale and other blocked steps), then running steps; each step shows its first clause without Markdown; each phase shows its done count, and only the current phase starts open.
 - Subagent handover:
   - Bound helper agents get an assignment frame.
   - Their `HANDOVER RESULT` (status, step, deliverables, files, verification, risks, next) is recorded and moves its step to REPORTED COMPLETE or BLOCKED; without it the outcome is unknown.
@@ -30,7 +30,9 @@ Release candidate for the controlled pilot; not a stable release. Fixes the PR-g
   - PreCompact counts compactions per task.
   - The Mod hands each turn's token totals to `turn_usage.jsonl`, once per turn id. Task metrics and `status --json` report them; missing data stays unknown.
   - `groundwork telemetry inventory` reports instruction and memory files, enabled plugins with skill and agent counts, MCP server names and the compaction window source, and writes a Markdown report (`--json` writes nothing).
-- Task records move to schema 5. The first save keeps a `.schema4.bak` that rc.1 reads after rollback.
+- Task records move to schema 5, which only adds fields. The first save keeps a `.schema4.bak`. Rolling back to rc.1 marks schema-5 records as schema 4 and keeps every field (docs/UPGRADE-ROLLBACK.md); an older `.schema4.bak` would lose newer work.
+- DONE records how the task completed: `VERIFIED`, `EXCEPTIONS` (owner-waived acceptance, listed with reasons) or `UNGATED` (plan approved before schema 5). `complete`, `status`, `--json`, the pane and the usage report show it.
+- Blockers record who they wait on: `block KEY "<reason>" --on owner|external|claude` (default claude). The owner action and the pane's Needs you list only owner work; failed and stale checks and Claude's own blockers appear under Claude to fix, external ones under Waiting on others.
 
 ## 3.0.0-rc.1 — 2026-12-08
 

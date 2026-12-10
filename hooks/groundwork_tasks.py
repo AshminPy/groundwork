@@ -60,6 +60,10 @@ DONE, BLOCKED, CANCELLED_STATUS = "DONE", "BLOCKED", "CANCELLED"
 STATUSES = (PLANNING, APPROVED, EXECUTING, CHECKING, AWAITING_EXTERNAL, VERIFYING, DOCUMENTING, DONE, BLOCKED,
             CANCELLED_STATUS)
 PARTIAL = "PARTIAL"
+# How a DONE task was completed: every acceptance item proven, some waived by the owner, or no acceptance gate.
+VERIFIED_OUTCOME, EXCEPTIONS, UNGATED = "VERIFIED", "EXCEPTIONS", "UNGATED"
+# Who a blocker waits on: the owner, someone outside (another team, a service), or Claude itself.
+BLOCKER_KINDS = ("owner", "external", "claude")
 MAX_AGENTS = 30
 MAX_SESSIONS = 20
 CLOSED_STATES = (COMPLETE, CANCELLED)  # any other state (including schema-1 states) is open
@@ -2036,12 +2040,13 @@ def transition(root: str, key: str, target: str, reason: str = "", actor: str = 
             if ctx.get("partial"):
                 t["outcome"] = PARTIAL
             t["blocked_from"] = edge_from
-            t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300)})
+            t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300),
+                                                 "kind": ctx.get("kind") or "claude"})
         if target == CANCELLED_STATUS:
             _void_approvals(t, "task cancelled")
         if target == DONE:
             t["completed_at"] = now()
-            t["outcome"] = None
+            t["outcome"] = ctx.get("outcome")
         if target == AWAITING_EXTERNAL and ctx.get("external"):
             t.setdefault("external", []).append({"ts": now(), "ref": clip(ctx["external"], 200)})
         t["status"] = target
@@ -2821,6 +2826,22 @@ def completion_acceptance_problems(root: str, task: dict, plan: dict) -> list[st
     return out
 
 
+OUTCOME_TEXT = {VERIFIED_OUTCOME: " (verified: every acceptance item proven)",
+                EXCEPTIONS: " with exceptions (acceptance waived by the owner, not proven)",
+                UNGATED: " without an acceptance gate (plan approved before schema 5; acceptance not checked)"}
+
+
+def completion_outcome(root: str, task: dict) -> tuple[str | None, list[dict]]:
+    """How a task that is about to be DONE was completed, and its waived acceptance items. STANDARD: None."""
+    if task.get("tier") != MATERIAL:
+        return None, []
+    plan = read_plan(root, task)
+    if not acceptance_gated(task, plan):
+        return UNGATED, []
+    waived = [r for r in acceptance_state(root, task, plan) if r["state"] == "waived"]
+    return (EXCEPTIONS if waived else VERIFIED_OUTCOME), waived
+
+
 def complete(root: str, key: str) -> tuple[bool, str]:
     task = load_task(root, key)
     if not task:
@@ -2839,10 +2860,12 @@ def complete(root: str, key: str) -> tuple[bool, str]:
         problems = completion_problems(root, task) or [f"status is {task.get('status')}, not DOCUMENTING"]
         update_task(root, key, lambda t: add_history(t, "completion-refused", f"{len(problems)} unmet condition(s)"))
         return False, f"{key} is not complete yet ({task.get('status')}):\n" + "\n".join(f"  - {p}" for p in problems)
-    moved, problems = transition(root, key, DONE, "evidence passed", "complete")
+    outcome, waived = completion_outcome(root, task)
+    moved, problems = transition(root, key, DONE, "evidence passed", "complete", outcome=outcome)
     if not moved:
         return False, f"{key} is not complete yet:\n" + "\n".join(f"  - {p}" for p in problems)
-    lines = [f"{key} is DONE."]
+    lines = [f"{key} is DONE{OUTCOME_TEXT.get(outcome, '')}."]
+    lines += [f"  acceptance {r['id']} waived by the owner: {r['why']}" for r in waived]
     lines += scope_lines(root, task)
     if task.get("tier") == MATERIAL:
         plan = read_plan(root, task)
@@ -2931,9 +2954,13 @@ def cancel(root: str, key: str) -> tuple[bool, str]:
     return (True, f"{key} cancelled; its approvals are void.") if moved else (False, "; ".join(problems))
 
 
-def set_blocker(root: str, key: str, reason: str | None, partial: bool = False) -> tuple[bool, str]:
+def set_blocker(root: str, key: str, reason: str | None, partial: bool = False,
+                kind: str = "claude") -> tuple[bool, str]:
     """Record a blocker (transition #12; status BLOCKED, last status kept), or clear it (#13: back to the last
-    status, or PLANNING when the approval is no longer current). `partial` also records the outcome PARTIAL."""
+    status, or PLANNING when the approval is no longer current). `partial` also records the outcome PARTIAL;
+    `kind` says who the blocker waits on (BLOCKER_KINDS)."""
+    if kind not in BLOCKER_KINDS:
+        return False, f"a blocker waits on one of {', '.join(BLOCKER_KINDS)}, not {kind!r}"
     task = load_task(root, key)
     if task is None:
         return False, f"no task {key} in this repository's ledger"
@@ -2942,12 +2969,12 @@ def set_blocker(root: str, key: str, reason: str | None, partial: bool = False) 
     if reason:
         if task.get("status") == BLOCKED:
             def more(t):
-                t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300)})
+                t.setdefault("blockers", []).append({"ts": now(), "reason": clip(reason, 300), "kind": kind})
                 t["outcome"] = PARTIAL if partial else t.get("outcome")
                 add_history(t, "blocked", reason)
             update_task(root, key, more)
             return True, f"{key}: blocker recorded (already BLOCKED)"
-        moved, problems = transition(root, key, BLOCKED, reason, "cli", partial=partial)
+        moved, problems = transition(root, key, BLOCKED, reason, "cli", partial=partial, kind=kind)
         if not moved:
             return False, "; ".join(problems)
         if partial:
@@ -3026,7 +3053,8 @@ def owner_action(root: str, task: dict) -> str:
     if st == PLANNING and task.get("tier") == MATERIAL:
         return "approve the plan when it is presented in Plan mode"
     if st == BLOCKED:
-        return "resolve the blocker: " + clip((task.get("blockers") or [{}])[-1].get("reason"), 160)
+        last = (task.get("blockers") or [{}])[-1]
+        return ("resolve the blocker: " + clip(last.get("reason"), 160)) if last.get("kind") == "owner" else "none"
     if st == AWAITING_EXTERNAL:
         left = outcome_state(root, task)[0]
         return ("review and merge the pull request(s), or complete the declared deployment" if left else "none")
@@ -3510,8 +3538,8 @@ def status_json(root: str, task: dict) -> dict:
     tree = step_tree(root, task, plan, state)
     flat = [s for p in tree for s in p["steps"]]
     done = {s["id"] for s in flat if s["state"] in STEP_DONE}
-    blockers = [clip(b.get("reason"), 200) for b in task.get("blockers") or []]
-    blockers += [f"step {s['id']}: {s['why']}" for s in flat if s["state"] == "BLOCKED"]
+    blockers = [{"reason": clip(b.get("reason"), 200), "kind": b.get("kind") or "unclassified"}
+                for b in (task.get("blockers") or [])] if task.get("status") == BLOCKED else []
     stamps = [float(h.get("ts", 0)) for h in task.get("history", [])] + [float(task.get("created_at", 0))]
     verify = (state or {}).get("verify", {})
     return {
@@ -3685,6 +3713,8 @@ def main(argv=None) -> int:
     s.add_argument("reason", nargs="*")
     s.add_argument("--clear", action="store_true")
     s.add_argument("--partial", action="store_true", help="also record the outcome PARTIAL")
+    s.add_argument("--on", choices=BLOCKER_KINDS, default="claude",
+                   help="who the blocker waits on: owner, external (another team or service) or claude (default)")
     s = sub.add_parser("check", help="advance the task as far as its evidence allows; `check KEY -- CMD` runs a "
                        "declared verification command and records its exit status")
     s.add_argument("key")
@@ -3863,7 +3893,7 @@ def main(argv=None) -> int:
         if not a.clear and not a.reason:
             print("give a reason, or --clear", file=sys.stderr)
             return 2
-        ok, msg = set_blocker(root, key, None if a.clear else " ".join(a.reason), a.partial)
+        ok, msg = set_blocker(root, key, None if a.clear else " ".join(a.reason), a.partial, a.on)
     print(msg, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
 

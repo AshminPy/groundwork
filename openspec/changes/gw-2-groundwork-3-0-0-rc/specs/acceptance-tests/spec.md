@@ -36,7 +36,7 @@ A result SHALL be stale when its item text changes, when the plan is approved ag
 - **THEN** it is pending, and the task is neither BLOCKED nor DONE
 
 ### Requirement: Completion needs every acceptance item resolved
-A MATERIAL task whose current approval was recorded under schema 5 SHALL NOT become DONE unless the plan declares `## Acceptance` (or `- none: <reason>`) and every item is passed, observed or waived in its latest valid state. A waiver SHALL be recorded only by `groundwork task waive` from the owner's terminal: it SHALL be refused inside Claude Code and denied by the gate, and SHALL record reason, time, terminal and approval revision. A task approved before schema 5 SHALL show a warning instead.
+A MATERIAL task whose current approval was recorded under schema 5 SHALL NOT become DONE unless the plan declares `## Acceptance` (or `- none: <reason>`) and every item is passed, observed or waived in its latest valid state. A waiver SHALL be recorded only by `groundwork task waive` from the owner's terminal: it SHALL be refused inside Claude Code and denied by the gate, and SHALL record reason, time, terminal and approval revision. A task approved before schema 5 SHALL show a warning instead. DONE SHALL record how the task completed: `VERIFIED` when every item passed or was observed (or `- none: <reason>`), `EXCEPTIONS` when any item was waived, `UNGATED` when the acceptance gate did not apply; every status consumer SHALL show it.
 
 #### Scenario: Agent waiver
 - **WHEN** a Claude Code session runs `groundwork task waive KEY A1 "…"`
@@ -45,6 +45,14 @@ A MATERIAL task whose current approval was recorded under schema 5 SHALL NOT bec
 #### Scenario: Owner waiver
 - **WHEN** the owner waives the only open item from their terminal
 - **THEN** completion is allowed and the waiver appears in the report with its provenance
+
+#### Scenario: Completion with a waiver is not verified
+- **WHEN** a task completes with one item waived by the owner
+- **THEN** it is DONE with the outcome EXCEPTIONS, and `complete` lists the waived item with its reason
+
+#### Scenario: Plan approved before schema 5
+- **WHEN** such a task completes
+- **THEN** it is DONE with the outcome UNGATED, not VERIFIED
 
 ### Requirement: Acceptance reporting
 `groundwork task status` SHALL show `accept <resolved>/<total>` with observed, waived, failed, stale, pending and left counts; `show` SHALL list each item; `status --json` SHALL include an `acceptance` block; `groundwork task acceptance-report KEY` SHALL write a redacted Markdown report under `~/.claude/groundwork/reports/` with each item's expected outcome, result, evidence, environment, revision and time, the waivers and the outstanding items.

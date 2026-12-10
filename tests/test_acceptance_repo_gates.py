@@ -384,9 +384,16 @@ def test_completion_gate() -> None:
         e.note(repo, key)
         r = e.cli(repo, "complete", key)
         check("owner waiver + observed: complete is allowed", r.returncode == 0, r.stdout + r.stderr)
+        check("  ... recorded as DONE with exceptions, not verified", e.task(repo, key).get("outcome") == "EXCEPTIONS"
+              and "with exceptions" in r.stdout and "A1 waived by the owner: probe host retired" in r.stdout
+              and "(verified" not in r.stdout, r.stdout + str(e.task(repo, key).get("outcome")))
+        js = json.loads(e.cli(repo, "status", key, "--json").stdout or "{}")
+        check("  ... and `status --json` reports the outcome EXCEPTIONS", js.get("outcome") == "EXCEPTIONS", str(js))
 
         r, repo, key = attempt("none", "- none: documentation only, no runtime behaviour")
         check("`none: <reason>`: complete is allowed", r.returncode == 0, r.stdout + r.stderr)
+        check("  ... recorded as DONE (verified)", e.task(repo, key).get("outcome") == "VERIFIED"
+              and "is DONE (verified" in r.stdout, r.stdout + str(e.task(repo, key).get("outcome")))
         repo = make_repo(tmp, "noneempty")
         ready_task(e, tmp, repo, "COR-760", acceptance="- none:", marker=tmp / "ne")
         probs = plan_of(e, repo, "COR-760")["problems"]
@@ -406,6 +413,9 @@ def test_completion_gate() -> None:
         e.note(repo, "COR-761")
         r = e.cli(repo, "complete", "COR-761")
         check("  ... and completion is not blocked by it", r.returncode == 0, r.stdout + r.stderr)
+        check("  ... but is recorded as DONE without an acceptance gate, not verified",
+              e.task(repo, "COR-761").get("outcome") == "UNGATED" and "without an acceptance gate" in r.stdout,
+              r.stdout + str(e.task(repo, "COR-761").get("outcome")))
     finish()
 
 
@@ -510,7 +520,8 @@ RC1_TAG = "v3.0.0-rc.1"
 
 
 def test_schema5_rollback_to_rc1() -> None:
-    print("schema 4 -> 5 migration keeps a backup; rollback to the rc.1 build restores it")
+    print("schema 4 -> 5 migration keeps a backup; rc.1 read compatibility of a record marked schema 4 "
+          "(the schema rule only; the rollback procedure is in docs/UPGRADE-ROLLBACK.md)")
     import io
     import tarfile
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -539,13 +550,17 @@ def test_schema5_rollback_to_rc1() -> None:
                      "print('\\n'.join(gt.ledger_problems(gt.repo_root(sys.argv[2]))))")
         r = subprocess.run([sys.executable, "-c", probe_src, str(rc1.parent), str(repo)], capture_output=True,
                            text=True, timeout=60, env=e.env)
-        check("the rc.1 build reports the schema-5 record as untrusted (why rollback restores the backup)",
+        check("the rc.1 build reports the schema-5 record as untrusted (why rollback marks it schema 4)",
               "schema 5 is not known" in r.stdout, r.stdout + r.stderr)
-        path.write_bytes(bak.read_bytes())
+        rec5 = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(rec5, schema=4)))
         r = subprocess.run([sys.executable, str(rc1), "show", "COR-795"], cwd=repo, capture_output=True, text=True,
                            timeout=60, env=e.env)
-        check("rollback: after restoring the backup the rc.1 build reads the record", r.returncode == 0
+        check("rc.1 read compatibility: after marking the record schema 4 the rc.1 build reads it", r.returncode == 0
               and "COR-795" in r.stdout, r.stdout + r.stderr)
+        check("rc.1 read compatibility: marking the record schema 4 keeps every rc.2 field",
+              {k: v for k, v in json.loads(path.read_text()).items() if k != "schema"}
+              == {k: v for k, v in rec5.items() if k != "schema"})
     finish()
 
 

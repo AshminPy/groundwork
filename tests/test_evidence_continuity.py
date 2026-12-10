@@ -655,9 +655,13 @@ def test_status_and_metrics() -> None:
 
         e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(repo, "COR-591: deploy a GoldenGate VM in GCP with terraform")
-        e.cli(repo, "block", "COR-591", "waiting for the owner", "--partial")
+        e.cli(repo, "block", "COR-591", "flaky", "lint", "run", "--partial")
         out = e.cli(repo, "status", "COR-591").stdout
-        check("status: blocked task names the owner action", "owner action: resolve the blocker" in out, out)
+        check("status: a blocker Claude can resolve is not an owner action", "owner action: none" in out, out)
+        e.cli(repo, "block", "COR-591", "waiting for the owner", "--on", "owner")
+        out = e.cli(repo, "status", "COR-591").stdout
+        check("status: a blocker recorded --on owner names the owner action",
+              "owner action: resolve the blocker: waiting for the owner" in out, out)
         rec = [json.loads(x) for x in (e.cfg / "groundwork" / "telemetry" / "task_metrics.jsonl").read_text().splitlines()]
         check("metrics: BLOCKED with PARTIAL is recorded with its outcome",
               any(x["key"] == "COR-591" and x["status"] == "BLOCKED" and x["outcome"] == "PARTIAL" for x in rec))
@@ -674,6 +678,28 @@ def test_status_and_metrics() -> None:
         check("report: reads the metrics record (task quality section) without breaking", r.returncode == 0
               and "## Task quality (task ledger)" in text and "Tasks with a terminal record: 2" in text,
               r.stdout + r.stderr + text[-400:])
+
+        done = [json.loads(x) for x in (e.cfg / "groundwork" / "telemetry" / "task_metrics.jsonl").read_text().splitlines()]
+        done = [x for x in done if x["key"] == "COR-590"][-1]
+        base = {k: 0 for k in ("VERIFIED", "EXCEPTIONS", "UNGATED")}
+        if done.get("outcome") in base:
+            base[done["outcome"]] += 1
+        extra = [dict(done, key=f"COR-59{n}", outcome=o) for n, o in
+                 ((3, "VERIFIED"), (4, "EXCEPTIONS"), (5, "EXCEPTIONS"), (6, "UNGATED"), (7, None))]
+        with (e.cfg / "groundwork" / "telemetry" / "task_metrics.jsonl").open("a") as f:
+            f.writelines(json.dumps(x) + "\n" for x in extra)
+        for x in extra:
+            if x["outcome"]:
+                base[x["outcome"]] += 1
+        r = subprocess.run([sys.executable, str(REPORT), "generate", "--out", str(tmp / "reports2"), "--snapshot"],
+                           capture_output=True, text=True, env=e.env, timeout=120)
+        md = next((tmp / "reports2").glob("*.md"), None)
+        text = md.read_text() if md else ""
+        check("report: splits DONE into verified, owner-waived exceptions and ungated; a DONE without an outcome "
+              "is in none of them", r.returncode == 0 and "DONE 6," in text
+              and f"- DONE by acceptance: verified {base['VERIFIED']}, with owner-waived exceptions "
+              f"{base['EXCEPTIONS']}, without an acceptance gate {base['UNGATED']}" in text,
+              r.stdout + r.stderr + text[-600:])
     finish()
 
 
