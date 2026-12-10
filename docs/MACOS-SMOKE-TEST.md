@@ -1,5 +1,7 @@
 # macOS smoke test for Groundwork 2.4
 
+> **Historical document.** It describes Groundwork 2.4, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 About 10 minutes. It checks on a real Mac what could only be checked on Linux so far. Everything installs into a **throwaway HOME**, so your own `~/.claude` is not touched. Run it from Terminal.app or iTerm2 in a **bash** shell (type `bash`; macOS's own `/bin/bash` is 3.2, which is the point of step 1). The commands were run here with bash on Linux; zsh was not tried. One optional step makes one small model call (the tool caps it at USD 0.25).
 
 **Needs:** a clone of this repo at the 2.4.0 commit, `git`, `python3` 3.10+, Node 20.19+ with `npm`, Claude Code 2.1+ on your PATH, OpenSpec already installed (`openspec --version`; if it is missing, `setup.sh` would install it globally with npm), and `tmux` for step 5 (`brew install tmux`).

@@ -1,5 +1,7 @@
 # GW-3.0 M4A exit report — release candidate readiness
 
+> **Historical document.** It describes the 3.0 M4A milestone, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 - [Status](#status)
 - [What changed](#what-changed)
 - [R1–R15 release rows](#r1r15-release-rows)

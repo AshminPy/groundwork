@@ -1,5 +1,7 @@
 # GW-3.0 M1 exit report — native guidance
 
+> **Historical document.** It describes the 3.0 M1 milestone, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 - [Status](#status)
 - [Review round 2 (PR #104 at 3e4f22f)](#review-round-2-pr-104-at-3e4f22f)
 - [What changed](#what-changed)

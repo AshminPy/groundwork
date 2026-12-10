@@ -1,5 +1,7 @@
 # Groundwork 2.5.0 — release notes and report
 
+> **Historical document.** It describes Groundwork 2.5, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 **Release version**: 2.5.0 (MINOR: new capabilities and security fixes, no removed command, no changed default).
 
 **Status**: prepared on 2026-10-26 on the `release/2.5.0` branch. The owner approved this scope on 2026-10-26: merge PR #61, then release.

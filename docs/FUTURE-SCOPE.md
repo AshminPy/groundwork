@@ -1,5 +1,7 @@
 # Future scope — the agreed direction for Groundwork and the wider Claude harness
 
+> **Historical document.** It describes the direction agreed in 2026-09 to 2026-12, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 **Status of this document:** design intent, agreed 2026-09-20. It changes nothing at runtime. Every item below is labelled either **CURRENT (1.1.0)** — implemented, installed, and covered by [VALIDATION.md](VALIDATION.md) — or **FUTURE** — a direction to evaluate, not a capability that exists. Nothing marked FUTURE should be described anywhere as working.
 
 ## 1. The goal

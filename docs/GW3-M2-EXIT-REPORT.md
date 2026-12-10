@@ -1,5 +1,7 @@
 # GW-3.0 M2 exit report — authority and state (revision 3, Core)
 
+> **Historical document.** It describes the 3.0 M2 milestone, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 - [Status](#status)
 - [What changed](#what-changed)
 - [Acceptance matrix](#acceptance-matrix)

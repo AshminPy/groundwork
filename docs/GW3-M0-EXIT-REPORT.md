@@ -1,5 +1,7 @@
 # GW-3.0 M0 exit report — reset and healthy baseline
 
+> **Historical document.** It describes the 3.0 M0 milestone, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 - [Status](#status)
 - [Owner review round 1](#owner-review-round-1)
 - [Test matrix](#test-matrix)

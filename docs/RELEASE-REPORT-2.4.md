@@ -1,5 +1,7 @@
 # Groundwork 2.4.0 — release notes and report
 
+> **Historical document.** It describes Groundwork 2.4, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 **Release version**: 2.4.0 (MINOR: new capabilities, no removed command, no changed default).
 
 **Status**: released as `v2.4.0` on 2026-10-13, after a local acceptance test. The owner chose this scope (2.4.0 plus the macOS fix).

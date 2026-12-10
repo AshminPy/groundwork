@@ -1,5 +1,7 @@
 # GW-3.0 M3 exit report — evidence, review quality and continuity
 
+> **Historical document.** It describes the 3.0 M3 milestone, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 - [Status](#status)
 - [What changed](#what-changed)
 - [Safeguards](#safeguards)

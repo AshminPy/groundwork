@@ -1,5 +1,7 @@
 # Groundwork 2.1.0 — release report (merged to main)
 
+> **Historical document.** It describes Groundwork 2.1, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 Originally prepared, as a release-candidate report, at the end of the autonomous implementation authorized by the "Groundwork 2.1 — Context, Capabilities, Routines & UX" brief, for owner review before any merge decision. That review is now complete and the owner has made the merge decision described below; the rest of this report is kept as the historical record of what was reviewed, not rewritten. It duplicates nothing from `docs/VALIDATION.md`, `openspec/changes/groundwork-2.1-context-routines-ux/design.md`, or that change's `tasks.md` — it points at them — except where a number needed to be re-verified fresh for this report (each such number is marked with the exact command run). Structure follows the brief's own required sections.
 
 **Release status: MERGED to `main`** via PR [#22](https://github.com/AshminPy/groundwork/pull/22) (merge commit `e3d4b4f40564c828ad7416458038858c40fbf1f7`), by explicit owner decision after 4 rounds of independent review (§11), Must-fix: 0. **Still NOT tagged and NOT published as a GitHub release** — that narrower constraint remains in force; only the "never merge to main" constraint has been explicitly lifted by the owner.

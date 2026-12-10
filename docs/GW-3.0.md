@@ -9,6 +9,8 @@ implementation_scope: core-only
 
 # GW-3.0 — Groundwork Core Project Blueprint
 
+> **Historical document.** It describes the design proposal for 3.0, not what was built, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 **A lightweight, native-first, deterministic, evidence-driven engineering harness for Claude Code.**
 
 This is the proposed replacement blueprint, not a claim that any GW-3.0 feature is implemented. Once the owner approves it, the versioned repository copy becomes the product and architecture reference. A milestone's approved OpenSpec change defines the work authorized for that milestone. Historical V1/V2/V3 documents remain available as evidence, but do not supply active instructions. This blueprint fixes the architecture and behavior; it does not prescribe an unnecessary new implementation when existing code already satisfies the contract.

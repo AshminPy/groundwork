@@ -1,5 +1,7 @@
 # Context engineering (Groundwork 2.1)
 
+> **Historical document.** It describes Groundwork 2.1 (apart from the 3.0.0-rc.2 section at the end), and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 What actually enters a Claude Code session's context when Groundwork is installed, classified and measured where the platform exposes a real measurement. No fabricated token counts — anything not directly measurable is stated as such.
 
 ## Inventory
