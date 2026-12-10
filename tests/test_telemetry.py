@@ -291,7 +291,7 @@ def test_telemetry_hook() -> None:
         r = run({**payload, "transcript_path": "/nonexistent/x.jsonl"}, env)
         check("unreadable transcript -> still records (block present) with empty observed facts", r.returncode == 0 and last(events)["observed"]["tools"] == [])
         r = run(payload, {**env, "GROUNDWORK_TELEMETRY_PATH": "/nonexistent-root-dir/events.jsonl"})
-        check("unwritable path -> exit 0, silent", r.returncode == 0 and r.stdout == "" and r.stderr == "")
+        check("unwritable path -> exit 1 (non-blocking), reported on stderr", r.returncode == 1 and r.stdout == "" and "telemetry failed" in r.stderr)
     finish()
 
 
@@ -412,18 +412,18 @@ def test_tool_call_telemetry() -> None:
         check("GROUNDWORK_TOOL_TELEMETRY_PATH override honoured", alt.is_file() and len(alt.read_text().splitlines()) == 1)
         check("override does not touch the default path", len(events.read_text().splitlines()) == n_before)
 
-        # malformed stdin, unwritable path: silent, exit 0 (same fail-open contract as the per-turn record)
+        # malformed stdin: silent, exit 0; unwritable path: non-blocking exit 1 with the failure on stderr
         r = run(None, env, raw="not json")
         check("malformed input -> exit 0, silent", r.returncode == 0 and r.stdout == "")
         r = run(payload, {**env, "GROUNDWORK_TOOL_TELEMETRY_PATH": "/nonexistent-root-dir/tool_events.jsonl"})
-        check("unwritable path -> exit 0, silent", r.returncode == 0 and r.stdout == "" and r.stderr == "")
+        check("unwritable path -> exit 1 (non-blocking), reported on stderr", r.returncode == 1 and r.stdout == "" and "telemetry failed" in r.stderr)
         # the path above is creatable when the tests run as root, so also use a parent that is a regular
         # file — the OSError path fails for every user, root included
         a_file = tmp / "not-a-dir"
         a_file.write_text("x")
         r = run(payload, {**env, "GROUNDWORK_TOOL_TELEMETRY_PATH": str(a_file / "tool_events.jsonl")})
-        check("path under a regular file (fails even as root) -> exit 0, silent",
-              r.returncode == 0 and r.stdout == "" and r.stderr == "" and a_file.read_text() == "x")
+        check("path under a regular file (fails even as root) -> exit 1, reported on stderr",
+              r.returncode == 1 and r.stdout == "" and "telemetry failed" in r.stderr and a_file.read_text() == "x")
 
         # the per-turn Stop record is completely unaffected: still written to its own file, untouched by tool-call traffic
         t = transcript(tmp, [[{"name": "Bash", "input": {"command": "pytest -q"}}]], "turn.jsonl")

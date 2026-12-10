@@ -18,6 +18,7 @@ set) by install.sh, and made reachable via PATH by the env-script mechanism inst
 up (see merge_settings.py-style additive/idempotent pattern — scripts/groundwork_cli.py itself
 never touches PATH or shell rc files; that is install.sh's job).
 """
+from __future__ import annotations
 import argparse
 import os
 import subprocess
@@ -63,18 +64,11 @@ INSTALLED_STATUSLINE_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_status
 # `copilot` is the same kind of pass-through: every arg after "copilot" is forwarded verbatim to the installed
 # groundwork_copilot.py, which owns terminal resolution, redaction and the (tool-less) model call.
 INSTALLED_COPILOT_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_copilot.py"
-# groundwork_policy.py owns the central policy (deny / ask / allow): show, doctor, apply, managed.
-INSTALLED_POLICY_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_policy.py"
 # `task` is the same kind of pass-through to the task ledger (openspec/changes/add-task-lifecycle-gate/). It lives in
 # hooks/ because the task gate hook imports it as a sibling module; one installed copy serves both.
 INSTALLED_TASKS_PY = CLAUDE_DIR / "hooks" / "groundwork_tasks.py"
-# `workflow` is the same kind of pass-through to the workflow state engine (openspec/changes/cloudops-platform-mvp/,
-# section 9), which imports the task ledger as a sibling module. From a repository clone the clone's own engine runs;
-# installed, the installed copy does.
-CLONE_ENGINE_PY = Path(__file__).resolve().parent.parent / "hooks" / "groundwork_engine.py"
-INSTALLED_ENGINE_PY = CLAUDE_DIR / "hooks" / "groundwork_engine.py"
-CLONE_PROGRESS_PY = Path(__file__).resolve().parent.parent / "hooks" / "groundwork_progress.py"
-INSTALLED_PROGRESS_PY = CLAUDE_DIR / "hooks" / "groundwork_progress.py"
+# `telemetry` passes through to the installed telemetry hook script: `inventory [--json]` (read-only).
+INSTALLED_TELEMETRY_PY = CLAUDE_DIR / "hooks" / "groundwork_telemetry.py"
 
 
 def _read_version() -> str | None:
@@ -178,14 +172,14 @@ def cmd_copilot(extra_argv: list[str]) -> int:
     return result.returncode
 
 
-def cmd_policy(extra_argv: list[str]) -> int:
-    if not INSTALLED_POLICY_PY.exists():
-        print(f"policy: {INSTALLED_POLICY_PY} not found — is Groundwork installed? "
-              "(re-run install.sh, or run scripts/groundwork_policy.py directly from a repo clone)",
-              file=sys.stderr)
+def cmd_telemetry(extra_argv: list[str]) -> int:
+    if extra_argv[:1] != ["inventory"]:
+        print("usage: groundwork telemetry inventory [--json]", file=sys.stderr)
+        return 2
+    if not INSTALLED_TELEMETRY_PY.is_file():
+        print(f"groundwork: {INSTALLED_TELEMETRY_PY} is not installed (re-run install.sh)", file=sys.stderr)
         return 1
-    result = subprocess.run([sys.executable, str(INSTALLED_POLICY_PY), *extra_argv])
-    return result.returncode
+    return subprocess.run([sys.executable, str(INSTALLED_TELEMETRY_PY), *extra_argv]).returncode
 
 
 def cmd_task(extra_argv: list[str]) -> int:
@@ -194,25 +188,6 @@ def cmd_task(extra_argv: list[str]) -> int:
               "(re-run install.sh, or run hooks/groundwork_tasks.py directly from a repo clone)", file=sys.stderr)
         return 1
     result = subprocess.run([sys.executable, str(INSTALLED_TASKS_PY), *extra_argv])
-    return result.returncode
-
-
-def cmd_progress(extra_argv: list[str]) -> int:
-    script = CLONE_PROGRESS_PY if CLONE_PROGRESS_PY.is_file() else INSTALLED_PROGRESS_PY
-    if not script.exists():
-        print(f"progress: {INSTALLED_PROGRESS_PY} not found — is Groundwork installed? "
-              "(re-run install.sh, or run hooks/groundwork_progress.py directly from a repo clone)", file=sys.stderr)
-        return 1
-    return subprocess.run([sys.executable, str(script), *extra_argv]).returncode
-
-
-def cmd_workflow(extra_argv: list[str]) -> int:
-    engine = CLONE_ENGINE_PY if CLONE_ENGINE_PY.is_file() else INSTALLED_ENGINE_PY
-    if not engine.exists():
-        print(f"workflow: {INSTALLED_ENGINE_PY} not found — is Groundwork installed? "
-              "(re-run install.sh, or run hooks/groundwork_engine.py directly from a repo clone)", file=sys.stderr)
-        return 1
-    result = subprocess.run([sys.executable, str(engine), *extra_argv])
     return result.returncode
 
 
@@ -271,24 +246,13 @@ def build_parser() -> argparse.ArgumentParser:
         add_help=False,
     )
     sub.add_parser(
+        "telemetry",
+        help="read-only context inventory and compaction window source (see 'groundwork telemetry inventory')",
+        add_help=False,
+    )
+    sub.add_parser(
         "task",
         help="engineering task tracking: list/show/complete/cancel/block (see 'groundwork task --help')",
-        add_help=False,
-    )
-    sub.add_parser(
-        "policy",
-        help="central permission policy: show/doctor/apply/managed (see 'groundwork policy --help')",
-        add_help=False,
-    )
-    sub.add_parser(
-        "progress",
-        help="where the current task stands: show / line / html / serve (see 'groundwork progress --help')",
-        add_help=False,
-    )
-    sub.add_parser(
-        "workflow",
-        help="workflow state engine: list/start/status/next/claim/submit/fail/approve/resume/cancel/diagram "
-             "(see 'groundwork workflow --help')",
         add_help=False,
     )
     return parser
@@ -302,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
     # build_parser()).
     if argv and argv[0] == "integrations":
         return cmd_integrations(argv[1:])
+    if argv and argv[0] == "telemetry":
+        return cmd_telemetry(argv[1:])
     if argv and argv[0] == "update":
         return cmd_update(argv[1:])
     if argv and argv[0] == "rollback":
@@ -314,12 +280,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_copilot(argv[1:])
     if argv and argv[0] == "task":
         return cmd_task(argv[1:])
-    if argv and argv[0] == "policy":
-        return cmd_policy(argv[1:])
-    if argv and argv[0] == "workflow":
-        return cmd_workflow(argv[1:])
-    if argv and argv[0] == "progress":
-        return cmd_progress(argv[1:])
     if argv and argv[0] == "usage":
         return cmd_usage(argv[1:])
     parser = build_parser()

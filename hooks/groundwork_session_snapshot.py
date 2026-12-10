@@ -28,12 +28,13 @@ Design constraints (docs/en/hooks §SessionStart: "keep these hooks fast"):
   - every git call has a 3 s timeout; no network; no writes;
   - output is capped at MAX_CHARS with an explicit truncation marker;
   - emits nothing (exit 0) when the cwd is neither a git repo nor has openspec/;
-  - fail-open: any unexpected error → no output, exit 0;
+  - fail-open but reported: an unexpected error → no output, a message on stderr, exit 1;
   - set GROUNDWORK_SNAPSHOT=off to disable.
 
 Output: JSON with hookSpecificOutput.additionalContext (documented SessionStart
 decision-control field).
 """
+from __future__ import annotations
 import hashlib
 import json
 import os
@@ -623,8 +624,10 @@ def main() -> None:
     cwd = cwd or os.getcwd()
     try:
         text = build_snapshot(cwd)
-    except Exception:
-        sys.exit(0)
+    except Exception as exc:
+        # Advisory: never blocks, but a failure is reported (exit 1 shows a hook-failed notice) rather than hidden.
+        print(f"Groundwork snapshot failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        sys.exit(1)
     if not text:
         sys.exit(0)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))

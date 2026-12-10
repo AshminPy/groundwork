@@ -6,17 +6,27 @@ Groundwork is a thin governance layer, not a fork. This page states plainly what
 
 | Project | What it is | License | Source |
 |---|---|---|---|
-| **ECC** | Agent harness plugin for Claude Code — agents, skills, hooks, session persistence, GateGuard, continuous learning. Author: Affaan Mustafa. | MIT | https://github.com/affaan-m/ECC |
 | **OpenSpec** | Spec-driven development CLI — proposal/spec/design/tasks lifecycle. Author/org: Fission AI. | MIT | https://github.com/Fission-AI/OpenSpec |
 
-`install.sh` installs both from their own official channels (the Claude Code plugin marketplace for ECC, the official npm package for OpenSpec). Groundwork does not vendor, copy, or modify either project's source. Bugs in ECC or OpenSpec belong upstream, not here — please report them to those repositories, not this one.
+`install.sh` installs OpenSpec from its official npm package. Groundwork does not vendor, copy, or modify its source. Bugs in OpenSpec belong upstream — please report them to that repository. Groundwork 3.0 no longer installs ECC; earlier releases did.
+
+## Skill content adapted from other projects
+
+Three Groundwork skills adapt text from these MIT-licensed sources. Each skill names its source in its own header; the intake record ([docs/research/SKILL-INTAKE-2026-12-06.md](docs/research/SKILL-INTAKE-2026-12-06.md)) lists what was taken, changed and left out.
+
+| Groundwork file | Adapted from | Commit | License | Source |
+|---|---|---|---|---|
+| `skills/clarify/SKILL.md` | `skills/productivity/grilling/SKILL.md` | mattpocock/skills `f72828b` | MIT | https://github.com/mattpocock/skills |
+| `skills/validate/SKILL.md` | `skills/engineering/tdd/SKILL.md`, `tests.md`, `mocking.md` | mattpocock/skills `f72828b` | MIT | https://github.com/mattpocock/skills |
+| `skills/validate/SKILL.md` | `skills/verification-loop/SKILL.md` (v2.2.1) | affaan-m/ECC `5064474` | MIT | https://github.com/affaan-m/ECC |
+| `skills/debug/SKILL.md` | `skills/engineering/diagnosing-bugs/SKILL.md` | mattpocock/skills `f72828b` | MIT | https://github.com/mattpocock/skills |
 
 ## What is original to Groundwork
 
-Everything under `rules/`, `hooks/`, `scripts/`, `tests/`, and this documentation was written for this repository:
+Everything under `rules/`, `hooks/`, `scripts/`, `tests/`, `agents/`, the skills not listed above, and this documentation was written for this repository:
 
-- `rules/engineering-workflow.md` — the tiering system, the autonomy rule, the completion status block
-- `rules/evidence-policy.md` — evidence priority, the decision format, the uncertainty labels
+- `rules/core.md` — task sizing, routing, the ask threshold, the evidence labels
+- `skills/plan`, `skills/reason`, `agents/reviewer.md` — planning, reasoning and review procedures
 - `hooks/require_material_review.py` — the deterministic independent-review gate
 - `hooks/block_protected_push.py` — the protected-branch/force-push guard
 - `scripts/merge_settings.py`, `scripts/unmerge_settings.py`, `install.sh`, `uninstall.sh`

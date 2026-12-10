@@ -46,36 +46,3 @@ Run `/context` to see the breakdown. ECC's agent/skill catalog is the dominant c
 
 **A push was denied unexpectedly.**
 `block_protected_push.py` resolves the target branch from an explicit refspec if you gave one, otherwise from the current branch. If you're on `main` locally and run a bare `git push`, it's denied for that reason even without a remote branch named in the command. Push a feature branch explicitly (`git push -u origin your-branch`) and open a PR instead.
-
-**`groundwork workflow status` or `progress show` says there is no run or no open task, but there is one.**
-The ledger lives under the config directory. If the session ran with `CLAUDE_CONFIG_DIR` set (for example a second
-profile), run the command with the same value: `CLAUDE_CONFIG_DIR=<dir> groundwork workflow status`. The message prints
-the ledger it searched and whether `CLAUDE_CONFIG_DIR` is set. Linked worktrees share one ledger, so the worktree is not
-the cause. More: [STATE-ENGINE.md](STATE-ENGINE.md#troubleshooting).
-
-<a id="progress-pane-does-not-show"></a>
-**The progress pane does not show.**
-The pane is a Claude Code mod loaded from `plugins/groundwork-progress-pane`; it is not installed by `install.sh` yet.
-Load it with `claude --plugin-dir <groundwork>/plugins/groundwork-progress-pane`, or set
-`CLAUDE_CODE_PLUGIN_DIRS=<groundwork>/plugins/groundwork-progress-pane` in the `env` of `settings.json` and start a
-**new** session; then type `/progress`. A pane opened without asking waits for a wide enough terminal; `/progress`
-opens it at any width. In the desktop app the pane opens in the side panel only for a session started on this computer; a Remote Control view of a terminal session draws no pane and has no browser panel, so start a local session in the repository to watch progress there (pane, or `groundwork progress serve` opened in its browser panel). If the pane says `groundwork_progress.py not found`, install Groundwork or set
-`GROUNDWORK_PROGRESS_SCRIPT` to the absolute path of a checkout's `hooks/groundwork_progress.py`. If it says no task was
-found, set `GROUNDWORK_PROGRESS_CONFIG_DIR` to the config directory that holds the ledger. 
-
-**A War Room role says `could not reply`.**
-The role's `claude -p` session failed. Check that `claude` is on `PATH` and signed in, and read the error text in the
-message. `no reply within 600 s` means the role timed out. See [WAR-ROOM.md](WAR-ROOM.md#troubleshooting).
-
-**A task appeared that nobody asked for, titled like a chat message.**
-A worker session (War Room role) ran without `GROUNDWORK_WORKER=1`. Cancel it with `groundwork task cancel <KEY>` and
-run the War Room from this repository's `warroom/server.py`, which sets the variable.
-
-**`groundwork_knowledge.py validate` says `registry.yaml is stale`.**
-An artifact changed after the registry was generated. Run `python3 scripts/groundwork_knowledge.py index <dir>` and
-commit the registry with the change.
-
-**`python3 scripts/groundwork_inventory.py --check` fails.**
-The generated inventory, or a document it checks, no longer matches the files on disk. The output names each problem.
-Regenerate with `python3 scripts/groundwork_inventory.py`; for a documentation problem, add the missing mention to the
-named document.

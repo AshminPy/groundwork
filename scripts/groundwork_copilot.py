@@ -42,6 +42,7 @@ Providers: tmux (implemented; the only one that can read output retroactively wi
 stdin. iTerm2/Terminal.app readers would be new providers behind `resolve_terminal()`; none is built or
 validated (RUNTIME VALIDATION REQUIRED on macOS).
 """
+from __future__ import annotations
 import argparse
 import json
 import os

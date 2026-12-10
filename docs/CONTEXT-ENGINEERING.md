@@ -30,3 +30,20 @@ None found. This was checked deliberately, not assumed: Groundwork's own capabil
 - The MCP/integration matrix and curated-skills evaluation are documentation, not installed defaults — nothing in them adds to any session's context unless the user configures the specific capability.
 - Routines run as fully isolated, separate processes — they cannot add anything to an interactive session's context by construction.
 - No custom context-management infrastructure was built. Every lazy-loading requirement in the 2.1 brief is met by a mechanism Claude Code already provides (progressive-disclosure skills, scoped/deferred MCP, tool search, subagent isolation) or by Groundwork's own existing patterns (playbooks read on demand, investigations created lazily).
+
+## Usage, compaction and routing (3.0.0-rc.2)
+
+- **Inventory:** `groundwork telemetry inventory [--json]` lists the instruction files that load into context (global `CLAUDE.md`, `rules/**/*.md`, the project's `CLAUDE.md`) and project memory files with sizes and a token estimate (bytes / 4, labelled as an estimate); enabled plugins with their skill and agent counts; user skills and agents; MCP server names (never their configuration); the telemetry files and the compaction window source. The text form also writes a Markdown report (0600) under `groundwork/reports/`; `--json` writes nothing.
+- **Compaction window source**, first match wins:
+  1. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the environment.
+  2. `settings.json` `modelSettings.<model>.autoCompactWindow`.
+  3. The client default (not set; the window is the client's decision, reported as unknown).
+- **Compactions:** each PreCompact counts against the session's task (`compactions` in the record, with its trigger). Task metrics report the count from the ledger; an rc.1 record without the field stays unknown.
+- **Token usage:** the Groundwork Mod hands each `turn.complete` total (input, output, cache creation, cache read, model, duration) to `groundwork_telemetry.py turn-usage`, which writes `telemetry/turn_usage.jsonl` once per turn id. Step usage is refused because turn totals already include it. Context occupancy (`ctx_pct`) is a separate reading and is never added to usage. Task metrics and `status --json` sum the turns of the task's sessions; no records means unknown, never 0.
+- **Model routing profile** (`GROUNDWORK_ROUTING_PROFILE`, else `groundwork/routing.json` `{"profile": ...}`):
+  - `baseline` (default): every agent keeps the session's model.
+  - `hybrid` (opt-in): the Mod asks `groundwork task routing --agent TYPE --model M` at each `agent.spawn`, and routine agents run on `sonnet`.
+  - Never routed: forks, reviewer types, agent types matching review, security, architect, plan, audit, debug or incident, and agents already on a smaller model.
+  - Each routed spawn records the requested, decided and actual model in `telemetry/routing.jsonl`.
+  - Routing never changes permissions, approvals, reviews or validation.
+  - Per-spawn effort is not settable from a Mod (not documented), so effort is not routed.

@@ -1,122 +1,88 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-rc.2 — 2026-12-09
 
-## 2.7.0 — 2026-12-01
+Release candidate for the controlled pilot; not a stable release. Fixes the PR-gate refusals found on a cross-repository pilot task and adds acceptance tests, one task per session, a workflow tracker, subagent handover, an opt-in model routing profile and usage telemetry (OpenSpec change `gw-2-groundwork-3-0-0-rc`). Rollback: the configuration-only procedure restores rc.1's Groundwork files and keeps task records, telemetry and session history (`docs/UPGRADE-ROLLBACK.md`); rc.1 then cannot enforce the rc.2 acceptance controls. The `v3.0.0-rc.1` tag is unchanged.
 
-Groundwork 2.7.0 lets Claude work through a task without stopping the owner for routine commands, while keeping a
-backup or an explicit approval in front of anything that cannot be undone. Guide:
-[docs/TASK-LIFECYCLE.md](docs/TASK-LIFECYCLE.md#session-approvals-and-scopes).
+- Acceptance tests: a `## Acceptance` section in `tasks.md` or `design.md` lists items `A<n>` with `req:` (`run:` with `expect:`, or `observe:`; optional `needs:`, `stage: pre|post`, `repo:`, `env:`, `resource:`, `each:`, `paths:`, `after:`), or `- none: <reason>`. Items are not tasks.
+  - `run:` items are recorded only through `groundwork task check KEY -- CMD`; the output passes through, PASS needs exit 0 and the `expect:` match, and only the matched line is stored, redacted.
+  - `observe:` items: `groundwork task check KEY --observe A<n> --evidence "<source + what was seen>"` (runs nothing; a source is required).
+  - Results are stale when the item text changes, the plan is re-approved, or a newer merged change of the item's repository touches its `paths:`. Post items wait for the merge read-back; `after:` items wait for their time.
+- Completion gate: a MATERIAL task approved under schema 5 needs `## Acceptance` (or `- none: <reason>`) and every item passed, observed or waived. `groundwork task waive KEY A<n> "<reason>"` is owner-only: refused inside Claude Code and denied by the gate. Tasks approved earlier show a warning in `status`.
+- PR, push and state gates are scoped to the checkout's repository. `## Verification` lines may end with `(repo: owner/name)`; the repository must be the home repository or a declared `pr:`. A declared repository with no checks of its own is refused. A record of the same key in a declared repository uses the home plan and approval; a key match alone is not enough. A check declared for another repository is refused from the wrong checkout.
+- `<id>` placeholders under `## Verification` are still refused, now pointing to `## Acceptance` with `each:`. Runtime prerequisites declared as `stage: pre` acceptance items are not bound to the code fingerprint, so a commit does not make them stale.
+- When the working tree differs from the PR commit only by untracked paths, the PR refusal names them and both remedies: commit them when they belong to the change (evidence stays current), or exclude them in `.git/info/exclude` and re-run the checks and one review.
+- Reporting: `accept n/m (…)` in `status`, an acceptance table in `show`, `status KEY --json` with an `acceptance` block, and `groundwork task acceptance-report KEY` (redacted Markdown under `~/.claude/groundwork/reports/`).
+- One task per session: a session owns the task it records or resumes. In that session, new work on another ticket, or new work after its task closed, is blocked before it reaches Claude, with the command that starts a new session. Questions, corrections and continuations pass; another key that is only referenced creates no task. `continue KEY` resumes a task in a fresh session; naming a key in a question binds nothing. A session whose task closed resolves no other task, so it never uses another session's approval; its housekeeping passes unless another MATERIAL task is open in the same worktree. Sessions bound to several tasks before rc.2 keep rc.1 resolution.
+- Workflow tracker:
+  - `groundwork task status KEY --json` is a versioned read-only projection: phases and steps from `tasks.md`, derived step states (PENDING, RUNNING, REPORTED COMPLETE, VERIFIED, FAILED, STALE, BLOCKED, WAITING), ready and active steps, blockers, owner action and evidence.
+  - `groundwork task step KEY N.M start|done|block` records a step checkpoint.
+  - `status KEY` prints the step tree.
+  - A read-only Mod pane (`/gw-status`) shows the same projection, refreshing after each turn and every 15 seconds while open. It keeps the last good projection and marks it stale on failure. It shows only the task linked to the session, from the folder the session is in now (a desktop session starts in a temporary folder); a session linked to no task shows none, and `continue KEY` or `/gw-status KEY` shows one. A done step shows ✓; a step a passing check proves shows ✓ and `verified`. Steps that need attention are listed first (Needs you: waiting and owner-blocked steps; Claude to fix: failed, stale and other blocked steps), then running steps; each step shows its first clause without Markdown; each phase shows its done count, and only the current phase starts open.
+- Subagent handover:
+  - Bound helper agents get an assignment frame.
+  - Their `HANDOVER RESULT` (status, step, deliverables, files, verification, risks, next) is recorded and moves its step to REPORTED COMPLETE or BLOCKED; without it the outcome is unknown.
+  - An Agent prompt naming `Step: N.M` starts that step, with a warning on duplicate assignment.
+  - A finished agent is messaged again only with `Follow-up: <reason>`.
+- Model routing: `GROUNDWORK_ROUTING_PROFILE` or `groundwork/routing.json`. `baseline` is the default and changes nothing. With `hybrid` (opt-in), the Mod runs routine agents on `sonnet`. Reviewers, forks, critical agents (review, security, architecture, planning, audit, debugging, incident) and permissions, approvals and reviews are never changed. Requested, decided and actual models are recorded.
+- Usage telemetry:
+  - Telemetry records name the session's task, plus model and effort when the hook payload carries them.
+  - PreCompact counts compactions per task.
+  - The Mod hands each turn's token totals to `turn_usage.jsonl`, once per turn id. Task metrics and `status --json` report them; missing data stays unknown.
+  - `groundwork telemetry inventory` reports instruction and memory files, enabled plugins with skill and agent counts, MCP server names and the compaction window source, and writes a Markdown report (`--json` writes nothing).
+- Task records move to schema 5, which only adds fields. The first save keeps a `.schema4.bak`. Rolling back to rc.1 marks schema-5 records as schema 4 and keeps every field (docs/UPGRADE-ROLLBACK.md); an older `.schema4.bak` would lose newer work.
+- DONE records how the task completed: `VERIFIED`, `EXCEPTIONS` (owner-waived acceptance, listed with reasons) or `UNGATED` (plan approved before schema 5). `complete`, `status`, `--json`, the pane and the usage report show it.
+- Blockers record who they wait on: `block KEY "<reason>" --on owner|external|claude` (default claude). The owner action and the pane's Needs you list only owner work; failed and stale checks and Claude's own blockers appear under Claude to fix, external ones under Waiting on others.
 
-- **Automatic backup before irreversible actions** (VERIFIED). Before a command deletes or overwrites local files (any
-  command: `rm`, `>`, `mv`/`cp` onto a file, `sed -i`, `truncate`, `dd`, `tee`, `git checkout`/`restore`/`rm` of a path,
-  also inside `sh -c`, `eval` and `$(…)`), or an Edit/Write changes a file, the task gate saves what Git cannot restore:
-  untracked, ignored and modified files, nested repositories. Destructive Git saves uncommitted work and branch tips in
-  a bundle file (nothing left under `refs/`); `kubectl`, `helm`, `terraform` and `tofu` changes export the objects,
-  release or state first, using the environment the command sets. Limits: 50 MB, 20,000 files, 7 s; over them, or
-  when the target cannot be known, the prompt says NO BACKUP. Three independent reviews; 19 findings fixed.
-- **An action with a complete backup runs without a prompt** (VERIFIED). Local deletes and overwrites, and Git work
-  other than pushes, `gc` and `reflog expire`, run once their backup is saved.
-- **Session approvals and scopes** (VERIFIED). A kind of action (`config`, `credentials`, `claude-session`, `remote`,
-  `docker`, `database`, `ansible`, `sudo`) is asked once; approving it approves that kind for the rest of the session
-  (4 h). A whole scope can be approved up front in one prompt with `groundwork_scope.py request`. Approvals are
-  recorded by the hook after the approved call ran, never by Claude. Irreversible actions with no backup and production
-  changes still ask each time.
-- **Cloud and cluster targets** (VERIFIED; live checked on a local cluster and against a non-production cluster with a
-  dry run). Changes made with `aws`, `gcloud`, `gsutil`, `bq`, `az`, `kubectl`, `helm`, `terraform` or `tofu` are
-  checked against where they land: the AWS account ID, GCP project ID, Kubernetes API server or Terraform workspace. A
-  target is confirmed once as non-production or production (`groundwork_targets.py`, one prompt), and tools whose
-  changes go through Git (`channel <tool>=git`) are refused with "make the change in the repository". Non-production:
-  reversible changes run, irreversible ones ask each time; production: every change asks; a target that cannot be
-  checked (a flag such as `--server`, a failed login) asks each time. Writing Groundwork's own records asks every
-  time and no scope covers it. The only refusals left are the owner's rules (git-only tools, an unconfirmed target).
-  Two independent reviews of this release found 7 issues, all fixed.
-- **Every decision is logged** (VERIFIED). Refusals, prompts, approvals and approved uses go to
-  `$CLAUDE_CONFIG_DIR/groundwork/stops.log` (`groundwork_scope.py log`). `GROUNDWORK_STOP=ask` prompts for every stop;
-  `GROUNDWORK_STOP=deny` refuses instead of prompting.
-- **Fewer false prompts** (VERIFIED). A `sed -i`/`perl -i` script is no longer read as a file name; commands that only
-  read Claude settings, hooks or the ledger run; `claude --version`/`--help` run; a bare `claude` read-only subcommand
-  is pointed to `command claude`. Replaying 600 recent real commands: 12 prompts with session approvals, down from 60.
-- **Groundwork's own fixes:** the project-settings spelling check covers `./.claude//settings.json`; the
-  `command claude` read-only exemption; a pre-existing SyntaxWarning in the gate is gone.
+## 3.0.0-rc.1 — 2026-12-08
 
-- **Compact reply shape.** Replies lead with a one-line result, up to three key points, one `Evidence` section
-  (replacing `Technical details` and `Evidence & references`), an optional `Next:` line and the metadata line. The
-  reply check accepts `Evidence` where it required `Technical details`; evidence and validation rules are unchanged.
-- **GW-1: unified CloudOps platform, first part.** Change record:
-  `openspec/changes/gw-1-groundwork-unified-cloudops-platform-engineering/` (12 of 47 plan steps complete; the rest is
-  planned for the next release). Status words: VERIFIED = tests pass; PARTIAL = built, something still unverified or pending; PLANNED = not built.
-  - **Project plans in the state engine** (VERIFIED). `kind: plan` definitions with objective, scope, `groups` and per-step
-    role, mode, risk, owned files and deliverables; `workflow plan validate` rejects cycles, files outside scope and
-    overlapping files on steps that can run together. Guide: [docs/STATE-ENGINE.md](docs/STATE-ENGINE.md).
-  - **Step execution record** (VERIFIED). `workflow claim` records role, mode, worktree, branch, base SHA and native session id.
-  - **One ledger per repository** (VERIFIED). Linked worktrees share the main worktree's ledger; older per-worktree
-    records are still read.
-  - **Per-role review evidence** (VERIFIED). `code` and `security` reviews are kept apart and both must clear when the
-    task needs them; a missing role fails closed. The Stop gate and the `gh pr create` check now also fail closed when
-    the transcript or review evidence cannot be read (the Stop gate still allows when the ledger clears the current
-    code); before, they allowed. Use a draft PR when the evidence cannot be read.
-  - **Not-found messages name the ledger** (VERIFIED). `workflow` and `progress` say which ledger they searched and
-    whether `CLAUDE_CONFIG_DIR` is set.
-  - **Progress tracker** (VERIFIED). `groundwork progress show / line / html / serve` and a status-line segment
-    (`show_progress`, on by default): percent, running, needs approval, next, workstreams with items, steps and what each
-    waits for, recent activity; checklist/engine mismatches are flagged.
-  - **Progress pane** (PARTIAL). Claude Code mod in `plugins/groundwork-progress-pane` with `/progress`; verified in the
-    terminal and in the desktop app's side panel (local sessions; not Remote Control views); not installed by `install.sh` yet.
-  - **War Room** (PARTIAL). `warroom/server.py`: local chat with one `claude -p` session per role, Finalize writes a
-    DECISION record. QA is limited to Read/Grep/Glob and four exact read-only commands. Tests pass and one live room ran; the plan step awaits owner approval. Guide: [docs/WAR-ROOM.md](docs/WAR-ROOM.md).
-  - **Worker sessions** (VERIFIED). `GROUNDWORK_WORKER=1` skips task intake, so role sessions create no tasks.
-  - **Company knowledge repository** (VERIFIED for layout and validation; resolver and validator execution PLANNED).
-    `scripts/groundwork_knowledge.py init / validate / index / list`, four schemas, approval rules and a synthetic template.
-  - **Credential deny follows `CLAUDE_CONFIG_DIR`** (VERIFIED). Policy file rules for `~/.claude/...` are also written for
-    the configured config directory.
-  - **Gateway hardening** (VERIFIED). Secrets denied in every kind spelling (`denied_kinds`); optional cluster CA pin
-    (`contexts.expected_ca_sha256`); read-only demo ServiceAccount and kubeconfig script in `demo/k8s/`.
-  - **Documentation drift checks** (VERIFIED). `groundwork_inventory.py --check` also fails when an owned CLI subcommand
-    or flag, a `hooks/` or `scripts/` file, or a component directory is missing from its document, or when this
-    changelog has no Unreleased section.
-- **Here-documents written as data no longer ask.** A single `cat` or `tee` that copies a quoted here-document into
-  files inside the working directory is no longer treated as a command when its text names settings or hooks. Piping
-  the body on, running it, an unquoted delimiter, a target outside the working directory, and project Claude settings
-  in any spelling still ask. The workflow rule now says to change repository files with the Edit or Write tools.
+Release candidate for the controlled pilot; not a stable release. Desktop acceptance rows are open and are verified during the pilot. Report: [docs/GW3-M4A-EXIT-REPORT.md](docs/GW3-M4A-EXIT-REPORT.md).
 
-### One permission policy file (also in 2.7.0)
+GW-3.0 M4A release candidate readiness (OpenSpec change `m4-release-quality-planning`).
 
-Groundwork 2.7.0 keeps every permission rule it installs in one file, `policy/groundwork-policy.json`, and adds
-`groundwork policy` to check and apply it. See [docs/POLICY.md](docs/POLICY.md) and
-`openspec/changes/gw-2-add-central-groundwork-policy-one/`.
+- A push that adds commits to an open recorded pull request needs the task's checks and a fresh review at the pushed commit. Every push in a command is checked; the recorded head moves only after origin holds the commit.
+- A PR read-back is accepted only from the trusted `gh` (the hook-side `which gh` path, or a standard location when `gh` is not on the hook PATH). The printed read-back command uses that path.
+- A failing `&&` chain records its declared commands as unknown.
+- Open-ended change requests ("Make …", "Improve …", "Bump …") are recorded as tasks, so a material one needs an approved plan.
+- Printed task CLI commands use the literal installed path.
+- `validate`, `plan`, `debug`, `reason`, the reviewer and the core rule carry the test-engineering, review and Strategic Engineering Standard guidance.
 
-**Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` from a clone. Then run `groundwork policy doctor`.
-To make the deny list tamper-proof, run `groundwork policy managed` and the `sudo` command it prints. **Rollback**:
-`groundwork rollback`, and `sudo rm` the managed file if you installed it.
+GW-3.0 M3 evidence, review quality and continuity. Report: [docs/GW3-M3-EXIT-REPORT.md](docs/GW3-M3-EXIT-REPORT.md).
 
-- **Central policy.**
-  - `deny`: never runs.
-  - `ask`: runs only after approval. The task gate stays the parser-based check, and this list is its native backup.
-  - `allow`: bare `Bash` plus read-only commands, kept because auto mode ignores a bare `Bash` allow.
-  - `approved`: hooks and plugins outside Groundwork that the owner accepts.
-- **Install.** `merge_settings.py` reads the rules from the policy, not from code. Rules it adds are recorded, so
-  uninstall removes only those, plus the ten 2.6 deny rules. Deny rules you had before are kept.
-- **`groundwork policy`.**
-  - `show`.
-  - `doctor`: read-only drift report.
-  - `apply [--prune [--include-deny]]`: `--prune` removes only Bash allow/ask rules the policy does not list, after
-    a backup. Deny rules are removed only with `--include-deny`.
-  - `managed`: stages a managed-settings file that keeps any existing managed deny rules and adds the policy's, and
-    prints the `sudo` install command. It sets no lock switch, so no Claude Code feature is restricted.
-- **`setup.sh --doctor`** shows one Policy line.
-- **Fixes.**
-  - The deny rule `Bash(git merge*)` also blocked the read-only `git merge-base`. It is now `Bash(git merge *)`.
-  - `Bash(aws iam *)` asked even for IAM reads. It is now 16 write-verb rules, and the gate still asks for any
-    non-read `aws` call.
-  - `terraform fmt*` is allowed only as `terraform fmt -check` (and `-check -recursive`). `tflint*` and
-    `terraform providers*` are no longer allowed, because they can write files.
-- **Company base plus personal layer.** The shipped policy holds company rules and company extensions only. Your
-  own rules, hooks and plugins go in `~/.claude/groundwork/policy.personal.json` (format:
-  `policy/personal.example.json`). It only adds; it never reaches managed settings.
-- **Smaller ask list.** 18 rules, one backup per category the task gate asks for.
-- **Managed file** also sets `permissions.disableBypassPermissionsMode: "disable"`.
-- **Uninstall** completes when the policy file is missing or invalid.
+- Check runner with its own exit status, unknown compound runs, first-pass record, fresh reviewer per round, review packet, external outcomes (`pr: merged`, `check:`), task note read-back, continuity on resume, and task metrics.
+
+GW-3.0 M2 authority and state, revision 3 Core (OpenSpec change `m2-authority-state-enforcement-planning`). Report: [docs/GW3-M2-EXIT-REPORT.md](docs/GW3-M2-EXIT-REPORT.md).
+
+- Plan approval comes from native Plan mode: the owner approves Claude's `ExitPlanMode` plan. Until then a MATERIAL task's implementation edits, commits, pushes and pull requests are denied. Claude cannot approve. The owner's terminal fallback is `groundwork task approve <KEY>`.
+- The task ledger has one status per task, changed by one transition validator. DONE needs the declared verifications, a valid `groundwork:reviewer` result with `Must-fix: 0` at the current fingerprint, and a recorded task note.
+- Review results are captured from the reviewer agent at SubagentStop, foreground or background.
+- Pull requests, draft or ready, are gated on validated, reviewed commits. The gate checks the commit the PR carries (its `--repo`, `--head` and pushed branch) and never falls back to HEAD. `gh api` and MCP PR creation are refused in favour of `gh pr create`. A chained commit + PR is refused with a "commit first" message. An error in the check refuses the PR.
+- The Stop gate reads the ledger.
+- A DONE task is never reopened by a reminder or duplicate. New work on its ticket gets a new key.
+- Prompts route to the right skill without slash commands.
+- Deferred to after Core: scope binding, the scope gate and plan-revision invalidation (archived, recoverable).
+
+GW-3.0 M1 native guidance (OpenSpec change `m1-native-guidance-planning`). Report: [docs/GW3-M1-EXIT-REPORT.md](docs/GW3-M1-EXIT-REPORT.md).
+
+- Groundwork is a Claude Code plugin (`.claude-plugin/`). Five skills load on demand: `/groundwork:clarify`, `plan`, `reason`, `validate`, `debug`. A read-only `groundwork:reviewer` agent ends with the REVIEW RESULT block that the Stop review gate reads.
+- One always-loaded rule, `rules/core.md`, replaces the five 2.x rule files. The ten playbooks are retired. The installer moves earlier copies to `<config dir>/backups/groundwork-2x-<timestamp>/`.
+- Hooks are registered by the plugin (`hooks/hooks.json`), not `settings.json`. Each command runs through `hooks/groundwork_run.sh` with the interpreter pinned in `<config dir>/groundwork/PYTHON`. Upgrade removes the earlier settings entries, and `doctor` reports a hook registered twice.
+- The task gate also protects the installed plugin, launcher and pin. A pinned executable that is not Python blocks the mandatory controls (the launcher requires a token from the guard), and `doctor` names it.
+- Retired: the reply-format check hook, `scripts/check_routing.py`, and the playbook, routing and evidence-format tests. The Harness metadata line is no longer requested.
+- ECC is no longer installed or required. `--verify` shows it as ADVISORY only when it is enabled.
+- Guidance is not enforcement: skills and the core rule guide behaviour, and the hooks remain the deterministic controls.
+
+Groundwork 2.6 reliability baseline (OpenSpec change `fix-2-6-hook-health`). The version number and release form are not decided yet.
+
+- Fix: hooks and the `groundwork` CLI crashed at import under Python 3.9, the `python3` the desktop app finds first on macOS. The task gate then exited 0, so it applied no gate. Every hook and script now loads under 3.9.
+- Setup, install and `groundwork update` find a Python 3.10+ automatically (`scripts/lib/python.sh`) and write its absolute path into every hook command and the CLI. Hook commands also name a non-default `CLAUDE_CONFIG_DIR`.
+- Mandatory controls fail closed: the PreToolUse push guard and task gate carry `onFailure: "block"` (Claude Code ≥ 2.1.295), and the Stop review gate has a shell fallback that blocks. In-hook paths that used to exit 0 now block (task-gate import failure; unreadable transcript, fingerprint or commit in the review checks).
+- The mandatory controls run through `hooks/groundwork_guard.py`: a control that prints output that is not a JSON object now blocks the tool call (PreToolUse push guard and task gate) or finishing (Stop review gate). `onFailure` does not cover that case.
+- An install into a config directory other than `~/.claude` changes nothing outside it: no shell rc, plugin, global npm or launchd change; scheduled job files stay in the profile; backups go to `<config dir>-backups`.
+- Advisory hooks (snapshot, brief, telemetry, reply check) report a failure with a non-blocking exit 1 instead of hiding it.
+- New hook health check (`hooks/groundwork_health.py`): runs every registered Groundwork hook as Claude Code does, warns at session start only when something is wrong, and adds a "Hook health" row to `groundwork doctor`.
+- Upgrade replaces Groundwork hook entries from earlier releases; uninstall removes them in every form.
+- Known limit: Claude Code honours at most 8 consecutive Stop blocks, and a Stop hook that times out makes no decision.
 
 ## 2.6.0 — 2026-11-19
 

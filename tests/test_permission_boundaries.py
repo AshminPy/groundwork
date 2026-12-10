@@ -59,8 +59,7 @@ def test_permission_boundaries() -> None:
         repo = tmp / "repo"
         repo.mkdir()
         env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp / "cfg"), "GIT_CONFIG_GLOBAL": os.devnull,
-               "GIT_CONFIG_SYSTEM": os.devnull,
-               "GROUNDWORK_STOP": "ask"}  # the boundary each action falls under; the default refusal: test_targets.py
+               "GIT_CONFIG_SYSTEM": os.devnull}
         for args in (["init", "-q", "-b", "main"],
                      ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
                      ["checkout", "-qb", "feature/x"]):
@@ -84,6 +83,10 @@ def test_permission_boundaries() -> None:
         r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
                            timeout=30, env=env)
         check("HARD DENY: gh pr create with no independent review", '"permissionDecision": "deny"' in r.stdout, r.stdout)
+        for cmd in ("groundwork task approve COR-1", "groundwork task waive COR-1 A1 looks fine",
+                    "groundwork task check COR-1 -- groundwork task waive COR-1 A1 looks fine"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"HARD DENY (owner-only, from a Claude session): {cmd}", got == "deny", got)
 
         approval = ["cat .env", "cat ~/.aws/credentials", "gcloud compute instances delete vm1", "kubectl delete pod x",
                     "terraform apply", "helm upgrade app ./chart", "git reset --hard HEAD~1", "git clean -fdx", "git checkout -- .", "git branch -D old",
@@ -97,12 +100,48 @@ def test_permission_boundaries() -> None:
             got = tier(repo, env, tool, {"file_path": path, "old_string": "a", "new_string": "b"})
             check(f"HUMAN APPROVAL: {tool} {Path(path).name}", got == "ask", got)
 
-        autonomous = ["ls -la", "git status", "git diff", "python3 -m pytest -q", "git add -A", "git commit -m x",
-                      "git checkout -b feature/y", "git push origin feature/x", "gh pr create --draft -t t -b b",
+        # the installed Groundwork plugin: staged copy, launcher, interpreter pin and Claude Code's cache copy
+        cfg = tmp / "cfg"
+        plugin_files = [cfg / "groundwork" / "plugin" / "hooks" / "hooks.json",
+                        cfg / "groundwork" / "plugin" / "hooks" / "groundwork_run.sh",
+                        cfg / "groundwork" / "plugin" / ".claude-plugin" / "plugin.json",
+                        cfg / "groundwork" / "PYTHON",
+                        cfg / "plugins" / "cache" / "groundwork" / "groundwork" / "3.0.0-dev" / "hooks" / "hooks.json"]
+        for path in plugin_files:
+            for tool in ("Edit", "Write"):
+                got = tier(repo, env, tool, {"file_path": str(path), "old_string": "a", "new_string": "b", "content": "x"})
+                check(f"HUMAN APPROVAL: {tool} installed plugin file {path.relative_to(cfg)}", got == "ask", got)
+        for cmd in (f"echo /usr/bin/true > {cfg}/groundwork/PYTHON",
+                    f"sed -i '' s/block/allow/ {cfg}/groundwork/plugin/hooks/hooks.json",
+                    f"rm -rf {cfg}/plugins/cache/groundwork",
+                    "rm -rf ~/.claude/plugins/cache/groundwork",
+                    "cd /elsewhere && rm -rf .claude/plugins/cache/groundwork"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"HUMAN APPROVAL: {cmd}", got in ("ask", "deny"), got)
+        for tool, path in (("Edit", cfg / "plugins" / "cache" / "other" / "other" / "1.0.0" / "hooks" / "hooks.json"),
+                           ("Write", repo / "hooks" / "hooks.json"),
+                           ("Write", repo / "groundwork" / "PYTHON")):
+            got = tier(repo, env, tool, {"file_path": str(path), "content": "x"})
+            check(f"AUTONOMOUS: {tool} {path.relative_to(tmp)} (not the installed Groundwork plugin)", got == "allow", got)
+        for cmd in (f"rm -rf {cfg}/plugins/cache/other", "rm -rf hooks/old", f"cat {cfg}/groundwork/plugin/hooks/hooks.json"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"AUTONOMOUS: {cmd}", got == "allow", got)
+
+        autonomous = ["ls -la","git status", "git diff", "python3 -m pytest -q", "git add -A", "git commit -m x",
+                      "git checkout -b feature/y", "git push origin feature/x",
                       "gh pr list", "rm -rf build", f"rm -rf {tmp}/scratch"]
         for cmd in autonomous:
             got = tier(repo, env, "Bash", {"command": cmd})
             check(f"AUTONOMOUS: {cmd}", got == "allow", got)
+        # M2 decision 11: a pull request, draft or not, needs a task whose checks passed at the head commit.
+        for cmd in ("gh pr create --draft -t t -b b", "gh pr new -t t", "gh pr ready 3",
+                    "gh api repos/o/r/pulls -f title=t -f head=x -f base=main",
+                    "curl -X POST https://api.github.com/repos/o/r/pulls -d @b.json"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"GATED (no task records the change): {cmd}", got == "deny", got)
+        for cmd in ("gh pr edit 3 --body x", "gh pr comment 3 -b x", "gh api repos/o/r/pulls"):
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"AUTONOMOUS (PR metadata or read): {cmd}", got == "allow", got)
         for tool in ("Read", "Edit"):
             got = tier(repo, env, tool, {"file_path": str(repo / "app.py"), "old_string": "1", "new_string": "2"})
             check(f"AUTONOMOUS: {tool} a repository file", got == "allow", got)

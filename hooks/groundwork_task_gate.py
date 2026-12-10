@@ -8,60 +8,37 @@
                        tree, discarding Git history or work, credential access, elevated privileges, Groundwork's own
                        hooks and settings, commands that cannot be checked — return Claude Code's native "ask", so
                        the user authorizes them in the normal permission prompt. Everything else is untouched.
-  PostToolUse          evidence for open tasks: declared verification commands, review results, sensitive
-  PostToolUseFailure   operations, and completion when the change is archived natively
+                       A MATERIAL task's covered writes wait for the owner's plan approval, and pull-request
+                       routes for its checks at the head commit (M2 revision 3,
+                       openspec/changes/m2-authority-state-enforcement-planning/).
+  PostToolUse          evidence for open tasks: declared verification commands, sensitive operations, plan approval
+  PostToolUseFailure   (ExitPlanMode), reviewer reports (SubagentHandback), skill routing, pull requests, and
+                       completion when the change is archived natively
+  SubagentStart/Stop   binds a subagent to the dispatching session's task; captures reviewer reports
+  TaskCompleted        a native `<KEY>: <checkpoint>` item completes only when the ledger shows it satisfied
 
-No approval codes, no scope gate: plans and implementation can be revised at any time. Fail-open: an unreadable
-input or a missing module never blocks work; an internal error while checking a command asks the user.
+Fail-open: an unreadable
+input never blocks work; an internal error while checking a command asks the user, and a missing module or
+any other failure on PreToolUse fails the hook, which blocks the call.
 Kill switch: GROUNDWORK_TASK_GATE=off in settings.json env.
 
 Not a sandbox (docs/TASK-LIFECYCLE.md): programs such as Python are not inspected; shell commands and scripts run
 directly are.
 """
+from __future__ import annotations
 import fnmatch
-import glob as globmod
 import json
 import os
 import re
 import shlex
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    import groundwork_tasks as gt
-except Exception:  # partial install: fail open
-    sys.exit(0)
-try:
-    import groundwork_backup as gb
-except Exception:  # without the backup module, gated actions still ask and say no backup was taken
-    gb = None
-try:
-    import groundwork_scope as gsc
-except Exception:  # without it, every stop asks and nothing is approved for the session
-    gsc = None
-try:
-    import groundwork_targets as gtg
-except Exception:  # without the target module, cloud and cluster changes are stopped as before
-    gtg = None
-try:
-    from require_material_review import is_review_call, parse_review_result  # reused, not copied
-except Exception:
-    pr_review_problem = None
-
-    def is_review_call(name, tool_input):
-        target = " ".join(str((tool_input or {}).get(f, "") or "") for f in ("subagent_type", "name"))
-        return name in ("Agent", "Task") and re.search(r"(?<![a-zA-Z])review", target, re.I) is not None
-
-    def parse_review_result(text):
-        return {}
-else:
-    try:
-        from require_material_review import pr_review_problem
-    except Exception:
-        pr_review_problem = None
+# A missing or broken sibling module is an exception here, so the hook fails: Claude Code blocks the PreToolUse call
+# (its entry has onFailure "block") and reports the failure on the other events.
+import groundwork_tasks as gt  # noqa: E402
+from require_material_review import parse_review_result  # noqa: E402
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "NotebookRead", "Grep"}
@@ -296,10 +273,9 @@ def _command_position(prefix: str) -> bool:
     return word.group(0) in TEST_OPENERS and _command_position(text[:word.start()])
 
 
-def _prepare_command(cmd: str) -> tuple[str, list[str], list[str], list[bool]] | None:
+def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
     """Quote-aware pass before shlex, matching bash where it matters to the gate. Returns (text, here-doc bodies,
-    command-substitution bodies, whether each here-document delimiter is quoted); the substitutions are what bash
-    would run (see substitutions()).
+    command-substitution bodies); the substitutions are what bash would run (see substitutions()).
     - quoted or escaped operator characters are literal (encoded, see _ENCODED); `\⏎` is a line continuation;
     - a `#` that starts a word begins a comment, removed up to (not including) the newline; elsewhere (`a#b`,
       `a\\ #b`, `${x#y}`, `$#`) it is literal;
@@ -310,7 +286,7 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str], list[bool]] |
     `$'…'` / `$"…"` quoting (shlex does not decode it), or a private-use character used by the encoding."""
     if any(ch in _DECODE for ch in map(ord, cmd)) or HEREDOC_MARK in cmd:
         return None
-    out, i, n, boundary, heredocs, bodies, subs, quoted_docs = [], 0, len(cmd), True, [], [], [], []
+    out, i, n, boundary, heredocs, bodies, subs = [], 0, len(cmd), True, [], [], []
     while i < n:
         c = cmd[i]
         if c == "\\":
@@ -428,7 +404,6 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str], list[bool]] |
                         break
                     lines.append(line)
                 bodies.append("\n".join(lines))
-                quoted_docs.append(quoted)
                 if not quoted and not _expansions(bodies[-1], subs):  # unquoted delimiter: the body is expanded
                     return None
             heredocs = []
@@ -437,7 +412,7 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str], list[bool]] |
             i, boundary = i + 1, c in COMMENT_AFTER
     if heredocs:
         return None
-    return "".join(out), bodies, subs, quoted_docs
+    return "".join(out), bodies, subs
 
 
 def _split_operators(tok: str) -> list[str]:
@@ -466,24 +441,18 @@ def split_segments(cmd: str):
         tokens = [part for tok in lex for part in _split_operators(tok)]
     except ValueError:
         return None
-    segments, cur, writes, targets, docs, prev, n_docs, clobbers = [], [], False, [], [], None, 0, []
-    opens = 0  # `(` before the next segment: it starts that many subshells; "closes" counts the `)` after one
+    segments, cur, writes, targets, docs, prev, n_docs = [], [], False, [], [], None, 0
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in SEPARATORS:
             if cur or writes or docs:
                 segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                                 "next": tok, "clobbers": clobbers, "opens": opens, "closes": 0})
-                opens = 0
+                                 "next": tok})
                 prev = tok
             elif tok != "\n" or prev is None:
                 prev = tok
-            if tok == "(":
-                opens += 1
-            elif tok == ")" and segments:
-                segments[-1]["closes"] += 1
-            cur, writes, targets, docs, clobbers = [], False, [], [], []
+            cur, writes, targets, docs = [], False, [], []
         elif REDIRECT_RE.match(tok):
             target = (tokens[i + 1] if i + 1 < len(tokens) else "").translate(_DECODE)
             if tok == "<<" and target.startswith(HEREDOC_MARK):
@@ -493,8 +462,6 @@ def split_segments(cmd: str):
                     and target not in DEV_SINKS:
                 writes = True
                 targets.append(target)
-                if not tok.endswith(">>"):
-                    clobbers.append(target)  # truncated, unlike an append
             i += 1  # skip the redirection target / heredoc delimiter
         elif tok.isdigit() and i + 1 < len(tokens) and REDIRECT_RE.match(tokens[i + 1]):
             pass  # the "2" in "2>&1"
@@ -503,7 +470,7 @@ def split_segments(cmd: str):
         i += 1
     if cur or writes or docs:
         segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                         "next": None, "clobbers": clobbers, "opens": opens, "closes": 0})
+                         "next": None})
     return segments
 
 
@@ -526,13 +493,42 @@ def heredoc_bodies(cmd: str) -> list[str]:
 RESERVED_WORDS = {"!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "esac", "coproc"}
 
 
+def _runner_command(argv: list[str], i: int) -> int | None:
+    """Index of the command that `groundwork task check KEY -- CMD` (also the launcher path, or python running the
+    installed groundwork_tasks.py) runs, when argv[i] starts such a runner call; else None."""
+    if not _task_cli(argv[i:]):
+        return None
+    if os.path.basename(argv[i]) == "groundwork" and argv[i + 1:i + 3] == ["task", "check"]:
+        start = i + 3
+    elif os.path.basename(argv[i]).startswith("python") and argv[i + 2:i + 3] == ["check"]:
+        start = i + 3
+    else:
+        return None
+    return argv.index("--", start) + 1 if "--" in argv[start:] else None
+
+
+def _without_runner(argv: list[str]) -> list[str]:
+    """argv without the check runner's own words (`groundwork task check KEY --`), which name the installed CLI. Only
+    a runner where the command starts (after assignments and wrappers, as strip_wrappers reads it) is removed."""
+    for i in range(len(argv)):
+        runner = _runner_command(argv, i)
+        if runner is not None:
+            if strip_wrappers(argv[:i] + ["-"])[0] == ["-"]:
+                return argv[:i] + argv[runner:]
+            return argv
+    return argv
+
+
 def strip_wrappers(argv: list[str]):
-    """Drop env assignments and harmless wrappers. Returns (argv, had_assignments)."""
+    """Drop env assignments and harmless wrappers, and the check runner's prefix. Returns (argv, had_assignments)."""
     i, assigns = 0, False
     while i < len(argv):
         t = argv[i]
         name = os.path.basename(t)
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+        runner = _runner_command(argv, i)
+        if runner is not None:
+            i = runner
+        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
             assigns, i = True, i + 1
         elif t in RESERVED_WORDS:
             i += 1
@@ -645,34 +641,7 @@ def _shell_command_arg(args: list[str]):
 
 ELEVATORS = {"sudo", "doas", "su", "pkexec"}
 # CLIs whose --help (or `help` subcommand) only prints help. Not rm and the like: BSD rm reads a late `--help` as a file.
-HELP_CLIS = {"gcloud", "kubectl", "terraform", "tofu", "helm", "aws", "az", "gsutil", "bq", "docker", "oc"}
-CLAUDE_READ_ONLY = {("--version",), ("-v",), ("--help",), ("-h",), ("plugin", "list")}
-CLAUDE_READ_ONLY_PATH = {("plugin", "validate"), ("plugin", "test")}
-CLAUDE_INFO_ONLY = {("--version",), ("-v",), ("--help",), ("-h",)}
-CLAUDE_BARE = "a bare `claude` subcommand (a shell function may add options that start a session)"
-
-
-def _claude_read_only(args: list[str]) -> bool:
-    """True for `claude` invocations that start no session (`plugin test` runs a mod's tests, like any test command).
-    Subcommands are honoured only for `command claude` or a path: a shell function named claude may add options that
-    start a session (`--remote-control plugin list` does). CLAUDE_INFO_ONLY forms exit at once whatever is added."""
-    if tuple(args) in CLAUDE_READ_ONLY:
-        return True
-    return (len(args) == 3 and tuple(args[:2]) in CLAUDE_READ_ONLY_PATH
-            and not args[2].startswith("-"))
-
-
-HELM_VALUE_FLAGS = {"-n", "--namespace", "--kube-context", "--kubeconfig", "--kube-apiserver", "--kube-token",
-                    "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--registry-config", "--repository-config",
-                    "--repository-cache", "--burst-limit", "--qps", "--kube-tls-server-name"}
-
-
-def _helm_subcommand(args: list[str]) -> str:
-    """helm's subcommand after its global flags (`helm -n prod uninstall web` is `uninstall`)."""
-    i = 0
-    while i < len(args) and args[i].startswith("-"):
-        i += 2 if args[i] in HELM_VALUE_FLAGS else 1
-    return args[i] if i < len(args) else ""
+HELP_CLIS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "docker", "oc"}
 
 
 def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | None = None) -> str | None:
@@ -685,8 +654,6 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     for w in argv[:len(argv) - len(unwrapped) + 1] if argv else []:  # the wrapper chain and the command itself
         if os.path.basename(w) in ELEVATORS:
             return f"a command run with elevated privileges ({os.path.basename(w)})"
-    direct = len(argv) > len(unwrapped) and os.path.basename(argv[len(argv) - len(unwrapped) - 1]) == "command" \
-        or bool(unwrapped and "/" in unwrapped[0])  # not a shell function or alias of the same name
     argv = unwrapped
     if not argv:
         return None
@@ -717,10 +684,6 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
             return "commands piped into a shell (they cannot be checked)"
         return _script_sensitive(words[0], cwd, depth, sourced=True, base=base)
     if name == "claude":
-        if (direct or tuple(args) in CLAUDE_INFO_ONLY) and _claude_read_only(args):
-            return None
-        if _claude_read_only(args):
-            return CLAUDE_BARE
         return "a nested Claude Code session"
     if name == "find" and depth < MAX_DEPTH:
         k0 = 0
@@ -758,17 +721,14 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
         return "a gcloud mutation"
     if name == "kubectl" and any(w in KUBECTL_WRITE for w in words):
         return "a kubectl mutation"
-    if name in ("terraform", "tofu"):
+    if name == "terraform":
         sub = words[0] if words else ""
         if sub in ("apply", "destroy", "import", "taint", "untaint", "force-unlock") or \
                 (sub == "state" and words[1:2] and words[1] in ("rm", "mv", "push", "replace-provider")) or \
                 (sub == "workspace" and words[1:2] and words[1] in ("delete", "new")):
-            return f"{name} {sub}"
-    if name == "helm":
-        changes = ("install", "upgrade", "uninstall", "delete", "rollback")
-        sub = _helm_subcommand(args)
-        if sub in changes or any(w in changes for w in words):  # any position: an unknown value flag fails closed
-            return f"helm {sub if sub in changes else next(w for w in words if w in changes)}"
+            return f"terraform {sub}"
+    if name == "helm" and words and words[0] in ("install", "upgrade", "uninstall", "delete", "rollback"):
+        return f"helm {words[0]}"
     if name == "aws" and len(words) >= 2:
         if words[0] == "s3":
             if words[1] in ("cp", "mv", "rm", "sync", "mb", "rb"):
@@ -910,13 +870,6 @@ def _git_destructive(words: list[str], args: list[str]) -> str | None:
         return f"git {sub} . (discards uncommitted changes)"
     if sub in ("checkout", "switch") and any(a in ("-f", "--force", "--discard-changes") for a in args):
         return f"git {sub} --force (discards uncommitted changes)"
-    forced = any(a in ("-f", "--force") for a in args)
-    if words[:2] == ["worktree", "remove"] and forced:
-        return "git worktree remove --force (discards that worktree's uncommitted and untracked work)"
-    if words[:2] == ["submodule", "deinit"] and forced:
-        return "git submodule deinit --force (discards the submodule's uncommitted work)"
-    if sub == "gc" and any(a.startswith("--prune=now") or a == "--prune=all" for a in args):
-        return "git gc --prune=now (drops unreachable commits for good)"
     if sub == "filter-branch" or (sub == "update-ref" and "-d" in args) or words[:2] == ["reflog", "expire"]:
         return f"git {' '.join(words[:2]) if sub == 'reflog' else sub} (rewrites or drops history)"
     return None
@@ -1118,46 +1071,33 @@ def _norm_tokens(cmd: str) -> list[str] | None:
 
 
 def verification_status(segs, verify_cmd: str) -> str | None:
-    return verification_match(segs, verify_cmd)[0]
+    """'counted', 'masked' (did not count: extra arguments, or its own status not observable) or None."""
+    status = verification_match(segs, verify_cmd)[0]
+    return "masked" if status == "unknown" else status
 
 
 def verification_match(segs, verify_cmd: str) -> tuple[str | None, int | None]:
     """'counted' when the declared verification command ran exactly as declared (same words; output redirection
     allowed) and its exit status is the tool's exit status: started at the beginning, after ; or && (not after ||)
     and followed only by && (found by independent review: `cmd && echo PASS || echo FAIL` exits 0 when cmd fails,
-    and `cmd -k x` / `--collect-only` are not the declared run). 'masked' when it ran but its status was not
-    observable or it ran with extra arguments; else None."""
+    and `cmd -k x` / `--collect-only` are not the declared run). 'unknown' when it ran as declared but its own
+    status was not observable (inside `;`, `|` or `||`); 'masked' when it ran with extra arguments; else None."""
     toks = _norm_tokens(verify_cmd)
     if not toks:
         return None, None
-    found = None
+    found, at = None, None
     for k, s in enumerate(segs):
         argv = s["argv"]
         if argv[: len(toks)] != toks:
             continue
         if argv != toks:
-            found = "masked"
+            found = found or "masked"
             continue
         later_ok = all(t["prev"] == "&&" for t in segs[k + 1:])
         if s["prev"] in (None, ";", "&&", "\n") and later_ok and s["next"] in (None, "&&", "\n"):
             return "counted", k
-        found = "masked"
-    return found, None
-
-
-def _response_text(resp) -> str:
-    if isinstance(resp, str):
-        return resp
-    if isinstance(resp, dict):
-        content = resp.get("content")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
-        return str(resp.get("result") or resp.get("text") or "")
-    if isinstance(resp, list):
-        return "\n".join(b.get("text", "") for b in resp if isinstance(b, dict))
-    return ""
+        found, at = "unknown", k
+    return found, (at if found == "unknown" else None)
 
 
 # ---------------------------------------------------------------------------------------------- output
@@ -1168,66 +1108,25 @@ def emit(obj) -> None:
     sys.exit(0)
 
 
-HANDBACK = (" Nothing was run. If it is needed, tell the owner what it does and why, and give them the exact command to "
-            "run themselves (they can type `! <command>`); continue with the rest of the task.")
-
-
-CURRENT = {"session": "", "key": "", "command": ""}  # the call being checked, for session approvals and the log
-
-
-def ask(reason: str, prompt: bool = False, kinds: list[str] | None = None) -> None:
-    """Stop the call with the owner's permission prompt; returns (the call goes on to the remaining checks) when every
-    kind in `kinds` was already approved for this session. Approving a prompt for approvable kinds approves them for
-    the rest of the session (groundwork_scope). GROUNDWORK_STOP=ask: a prompt for every stop, no session approvals;
-    GROUNDWORK_STOP=deny: refuse with the reason instead of prompting (except `prompt`). A -p run denies prompts."""
-    mode = os.environ.get("GROUNDWORK_STOP", "")
-    kinds = [k for k in (kinds or []) if gsc is not None and k in gsc.KINDS] if mode == "" else []
-    if kinds and all(gsc.granted(CURRENT["session"], k) for k in kinds):
-        gsc.log("allowed", CURRENT["session"], ",".join(kinds), "approved earlier this session: " + reason,
-                CURRENT["command"])
-        return
-    if mode == "deny" and not prompt:
-        deny("Groundwork: " + reason + HANDBACK)
-    if kinds:
-        gsc.add_pending(CURRENT["key"], CURRENT["session"], kinds)
-        reason += (" Approving also allows " + "; ".join(gsc.KINDS[k] for k in kinds) +
-                   f" for the rest of this session ({gsc.DEFAULT_HOURS} h); later ones run without asking and are logged.")
-    if gsc is not None:
-        gsc.log("asked", CURRENT["session"], ",".join(kinds) or None, reason, CURRENT["command"])
+def ask(reason: str) -> None:
+    """Claude Code's own permission prompt: the user authorizes or declines (in a -p run with no one to answer, the
+    call is denied and Claude reads the reason)."""
     emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                  "permissionDecisionReason": "Groundwork: " + reason}})
 
 
 def deny(reason: str) -> None:
-    if gsc is not None:
-        gsc.log("refused", CURRENT["session"], None, reason, CURRENT["command"])
     emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                  "permissionDecisionReason": reason}})
 
 
-LABEL_KINDS = (("credential access", "credentials"), ("nested Claude Code session", "claude-session"),
-               ("remote execution", "remote"), ("remote copy", "remote"), ("HTTP", "remote"), ("docker", "docker"),
-               ("database client", "database"), ("ansible", "ansible"), ("elevated privileges", "sudo"))
-
-
-def label_kind(label: str) -> str | None:
-    """The approvable kind of a gated action, or None when each one asks (irreversible without a backup, …)."""
-    return next((kind for text, kind in LABEL_KINDS if text in label), None)
-
-
-def _grant_kind(label: str, argv: list[str], where: str | None) -> str | None:
-    """The kind a session approval may cover for this action. A wrapper (sudo) is approvable only when the command it
-    runs would not be stopped by itself: `sudo kubectl delete …` or `sudo git push --force` ask every time."""
-    kind = label_kind(label)
-    if kind == "sudo":
-        core = unwrap_run(argv)
-        inner = core[1:] if core and os.path.basename(core[0]) in ELEVATORS else core
-        if inner and segment_sensitive(inner, where or os.getcwd()):
-            return None
-    return kind
+PENDING: list[str] = []  # review notes captured at SubagentStop, delivered with the main session's next PostToolUse
 
 
 def add_context(event: str, text: str) -> None:
+    if event in ("PostToolUse", "PostToolUseFailure") and PENDING:
+        text = "\n".join(PENDING + [text])
+        PENDING.clear()
     emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
 
@@ -1236,17 +1135,891 @@ def under(path: str, base: Path) -> bool:
     return real == b or real.startswith(b + os.sep)
 
 
+# ---------------------------------------------------------------------------------------------- authority (M2)
+
+# Operation classes from the sensitivity labels above: a STANDARD task reaching one needs a plan approval.
+LABEL_CLASSES = (("gcloud", "cloud"), ("an aws", "cloud"), ("aws s3", "cloud"), ("an az ", "cloud"),
+                 ("gsutil", "cloud"), ("bq ", "cloud"), ("kubectl", "cluster"), ("helm", "cluster"),
+                 ("terraform", "terraform"), ("database client", "data"), ("recursive delete", "delete"),
+                 ("credential", "credential"), ("elevated privileges", "elevated"), ("ssh", "remote"),
+                 ("remote copy", "remote"), ("HTTP", "network"), ("docker", "container"), ("git ", "git-history"),
+                 ("discard", "git-history"), ("history", "git-history"))
+# Classes a STANDARD task may not reach without a plan approval (D3 anti-bypass).
+STANDARD_DRIFT = {"cloud", "cluster", "terraform", "data", "credential", "remote"}
+GH_COMMANDS = {"auth", "browse", "codespace", "gist", "issue", "org", "pr", "project", "release", "repo", "cache",
+               "run", "workflow", "label", "ruleset", "search", "secret", "variable", "api", "completion", "config",
+               "extension", "gpg-key", "ssh-key", "status", "attestation", "alias", "help", "version", "preview",
+               "copilot", "agent-task"}
+MCP_PR_RE = re.compile(r"^mcp__.*__create_pull_request$")
+PR_URL_RE = re.compile(r"https://[^\s/]+/[^\s/]+/[^\s/]+/pull/\d+")
+
+
+def label_class(label: str) -> str | None:
+    for needle, cls in LABEL_CLASSES:
+        if needle in label:
+            return cls
+    return None
+
+
+def _git_words(argv: list[str]) -> list[str]:
+    a = unwrap_run(argv)
+    if not a or os.path.basename(a[0]) != "git":
+        return []
+    return _words(_git_subcommand_args(a[1:]))
+
+
+def _git_dir_flag(argv: list[str], cwd: str) -> str:
+    a = unwrap_run(argv)
+    for n, w in enumerate(a[1:-1], 1):
+        if w == "-C":
+            return os.path.normpath(os.path.join(cwd, os.path.expanduser(a[n + 1])))
+    return cwd
+
+
+PR_API_UNVERIFIABLE = ("a pull request opened through `gh api` names its repository and head branch in request fields "
+                       "that Groundwork does not match to the reviewed commit.")
+PR_MCP_UNVERIFIABLE = ("a pull request opened through an MCP tool names its repository and head branch in tool arguments "
+                       "that Groundwork does not match to the reviewed commit.")
+
+
+def pr_route(argv: list[str]) -> tuple[str, str, str] | None:
+    """(kind, head, repo) for a command that opens or readies a pull request: ("create", head branch or "", --repo
+    value or "") for `gh pr create` (draft or not) and `gh pr new`; ("ready", "", repo) for `gh pr ready` on the
+    current branch; ("unverifiable", reason, "") for a route whose repository and head cannot be matched to the
+    reviewed commit (`gh api` POST to …/pulls, `gh pr ready <PR>`); ("unparseable", "", "") for a route Groundwork
+    cannot read (an HTTP client calling the GitHub pulls API, a gh alias or extension mentioning pull requests).
+    Metadata edits are not routes."""
+    a = unwrap_run(argv)
+    if not a:
+        return None
+    name = os.path.basename(a[0])
+    if name in ("curl", "wget", "http", "https", "xh") and any("api.github" in w and "/pulls" in w for w in a):
+        return ("unparseable", "", "")
+    if name != "gh":
+        return None
+    rest, words, head, repo, n = a[1:], [], None, "", 0
+    method = None
+    while n < len(rest):
+        w = rest[n]
+        flag, eq, inline = w.partition("=")
+        if flag in ("-X", "--method"):
+            method = (inline if eq else (rest[n + 1] if n + 1 < len(rest) else "")).upper()
+            n += 0 if eq else 1
+        elif flag in ("-f", "-F", "--field", "--raw-field", "--input") and words[:1] == ["api"]:
+            method = method or "POST"
+            n += 0 if eq else 1
+        elif flag in GH_VALUE_FLAGS:
+            value = inline if eq else (rest[n + 1] if n + 1 < len(rest) else "")
+            if flag in ("-H", "--head") and words[:2] in (["pr", "create"], ["pr", "new"]):
+                head = value
+            elif flag in ("-R", "--repo"):
+                repo = value
+            n += 0 if eq else 1
+        elif not w.startswith("-"):
+            words.append(w)
+        n += 1
+    if words[:2] in (["pr", "create"], ["pr", "new"]):
+        return ("create", head or "", repo)
+    if words[:2] == ["pr", "ready"]:
+        if len(words) > 2:
+            return ("unverifiable", f"`gh pr ready {words[2]}` names a pull request whose head Groundwork does not "
+                    "match to the reviewed commit; run `gh pr ready` with no argument on the reviewed branch.", "")
+        return ("ready", "", repo)
+    if words[:1] == ["api"] and len(words) > 1 and re.search(r"/pulls/?$", words[1]) and method == "POST":
+        return ("unverifiable", PR_API_UNVERIFIABLE, "")
+    if words[:1] and words[0] not in GH_COMMANDS and any(re.search(r"\bpr\b|pull", w) for w in rest):
+        return ("unparseable", "", "")
+    return None
+
+
+def shell_edit_targets(seg: dict, argv: list[str], cwd: str) -> list[str]:
+    """Paths a shell segment writes (redirects, tee/cp/mv/install/ln destinations, sed/perl -i files), resolved
+    against cwd. A writer with unknown targets (tar, unzip, rsync, git tree writers) writes the working directory."""
+    a = unwrap_run(argv)
+    name, args = (os.path.basename(a[0]), a[1:]) if a else ("", [])
+    words = _words(args)
+    out = [t for t in seg.get("targets", []) if t not in DEV_SINKS and not t.startswith("&")]
+    if name in ("tee", "cp", "mv", "install", "ln", "touch", "mkdir", "rm", "rmdir", "truncate"):
+        out += words if name in ("tee", "touch", "mkdir", "rm", "rmdir", "truncate") else words[-1:]
+    elif name in ("sed", "perl") and any(IN_PLACE_RE.match(x) for x in args):
+        out += words[1:] if name == "sed" else words
+    elif name in FILE_WRITERS or (name == "git" and _git_words(a)[:1] and _git_words(a)[0] in GIT_TREE_WRITERS
+                                  and _git_words(a)[1:2] not in (["list"], ["show"])):
+        out.append(".")
+    return [os.path.normpath(os.path.join(cwd, os.path.expanduser(p))) for p in out if p]
+
+
+def covered_operations(tool: str, ti: dict, cwd: str) -> list[tuple[str, str, list[str], str]]:
+    """(class, path in the repository, unused, revision) for each covered operation of one tool call."""
+    ops = []
+    if tool in FILE_TOOLS:
+        path = str(ti.get("file_path") or ti.get("notebook_path") or "")
+        if path:
+            ops.append(("edit", path if os.path.isabs(path) else os.path.join(cwd, path), [], ""))
+        return ops
+    if MCP_PR_RE.match(tool):
+        return [("pr", cwd, [], ("unverifiable", PR_MCP_UNVERIFIABLE, ""))]
+    if tool not in COMMAND_TOOLS or not isinstance(ti.get("command"), str):
+        return ops
+    segs = split_segments(ti["command"])
+    if segs is None:
+        return ops
+    dirs = [cwd]
+    for s, argv, label in checked_segments(segs, cwd):
+        here = dirs[-1]
+        route = pr_route(argv)
+        gw = _git_words(argv)
+        if route:
+            ops.append(("pr", _git_dir_flag(argv, here), [], route))
+        elif gw[:1] == ["commit"]:
+            ops.append(("commit", _git_dir_flag(argv, here), [], ""))
+        elif gw[:1] == ["push"]:
+            ops.append(("push", _git_dir_flag(argv, here), argv, ""))  # this push's own argv (push_check)
+        if label and not route:
+            cls = label_class(label)
+            if cls:
+                ops.append((cls, here, [], ""))
+        for p in shell_edit_targets(s, argv, here):
+            ops.append(("edit", p, [], ""))
+        target = _cd_target(argv)
+        if target:
+            dirs.append(os.path.normpath(os.path.join(here, os.path.expanduser(target))))
+    return ops
+
+
+def _in_change(path: str, root: str, task: dict) -> bool:
+    change = task.get("change")
+    if not change:
+        return False
+    for base in {root, gt.main_root(root)}:
+        if under(path, gt.changes_root(base) / change):
+            return True
+    return False
+
+
+def approval_check(data: dict, ops: list) -> None:
+    """Covered writes and operations of the bound task (design revision 3, R3-2): a MATERIAL task waits for the
+    owner's plan approval; a STANDARD task reaching a MATERIAL operation class is escalated. Denies with a reason;
+    returns when the call is allowed (M0 asks still follow for sensitive operations)."""
+    sid, agent_id = str(data.get("session_id") or ""), str(data.get("agent_id") or "")
+    for cls, path, _targets, _rev in ops:
+        root = gt.repo_root(path)
+        if not root:
+            continue  # outside every repository: not repository work
+        task = gt.bound_task(root, sid, agent_id)
+        troot = root  # where the task is recorded
+        if agent_id and (task is None or not gt.agent_record(task, agent_id)):
+            own = gt.session_task_elsewhere(root, "", agent_id)  # an agent acts only under its own task
+            if own is not None:
+                task, troot = own, own.pop("_ledger_root")
+        if task is None:
+            if agent_id and any(t.get("tier") == gt.MATERIAL for t in gt.open_tasks(root)):
+                deny(f"Groundwork approval gate: this subagent is not bound to any task, and {repo_label(root)} has "
+                     "an open MATERIAL task; delegated work runs inside the dispatching session's task.")
+            # A session whose task closed resolves no task (bound_task). While a MATERIAL task is open in this
+            # worktree its covered operations are denied; otherwise housekeeping of the finished task (archive,
+            # commit, push, pull) passes as in rc.1. Another worktree's tasks never count.
+            owner = gt.session_owner(root, sid)
+            if owner is not None and not gt.is_open(owner) and not (cls == "edit" and _in_change(path, root, owner)) \
+                    and gt.local_material_tasks(root):
+                deny(f"Groundwork approval gate: this session finished {owner['key']}, and its approval does not carry "
+                     "to new work, nor does another task's. One engineering task per session: start a new session "
+                     f"for this work (in a new terminal, cd {shlex.quote(root)} and run claude).")
+            task = gt.session_task_elsewhere(root, sid, agent_id)
+            if task is None:
+                continue
+            troot = task.pop("_ledger_root")
+        key = task["key"]
+        if agent_id:
+            agent = gt.agent_record(task, agent_id)
+            if agent and agent.get("agent_type") in gt.reviewer_types() and cls != "pr":
+                gt.note_agent_write(troot, key, agent_id)
+                deny("Groundwork: a reviewer is read-only; this write is refused and recorded against the review.")
+        if cls == "edit" and _in_change(path, root, task):
+            continue  # the task's own OpenSpec change: planning is never gated
+        same_repo = gt.repo_key(root) == gt.repo_key(troot)
+        if same_repo and os.path.realpath(root) not in gt.task_worktrees(task):
+            if agent_id and gt.agent_record(task, agent_id):
+                gt.note_agent_worktree(troot, key, agent_id)  # a worktree first entered by the task's own subagent
+            else:
+                deny(f"Groundwork approval gate: {root} is not {key}'s worktree; its approval holds only in "
+                     f"{', '.join(sorted(gt.task_worktrees(task)))} and in worktrees its own subagents enter.")
+        if task.get("tier") == gt.STANDARD:
+            if cls in STANDARD_DRIFT:
+                gt.escalate(troot, key, f"a {cls} operation needs a plan approval")
+                deny(f"Groundwork approval gate: {key} was authorized as a small task by your request; a {cls} "
+                     f"operation needs a plan approval. {key} is now MATERIAL: plan it and get the plan approved in "
+                     "Plan mode.")
+            gt.mark_executing(troot, key)
+            continue
+        why = gt.approval_problem(troot, task)
+        if why:
+            deny(f"Groundwork approval gate: {why}. Read-only work and the task's own OpenSpec change are not "
+                 f"affected; implementation continues after approval. `{gt.task_cli()} status {key}` shows the task.")
+        gt.mark_executing(troot, key)
+
+
+def repo_label(root: str) -> str:
+    return gt.repo_name(root) or root
+
+
+PR_SUPPORTED = ("Open it with `gh pr create` from the task's worktree, on the branch that holds the reviewed commit, "
+                "after pushing that branch; Groundwork checks that commit against the recorded checks and review.")
+
+
+def _slug(value: str) -> str:
+    """OWNER/REPO from a gh --repo value (OWNER/REPO, HOST/OWNER/REPO or a URL)."""
+    m = re.search(r"([^/:]+/[^/:]+?)(?:\.git)?/?$", value.strip())
+    return m.group(1).lower() if m else ""
+
+
+def pr_revision(root: str, route: tuple) -> str:
+    """The commit a `gh pr create`/`gh pr ready` route carries: the requested head branch (or the current branch) of
+    this repository, pushed as it is locally. Denies when the requested repository or head is not that commit."""
+    kind, head, repo = route
+    slug = gt.origin_slug(root).lower()
+    if repo and (not slug or _slug(repo) != slug):
+        deny(f"Groundwork PR gate: the pull request targets `{repo}`, but this worktree's origin is "
+             f"`{slug or 'not set'}`, so its recorded checks and review do not apply to that repository. " +
+             PR_SUPPORTED)
+    owner, _, branch = head.rpartition(":")
+    if owner and (not slug or owner.lower() != slug.split("/")[0]):
+        deny(f"Groundwork PR gate: the head `{head}` is a branch of another owner, which Groundwork does not match to "
+             "the reviewed commit. " + PR_SUPPORTED)
+    if not branch:
+        branch = (gt.git(root, "symbolic-ref", "-q", "--short", "HEAD") or "").strip()
+        if not branch:
+            deny("Groundwork PR gate: HEAD is not on a branch, so the pull request's head cannot be matched to the "
+                 "reviewed commit. " + PR_SUPPORTED)
+    sha = (gt.git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}") or "").strip()
+    if not sha:
+        deny(f"Groundwork PR gate: `{branch}` is not a local branch of this worktree, so the commit the pull request "
+             "would carry cannot be checked. " + PR_SUPPORTED)
+    ref = f"refs/heads/{branch}"
+    if not head:
+        remote = (gt.git(root, "config", "--get", f"branch.{branch}.remote") or "").strip()
+        if remote and remote != "origin":
+            deny(f"Groundwork PR gate: `{branch}` tracks the remote `{remote}`, not origin, so the pull request's head "
+                 "cannot be matched to the reviewed commit. " + PR_SUPPORTED)
+        ref = (gt.git(root, "config", "--get", f"branch.{branch}.merge") or "").strip() or ref
+    remote_sha = remote_head(root, ref)
+    if remote_sha is None:
+        deny(f"Groundwork PR gate: the branch `{ref}` could not be read from origin, so the commit the pull request "
+             "would carry cannot be checked. " + PR_SUPPORTED)
+    if remote_sha != sha:
+        where = f"at {remote_sha[:12]}" if remote_sha else "missing"
+        deny(f"Groundwork PR gate: `{branch}` is at {sha[:12]} locally but {where} on origin (`{ref}`), and the pull "
+             "request would carry the remote commit. Push the reviewed commit, then run `gh pr create`.")
+    return sha
+
+
+def remote_head(root: str, ref: str) -> str | None:
+    """The commit `ref` names on origin now (`git ls-remote`, no cached refs): "" when origin has no such ref, None
+    when origin cannot be read."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", root, "ls-remote", "origin", ref], capture_output=True, text=True,
+                           errors="replace", timeout=15, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        sha, _, name = line.partition("\t")
+        if name.strip() == ref:
+            return sha.strip()
+    return ""
+
+
+def pr_check(data: dict, ops: list) -> None:
+    """No pull request — draft, ready or by API — before the task's checks pass at the commit it carries
+    (decision 11)."""
+    for index, (cls, path, _targets, route) in enumerate(ops):
+        if cls != "pr":
+            continue
+        if route[0] == "unparseable":
+            deny("Groundwork PR gate: this command opens or changes a pull request by a route Groundwork cannot read "
+                 "(an HTTP client on the pulls API, or a gh alias/extension). " + PR_SUPPORTED)
+        if route[0] == "unverifiable":
+            deny(f"Groundwork PR gate: {route[1]} " + PR_SUPPORTED)
+        root = gt.repo_root(path)
+        if not root:
+            continue
+        bad = gt.ledger_problems(root)
+        if bad:
+            deny("Groundwork PR gate: the task ledger has records it cannot trust (" + "; ".join(bad[:3]) +
+                 "). Run `groundwork doctor`.")
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+        if task is None:
+            ready = [t for t in gt.open_tasks(root) if t.get("status") in (gt.CHECKING, gt.VERIFYING,
+                                                                         gt.DOCUMENTING, gt.AWAITING_EXTERNAL)]
+            task = ready[0] if len(ready) == 1 else None
+        if task is None:
+            deny(f"Groundwork PR gate: no Groundwork task records this change in {repo_label(root)}, so its checks "
+                 "and review cannot be confirmed. Name the ticket key in a prompt so the task is recorded.")
+        chained = any(c == "commit" for c, *_ in ops[:index])
+        rev = "HEAD" if chained else pr_revision(root, route)
+        fp = gt.commit_fingerprint(root, rev)
+        if not fp:
+            deny(f"Groundwork PR gate: the fingerprint of {rev} cannot be computed, so the checks cannot be confirmed.")
+        problems = gt.checks_problems(root, task, fp=fp)
+        why = gt.approval_problem(root, task)
+        if why:
+            problems.insert(0, why)
+        if chained:
+            # The pull request is checked against a commit that exists; one created in the same command does not yet.
+            tree_fp = gt.fingerprint(root, task)
+            tree = gt.checks_problems(root, task, fp=tree_fp)
+            deny(f"Groundwork PR gate: this command commits and opens the pull request in one step, so the commit the "
+                 "pull request would carry cannot be checked yet. Commit (and push) first, then run `gh pr create` "
+                 "as its own command. " + (
+                     f"{task['key']}'s checks and review of the working tree (fingerprint {tree_fp}) are current: do "
+                     "not re-run the checks or the review." if not tree and not why else
+                     f"Before the pull request, {task['key']} still needs:\n" +
+                     "\n".join(f"  - {p}" for p in ([why] if why else []) + tree)))
+        head_sha = (gt.git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}") or "").strip()
+        untracked = None
+        if problems and not why and rev in ("HEAD", head_sha):
+            tree_fp = gt.fingerprint(root, task)
+            untracked = untracked_only(root) if tree_fp != fp else None
+            if tree_fp != fp and not gt.checks_problems(root, task, fp=tree_fp):
+                # The verified and reviewed change exists only in the working tree: its evidence stays current.
+                deny(f"Groundwork PR gate: {task['key']}'s checks and review passed for the working tree (fingerprint "
+                     f"{tree_fp}), but commit {rev[:12]} (fingerprint {fp}) does not contain that change yet. " +
+                     (f"The difference is only untracked path(s): {_names(untracked)}. If they belong to the change, "
+                      "commit (and push) them, then run `gh pr create`; the recorded evidence is current, so do not "
+                      "re-run the checks or the review. If they are not part of the change, exclude them locally in "
+                      ".git/info/exclude (the fingerprint honours it); that changes the fingerprint, so re-run the "
+                      "declared checks and one fresh review." if untracked else
+                      "Commit (and push) first, then run `gh pr create`. The recorded evidence is current: do not "
+                      "re-run the checks or the review."))
+        if problems:
+            deny(f"Groundwork PR gate: {task['key']} cannot open a pull request for commit fingerprint {fp} yet:\n" +
+                 "\n".join(f"  - {p}" for p in problems) +
+                 "\nCommit exactly what was verified and reviewed; the review's Reviewed: must equal that fingerprint." +
+                 (f"\nThe working tree differs from the commit only by untracked path(s): {_names(untracked)}. " +
+                  UNTRACKED_REMEDY if untracked else ""))
+
+
+UNTRACKED_REMEDY = ("Either commit them (and push) so the pull request carries them, or, when they are not part of "
+                    "the change, exclude them locally in .git/info/exclude (the fingerprint honours it). Then re-run "
+                    "the declared checks and one fresh review, and run `gh pr create` again.")
+
+
+def _names(paths: list[str] | None, limit: int = 8) -> str:
+    paths = paths or []
+    return ", ".join(paths[:limit]) + (f" (+{len(paths) - limit} more)" if len(paths) > limit else "")
+
+
+def untracked_only(root: str) -> list[str] | None:
+    """The untracked, non-ignored paths when they are the working tree's only difference from HEAD (openspec/ and
+    generated caches aside, as in the fingerprint); None when a tracked file differs or git cannot tell."""
+    out = gt.git(root, "status", "--porcelain", "-z", "--untracked-files=all")
+    if out is None:
+        return None
+    found = []
+    for entry in out.split("\0"):
+        if not entry:
+            continue
+        code, rel = entry[:2], entry[3:]
+        if code != "??":
+            if rel.startswith("openspec/") or gt._generated(rel):
+                continue
+            return None
+        if not rel.startswith("openspec/") and not gt._generated(rel):
+            found.append(rel)
+    return found or None
+
+
+PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
+
+
+def _remote_slug(root: str, remote: str) -> str:
+    """OWNER/REPO a push remote names: a configured remote's URL, or the URL given in its place."""
+    url = remote if ("/" in remote or ":" in remote) else (gt.git(root, "config", "--get", f"remote.{remote}.url") or "")
+    m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url.strip())
+    return m.group(1).lower() if m else ""
+
+
+def push_targets(argv: list[str], root: str) -> list[tuple[str, str]] | None:
+    """(source revision, destination branch) for each branch a `git push` sends to this repository's origin
+    repository; [] when it pushes elsewhere or nothing; None when Groundwork cannot read what it pushes."""
+    a = unwrap_run(argv)
+    args = _git_subcommand_args(a[1:])[1:]
+    pos, every, i = [], False, 0
+    while i < len(args):
+        w = args[i]
+        if w == "--":
+            pos += args[i + 1:]
+            break
+        if w.startswith("-"):
+            if w in ("--all", "--branches"):
+                every = True
+            i += 2 if w in PUSH_VALUE_OPTIONS else 1
+            continue
+        pos.append(w)
+        i += 1
+    branch = gt.current_branch(root)
+    remote = pos[0] if pos else ((gt.git(root, "config", "--get", f"branch.{branch}.pushRemote") or "").strip()
+                                 or (gt.git(root, "config", "--get", f"branch.{branch}.remote") or "").strip()
+                                 or "origin")
+    slug = gt.origin_slug(root).lower()
+    if not slug or _remote_slug(root, remote) != slug:
+        return []
+    specs = pos[1:]
+    if every:
+        heads = gt.git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads") or ""
+        specs += [b for b in heads.split() if b]
+    if not specs:
+        if not branch or branch == "HEAD":
+            return None
+        merge = (gt.git(root, "config", "--get", f"branch.{branch}.merge") or "").strip()
+        return [("HEAD", merge.removeprefix("refs/heads/") or branch)]
+    out = []
+    for spec in specs:
+        src, sep, dst = spec.lstrip("+").partition(":")
+        if sep and not src:
+            continue  # a deletion: the forced or deleting push rule handles it
+        dst = dst if sep else (branch if src == "HEAD" else src)
+        if not dst or dst == "HEAD":
+            return None
+        out.append((src or "HEAD", dst.removeprefix("refs/heads/")))
+    return out
+
+
+def open_prs(root: str, task: dict) -> list[dict]:
+    """The task's recorded PRs in this repository's origin repository that have no merged read-back."""
+    slug = gt.origin_slug(root).lower()
+    merged = {(r.get("repo"), r.get("number")) for r in task.get("pr_readbacks", []) if r.get("merged_at")}
+    return [p for p in task.get("prs", []) if p.get("repo") == slug and (p["repo"], p["number"]) not in merged]
+
+
+def pushed_prs(root: str, prs: list[dict], dst: str) -> list[dict] | None:
+    """The recorded PRs a push to branch `dst` updates: those recorded on that branch, and those whose recorded head
+    origin's `dst` holds now (records made before branches were recorded). None when origin cannot be read."""
+    hit = [p for p in prs if p.get("branch") == dst]
+    if all(p.get("branch") for p in prs):
+        return hit
+    remote = remote_head(root, f"refs/heads/{dst}")
+    if remote is None:
+        return None
+    return hit + [p for p in prs if not p.get("branch") and remote and p.get("head") == remote]
+
+
+def push_check(data: dict, ops: list) -> None:
+    """New commits reach an open recorded PR only after the task's checks pass and a fresh review exists at the
+    pushed commit (OD-B). A push to any other branch, or by a session with no such PR, is unchanged."""
+    for index, (cls, path, argv, _rev) in enumerate(ops):
+        if cls != "push":
+            continue
+        root = gt.repo_root(path)
+        if not root:
+            continue
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+        prs = open_prs(root, task) if task else []
+        if not prs:
+            continue
+        key = task["key"]
+        targets = push_targets(argv, root) if argv else None
+        if targets is None:
+            deny(f"Groundwork PR gate: {key} has an open pull request, and Groundwork cannot read which commit this "
+                 "push sends to which branch. Push with an explicit branch (`git push origin <branch>`).")
+        for src, dst in targets:
+            hit = pushed_prs(root, prs, dst)
+            if hit is None:
+                deny(f"Groundwork PR gate: origin could not be read, so it is unknown whether this push updates "
+                     f"{key}'s open pull request. Retry when origin is reachable.")
+            if not hit:
+                continue
+            names = ", ".join(f"{p['repo']}#{p['number']}" for p in hit)
+            if any(c == "commit" for c, *_ in ops[:index]):
+                deny(f"Groundwork PR gate: this command commits and pushes to {names} in one step, so the pushed "
+                     "commit cannot be checked yet. Commit first, then push as its own command.")
+            sha = (gt.git(root, "rev-parse", "--verify", "-q", f"{src}^{{commit}}") or "").strip()
+            if not sha:
+                deny(f"Groundwork PR gate: `{src}` is not a commit of this worktree, so the push to {names} cannot "
+                     "be checked.")
+            if all(p.get("head") == sha for p in hit):
+                continue  # nothing new reaches the pull request
+            fp = gt.commit_fingerprint(root, sha)
+            problems = gt.checks_problems(root, task, fp=fp) if fp else ["its fingerprint cannot be computed"]
+            why = gt.approval_problem(root, task)
+            if why:
+                problems.insert(0, why)
+            if problems:
+                deny(f"Groundwork PR gate: this push adds commit {sha[:12]} (fingerprint {fp}) to {names}, which "
+                     f"needs the task's checks and a fresh review at that commit first:\n" +
+                     "\n".join(f"  - {p}" for p in problems) +
+                     f"\nRun the declared checks, dispatch a fresh groundwork:reviewer with fingerprint {fp}, then "
+                     "push again.")
+
+
+def record_push(data: dict, segs: list) -> str:
+    """After a push that origin confirms, the open recorded PRs on the pushed branch move to the pushed commit, so
+    DONE needs the read-back of that commit (OD-B)."""
+    cwd = data.get("cwd") or os.getcwd()
+    notes = []
+    for s, argv, _label in checked_segments(segs, cwd):
+        if _git_words(argv)[:1] != ["push"]:
+            continue
+        root = gt.repo_root(_git_dir_flag(argv, cwd))
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+        prs = open_prs(root, task) if task else []
+        for src, dst in (push_targets(argv, root) or []) if prs else []:
+            sha = (gt.git(root, "rev-parse", "--verify", "-q", f"{src}^{{commit}}") or "").strip()
+            if not sha or remote_head(root, f"refs/heads/{dst}") != sha:
+                continue  # origin does not hold the pushed commit: the push failed or was rejected
+            for p in prs:
+                old = p.get("head", "")
+                if p.get("branch") == dst or (not p.get("branch") and old and gt.git(
+                        root, "merge-base", "--is-ancestor", old, sha) is not None):
+                    if old != sha:
+                        gt.update_pr_head(root, task["key"], p["repo"], p["number"], sha, dst)
+                        notes.append(f"{task['key']}: {p['repo']}#{p['number']} now carries {sha[:12]}; DONE needs "
+                                     "its merged read-back at that commit.")
+    return " ".join(notes)
+
+
+def agent_text_from_transcript(path: str) -> str:
+    """The last assistant text in a subagent's own transcript (SubagentStop's agent_transcript_path)."""
+    try:
+        p = Path(path)
+        if not p.is_file() or p.stat().st_size > 50_000_000:
+            return ""
+        last = ""
+        with p.open(errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                msg = r.get("message") if isinstance(r, dict) else None
+                if r.get("type") == "assistant" and isinstance(msg, dict):
+                    text = "\n".join(b.get("text", "") for b in msg.get("content", []) if isinstance(b, dict)
+                                     and b.get("type") == "text")
+                    if text.strip():
+                        last = text
+        return last
+    except OSError:
+        return ""
+
+
+def capture_review(data: dict, text: str, source: str) -> str:
+    """Record a subagent's report for the task it is bound to; returns a context note (empty when not a review)."""
+    agent_id, agent_type = str(data.get("agent_id") or ""), str(data.get("agent_type") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not agent_id or not root:
+        return ""
+    task = gt.bound_task(root, "", agent_id)
+    if task is None or not text:
+        return ""
+    agent_type = agent_type or (gt.agent_record(task, agent_id) or {}).get("agent_type", "")
+    if agent_type not in gt.reviewer_types() and not parse_review_result(text):
+        return ""
+    rec = gt.record_subagent_review(root, task["key"], agent_id, agent_type, text, source, parse_review_result)
+    if not rec:
+        return ""
+    key = task["key"]
+    if not rec["valid"]:
+        return f"[Groundwork] {key}: review by {agent_type} recorded but not valid ({rec['reason']})."
+    if (rec["must_fix"] or 0) > 0:
+        rounds = gt.review_rounds(gt.load_task(root, key))
+        if rounds > gt.MAX_REVIEW_ROUNDS:
+            gt.set_blocker(root, key, f"third review with MUST FIX ({rec['must_fix']}); owner decision needed", kind="owner")
+            return (f"[Groundwork] {key}: a third review reported MUST FIX; {key} is BLOCKED. Report the findings to "
+                    "the owner; do not dispatch another review.")
+        gt.advance(root, key)
+        return (f"[Groundwork] {key}: review reported {rec['must_fix']} MUST FIX finding(s). Fix them within scope, "
+                "rerun only the checks whose result changed, then dispatch one fresh groundwork:reviewer.")
+    st = gt.advance(root, key)
+    return f"[Groundwork] {key}: verified review recorded (Must-fix 0, fingerprint {rec['fp']}); status {st}."
+
+
+def on_subagent_start(data: dict) -> None:
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    agent_id = str(data.get("agent_id") or "")
+    if not root or not agent_id:
+        return
+    task = gt.bound_task(root, str(data.get("session_id") or ""))
+    if task is None:
+        return
+    agent_type = str(data.get("agent_type") or "")
+    gt.bind_agent(root, task["key"], agent_id, agent_type, str(data.get("session_id") or ""), data.get("cwd") or "")
+    if agent_type in gt.reviewer_types():
+        fp = gt.fingerprint(root, {})
+        packet = gt.write_review_packet(root, task["key"], agent_id, fp)
+        add_context("SubagentStart", (
+            f"[Groundwork] You review {task['key']} at fingerprint {fp}. "
+            + (f"The recorded evidence (diff from the task's base commit, verification runs with exit status, PRs and "
+               f"read-backs, first-pass failures, note path) is in {packet}: read it and check it against the "
+               "files. " if packet else "")
+            + f"End with a REVIEW RESULT block: Verdict: approve|changes-required, Must-fix: N, Reviewed: {fp}."))
+    else:
+        add_context("SubagentStart", gt.assignment_frame(task))
+
+
+def take_pending_notes(data: dict) -> None:
+    """Move the session-bound task's pending review notes into PENDING (main session only)."""
+    if data.get("agent_id"):
+        return
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    task = gt.bound_task(root, str(data.get("session_id") or "")) if root else None
+    if task and task.get("pending_notes"):
+        notes = gt.update_task(root, task["key"], lambda t: t.pop("pending_notes", None) or [])
+        if isinstance(notes, list):
+            PENDING.extend(notes)
+
+
+def on_subagent_stop(data: dict) -> None:
+    text = str(data.get("last_assistant_message") or "")
+    if not text and data.get("agent_transcript_path"):
+        text = agent_text_from_transcript(str(data["agent_transcript_path"]))
+    note = capture_review(data, text, "SubagentStop")
+    agent_id, agent_type = str(data.get("agent_id") or ""), str(data.get("agent_type") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd()) or ""
+    task = gt.bound_task(root, "", agent_id) if root and agent_id else None
+    if task and not note and gt.agent_record(task, agent_id) and agent_type not in gt.reviewer_types() \
+            and not parse_review_result(text):
+        h = gt.record_handover(root, task["key"], agent_id, agent_type, text)
+        note = gt.handover_note(task["key"], h)
+    if not note:
+        task = None
+    if task:  # SubagentStop output cannot carry context to the main session
+        gt.update_task(gt.repo_root(data.get("cwd") or os.getcwd()), task["key"],
+                       lambda t: t.setdefault("pending_notes", []).append(note))
+
+
+def on_task_completed(data: dict) -> None:
+    """Native task list: a `<KEY>: <checkpoint>` item completes only when the ledger shows the checkpoint satisfied."""
+    m = re.match(r"^\s*([A-Z][A-Z0-9]{1,9}-\d{1,7})\s*:\s*(.+)$", str(data.get("task_subject") or ""))
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not m or not root:
+        return
+    task = gt.load_task(root, m.group(1))
+    if task is None:
+        return
+    ok = gt.checkpoint_satisfied(root, task, m.group(2))
+    if ok is False:
+        print(f"Groundwork: {m.group(1)} checkpoint '{m.group(2)}' is not satisfied in the task ledger "
+              f"({gt.task_cli()} status {m.group(1)}).", file=sys.stderr)
+        sys.exit(2)
+    if ok:
+        gt.update_task(root, m.group(1), lambda t: t["checkpoints"].update({m.group(2).strip(): gt.now()}))
+
+
+def capture_approval(data: dict) -> str:
+    """PostToolUse ExitPlanMode in the main session. Native Plan mode runs this event only after the owner approves
+    in the dialog; it counts only for the same tool call that PreToolUse saw presented in Plan mode (R3-1), so
+    calling ExitPlanMode outside Plan mode, from a subagent or with other text never records an approval."""
+    if data.get("agent_id"):
+        return ""  # a subagent cannot approve
+    resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+    if resp.get("isAgent"):
+        return ""
+    plan = str(resp.get("plan") or (data.get("tool_input") or {}).get("plan") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not plan.strip() or not root:
+        return ""
+    task, tasks = plan_task(root, plan)
+    if task is None:
+        return ("[Groundwork] plan approved in Plan mode, but it does not name exactly one open MATERIAL task "
+                f"({', '.join(t['key'] for t in tasks) or 'none open'}); no approval was recorded. Name the task "
+                "key in the plan and present it again.")
+    sid, mode = str(data.get("session_id") or ""), str(data.get("permission_mode") or "")
+    why = gt.presented_problem(task, str(data.get("tool_use_id") or ""), sid, plan)
+    if why is None and mode == "plan":
+        why = "the session is still in Plan mode"
+    if why:
+        gt.update_task(root, task["key"], lambda t: gt.add_history(t, "approval-refused", why))
+        return (f"[Groundwork] no approval recorded for {task['key']}: {why}. Only the owner's answer to a plan "
+                "presented in Plan mode is an approval.")
+    ok, msg = gt.record_approval(root, task["key"], "exit-plan-mode", sid, mode, plan)
+    return "[Groundwork] " + msg
+
+
+def plan_task(root: str, plan: str) -> tuple[dict | None, list[dict]]:
+    """The one open MATERIAL task a plan is for: the task it names, or the only open one."""
+    tasks = [t for t in gt.open_tasks(root) if t.get("tier") == gt.MATERIAL]
+    named = [t for t in tasks if re.search(r"(?<![A-Za-z0-9-])" + re.escape(t["key"]) + r"(?![0-9])", plan)
+             or (t.get("change") and t["change"] in plan)]
+    if len(named) == 1:
+        return named[0], tasks
+    return (tasks[0] if len(tasks) == 1 and not named else None), tasks
+
+
+def plan_gate(data: dict) -> None:
+    """PreToolUse ExitPlanMode in the main session, before the approval dialog (R3-4): with two or more open MATERIAL
+    tasks the plan must name one, so the owner's answer can bind. In Plan mode the plan is recorded as presented;
+    that record authorizes nothing, it only lets capture_approval recognise the owner's answer to this call."""
+    if data.get("agent_id"):
+        return
+    plan = str((data.get("tool_input") or {}).get("plan") or "")
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not plan.strip() or not root:
+        return
+    task, tasks = plan_task(root, plan)
+    if task is None:
+        if tasks:
+            deny("Groundwork plan check (before the owner is asked): the plan must name exactly one open MATERIAL "
+                 f"task key ({', '.join(t['key'] for t in tasks)}). Name it in the plan and call ExitPlanMode again.")
+        return
+    if str(data.get("permission_mode") or "") == "plan":
+        gt.record_plan_presented(root, task["key"], str(data.get("tool_use_id") or ""),
+                                 str(data.get("session_id") or ""), plan)
+
+
+def _opened_branch(root: str, ti: dict) -> str:
+    """The branch the PR gate validated for this route: the requested head branch, or the current branch."""
+    for s in split_segments(str(ti.get("command") or "")) or []:
+        route = pr_route(s["argv"])
+        if route and route[0] in ("create", "ready"):
+            return route[1].rpartition(":")[2] or gt.current_branch(root)
+    return gt.current_branch(root)
+
+
+def _opened_head(root: str, ti: dict) -> str:
+    """The commit the PR gate validated for this route: the requested head branch, or the current branch."""
+    for s in split_segments(str(ti.get("command") or "")) or []:
+        route = pr_route(s["argv"])
+        if route and route[0] in ("create", "ready"):
+            branch = route[1].rpartition(":")[2] or (gt.git(root, "symbolic-ref", "-q", "--short", "HEAD") or "").strip()
+            return (gt.git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}") or "").strip()
+    return (gt.git(root, "rev-parse", "HEAD") or "").strip()
+
+
+def pr_view_target(argv: list[str], trusted: frozenset = frozenset()) -> tuple[str, str] | None:
+    """(number or URL, --repo value) for `<trusted gh> pr view <N|URL> ... --json ...`, else None. The program must be
+    exactly one of the trusted paths (gt.trusted_gh): never resolved from the command, with no wrapper or variable
+    prefix, so a substituted or re-pointed `gh` is never trusted (OD-D)."""
+    a = argv
+    if len(a) < 3 or a[0] not in trusted or a[1:3] != ["pr", "view"] or "--json" not in " ".join(a):
+        return None
+    target, repo, n = "", "", 3
+    while n < len(a):
+        flag, eq, inline = a[n].partition("=")
+        if flag in ("--jq", "--template") or re.match(r"^-[^-]*[qt]", a[n]):
+            return None  # -q/-t, also attached or in a short cluster: the filter writes the output, not observed
+        if flag in ("-R", "--repo", "--json"):
+            if flag in ("-R", "--repo"):
+                repo = inline if eq else (a[n + 1] if n + 1 < len(a) else "")
+            n += 1 if eq else 2
+            continue
+        if not a[n].startswith("-") and not target:
+            target = a[n]
+        n += 1
+    return (target, repo) if target else None
+
+
+def capture_pr_readback(data: dict, ti: dict, segs: list) -> str:
+    """PostToolUse of `gh pr view N --json number,state,headRefOid,mergedAt,url`: the observed PR state, recorded
+    against the PR the task depends on (decision 5). Output that is not that JSON is ignored."""
+    if len(segs) != 1 or segs[0]["targets"] or segs[0]["heredocs"]:
+        return ""  # the output must be the command's own: one command, no redirect, nothing else writing to stdout
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    trusted = gt.trusted_gh(root)[1] if root else frozenset()
+    views = [v for s in segs if (v := pr_view_target(s["argv"], trusted))]
+    if len(views) != 1:
+        return ""
+    task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+    resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+    try:
+        view = json.loads(str(resp.get("stdout") or ""))
+    except ValueError:
+        return ""
+    if task is None or not isinstance(view, dict):
+        return ""
+    target, repo = views[0]
+    m = gt.PR_URL_PARTS.match(target)
+    number, repo = (m.group(2), m.group(1)) if m else (target, repo or gt.origin_slug(root))
+    if str(view.get("number")) != number:
+        return ""
+    view = {**view, "repo": repo.lower()}
+    note = gt.record_pr_readback(root, task["key"], view)
+    if note:
+        gt.advance(root, task["key"])
+    return f"[Groundwork] {note}." if note else ""
+
+
+def record_pr(data: dict, ti: dict) -> str:
+    resp = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+    out = str(resp.get("stdout") or "") + " " + json.dumps(resp)[:4000]
+    url = PR_URL_RE.search(out)
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    if not url or not root:
+        return ""
+    task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+    if task is None:
+        return ""
+    key = task["key"]
+    if task.get("tier") == gt.STANDARD and task.get("status") in (gt.APPROVED, gt.EXECUTING):
+        if task.get("status") == gt.APPROVED:
+            gt.transition(root, key, gt.EXECUTING, "request", "pr")
+        gt.transition(root, key, gt.CHECKING, "pull request opened", "pr")
+    gt.record_pr_opened(root, key, url.group(0), _opened_head(root, ti), _opened_branch(root, ti))
+    moved, problems = gt.transition(root, key, gt.AWAITING_EXTERNAL, "validated pull request", "pr",
+                                    external=url.group(0))
+    if moved:
+        return f"[Groundwork] {key}: pull request recorded ({url.group(0)}); status AWAITING_EXTERNAL."
+    gt.update_task(root, key, lambda t: t.setdefault("external", []).append({"ts": gt.now(), "ref": url.group(0)}))
+    return f"[Groundwork] {key}: pull request recorded ({url.group(0)})."
+
+
+def route_directive(prompt: str) -> str:
+    """Decision 13: which Groundwork skill the prompt routes to, as a directive line (empty for a general question)."""
+    cls = gt.classify(prompt)
+    if cls is None:
+        # An open-ended improvement request is work whose requirements are unclear: the plan skill clarifies them.
+        if re.match(r"^\W*(?:make|improve|enhance|polish|clean up|tidy up)\b", prompt, re.IGNORECASE):
+            return "Route: load the groundwork:plan skill (Skill tool) before any other tool."
+        return ""
+    lower = prompt.lower()
+    # "error handling", "error messages" name a topic, not a symptom.
+    defect = re.search(r"\b(?:bug|broken|fail(?:s|ed|ing|ure)?|error(?!\s+(?:handling|messages?|codes?|types?))|crash\w*|regress\w*|slow|wrong|unexpected|"
+                       r"not working|doesn'?t work|exception|flaky)\b", lower)
+    if cls["kind"] == "question":
+        # A conceptual question ("how does terraform state locking work?") is answered directly; an investigation
+        # names a ticket, a repository artifact, or an investigative verb.
+        investigation = cls["keys"] or re.search(
+            r"\b(?:investigate|analy[sz]e|compare|audit|review|why (?:is|does|did|are)|find|trace|root cause|"
+            r"recommend|this (?:repo|repository|codebase|project|service|module)|our |in the (?:repo|codebase))\b|"
+            r"[\w-]+\.(?:py|tf|ya?ml|json|sh|go|ts|js|md)\b", lower)
+        if defect and investigation:
+            return "Route: load the groundwork:debug skill (Skill tool) before any other tool."
+        return "Route: load the groundwork:reason skill (Skill tool) before any other tool." if investigation else ""
+    if defect:
+        return ("Route: load the groundwork:debug skill (Skill tool) before any other tool; then groundwork:validate "
+                "before claiming the fix works.")
+    return ("Route: load the groundwork:plan skill (Skill tool) before any other tool; after implementing, load "
+            "groundwork:validate before claiming checks passed"
+            + ("; dispatch the groundwork:reviewer agent once your own checks pass." if cls.get("tier") == gt.MATERIAL
+               else "."))
+
+
 # ---------------------------------------------------------------------------------------------- events
 
 
 def on_prompt(data: dict) -> None:
-    if os.environ.get("GROUNDWORK_WORKER") == "1":  # a worker session (War Room role, dispatched step) records no task
-        return
     prompt = str(data.get("prompt") or "")
-    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, str(data.get("session_id") or ""))
+    sid = str(data.get("session_id") or "")
+    directive = route_directive(prompt)
+    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, sid)
     if not res:
+        if directive:
+            add_context("UserPromptSubmit", "[Groundwork] " + directive)
         return
     root = res["root"]
+    if res["action"] == "refused":
+        emit({"decision": "block", "reason": res["reason"]})
+    owner = res.get("owner")
+    # A session that owns a task is bound to nothing else. An unowned session is bound only when its prompt names
+    # one open task with a continuation request (`continue KEY`); naming a key in a question binds nothing.
+    named = set(gt.find_keys(prompt))
+    resumed = [t for t in res.get("tasks") or [] if t and gt.is_open(t) and t["key"] in named
+               and gt.continuation(prompt, t)]
+    if sid and not owner and len(resumed) == 1 and sid not in resumed[0].get("sessions", []):
+        gt.bind_session(root, resumed[0]["key"], sid)
+    lead_line = f"[Groundwork] {directive}\n" if directive else ""
     if res["action"] == "created":
         t = res["tasks"][0]
         if t.get("tier") == gt.MATERIAL:
@@ -1262,34 +2035,42 @@ def on_prompt(data: dict) -> None:
             if store:
                 create += (f" This change lives in the OpenSpec store '{store}', outside the repository: pass "
                            f"--store {store} to every openspec command, including the ones /opsx:* runs.")
-            add_context("UserPromptSubmit", (
+            add_context("UserPromptSubmit", lead_line + (
                 f"[Groundwork] {how} {t['key']} as a MATERIAL task (risk {risk.get('level')}: "
                 f"{', '.join(risk.get('categories', []))}). Its OpenSpec change is {gt.plan_rel(root, t)}/ "
                 f"({status}).{create}\n"
-                "Work the native OpenSpec way: plan the change (proposal, design, specs, tasks — /opsx:propose or the "
-                "openspec-propose skill), then implement it (/opsx:apply), revising the plan whenever the work needs "
-                "it. In design.md, settle the checklist below and add a ## Verification section listing the exact "
-                "commands (one per line, in backticks) that prove the change works. Ask the owner only about real open "
-                "decisions; otherwise proceed. Sensitive actions (cloud, cluster or production changes, deletes "
-                "outside the repository, credential access) ask the owner through Claude Code's permission prompt.\n"
-                f"To finish: run each verification command on its own, get an independent review (a foreground "
-                f"review subagent ending with a REVIEW RESULT block), then run: {gt.task_cli()} complete {t['key']}. "
-                "Archive the change natively when it is done (/opsx:archive or openspec archive).\n"
+                f"Present the plan with ExitPlanMode naming {t['key']}, including a ## Verification section with "
+                "the exact commands that prove the change (one per line, in backticks); implementation edits are "
+                "refused until the owner approves it in Plan mode. After approval, write the OpenSpec change "
+                "(proposal, design, specs, tasks; design.md settles the checklist below and repeats the "
+                "## Verification commands) and work autonomously: routine corrections and implementation details "
+                "need no new approval. A material change to the agreed requirements or a significant new risk goes "
+                "back to the owner. Ask the owner only about real open decisions.\n"
+                f"To finish: run each verification command on its own, dispatch the groundwork:reviewer agent with "
+                f"the fingerprint, record the task note ({gt.task_cli()} note-ref {t['key']} <path>), then run: "
+                f"{gt.task_cli()} complete {t['key']}.\n"
                 f"Intake checklist:\n{checklist}\n"
                 f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}"))
-        add_context("UserPromptSubmit", (
-            f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement and test. When done: "
-            f"{gt.task_cli()} complete {t['key']}."))
+        add_context("UserPromptSubmit", lead_line + (
+            f"[Groundwork] recorded {t['key']} (STANDARD, authorized by your request while it stays small): plan "
+            f"inline, implement and test. A cloud, cluster, data or credential operation needs a plan approval. When "
+            f"done: {gt.task_cli()} note-ref {t['key']} <path>, then {gt.task_cli()} complete {t['key']}."))
     tasks = [t for t in res["tasks"] if t]
     if tasks:
         lead = ("[Groundwork] this continues the open task(s) below; no new task was recorded."
                 if res.get("suppressed") else "[Groundwork task ledger]")
-        add_context("UserPromptSubmit", lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
+        add_context("UserPromptSubmit", lead_line + lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
 
 
 def config_paths() -> set[str]:
     cdir = gt.claude_dir()
     return {os.path.realpath(str(cdir / n)) for n in ("settings.json", "settings.local.json")}
+
+
+def plugin_paths() -> list[Path]:
+    """The installed Groundwork plugin: its staged copy, its interpreter pin and Claude Code's cache copy of it."""
+    cdir = gt.claude_dir()
+    return [cdir / "groundwork" / "plugin", cdir / "groundwork" / "PYTHON", cdir / "plugins" / "cache" / "groundwork"]
 
 
 def check_file(tool: str, path: str, cwd: str) -> None:
@@ -1301,69 +2082,15 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         path = os.path.join(cwd, path)
     if tool in FILE_TOOLS and under(path, gt.tasks_root()):
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
-    if tool in FILE_TOOLS and gtg is not None and os.path.realpath(path) == os.path.realpath(gtg.registry_path()):
-        deny("Groundwork: confirmed cloud targets are recorded only through `groundwork_targets.py confirm`, which asks "
-             "the owner.")
-    state = gt.claude_dir() / "groundwork"
-    if tool in FILE_TOOLS and under(path, state) and not any(under(path, state / d) for d in CLAUDE_WRITABLE_STATE):
-        ask("this writes Groundwork's own records (session approvals, pending prompts, the target cache and registry, "
-            "the decision log or backups). Whatever writes them can approve itself, so this asks every time and no "
-            "scope covers it.")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
+                               or any(under(path, b) for b in plugin_paths())
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
-        ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", kinds=["config"])
+        ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).")
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
-        ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).",
-            kinds=["credentials"])
+        ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).")
 
 
-# Groundwork state Claude maintains itself with file tools (engineering-workflow.md §7): the investigation file and
-# task briefs. Everything else under $CLAUDE_CONFIG_DIR/groundwork is written only by Groundwork.
-CLAUDE_WRITABLE_STATE = ("investigations", "briefs")
-# Groundwork state a command must never write, even with the session's `config` approval: each write asks.
-GROUNDWORK_STATE_RE = re.compile(r"groundwork/(?:scopes|cache|backups|targets\.json|stops\.log)")
-GROUNDWORK_STATE_PART_RE = re.compile(r"(?<![\w.-])(?:scopes|cache|backups|targets\.json|stops\.log|pending\.json)"
-                                      r"(?![\w-])")
-
-
-def _names_groundwork_state(cmd: str) -> bool:
-    """The command may write Groundwork's own records: their path in one piece, or split by a `cd` (`cd …/groundwork
-    && echo x > scopes/a.json`), so a `groundwork` directory and a state name anywhere in the command count."""
-    return bool(GROUNDWORK_STATE_RE.search(cmd) or (re.search(r"groundwork(?![\w-])", cmd)
-                                                    and GROUNDWORK_STATE_PART_RE.search(cmd)))
-
-
-PLAIN_WRITE_COMMANDS = {"cp", "mv", "tee", "echo", "printf", "sed", "touch", "ln", "mkdir", "rm", "install", "cat",
-                        "chmod", "ls", "grep", "head", "tail", "jq", "diff", "true"}
-
-
-def _plain_protected_write(segs: list[dict], cwd: str = "") -> bool:
-    """A shell change to settings or hooks the session's `config` approval may cover: its words (quotes already
-    removed) name no Groundwork state, hold no glob, and it changes no directory. Anything else asks every time, so
-    quoting, globs or a cd cannot steer a write into Groundwork's own records (fails closed). A command that runs
-    inside Groundwork's folder (relative paths land in its records) is never covered either."""
-    if cwd and under(cwd, gt.claude_dir() / "groundwork"):
-        return False
-    for s in segs:
-        words = list(s["argv"]) + list(s.get("targets") or [])
-        paths = [w for w in words if "/" in w or "." in w] + list(s.get("targets") or [])
-        if any("groundwork" in w.lower() for w in words) or \
-                any(any(c in w for c in "*?[]{}$`'\"\\") for w in paths):  # path words: no shell can rejoin them
-            return False
-        core = s["argv"]  # no wrappers either: `env`, `command`, `exec` … can run something else
-        if not core or os.path.basename(core[0]) not in PLAIN_WRITE_COMMANDS:
-            return False  # only plain file commands: a shell, interpreter or wrapper can hide what it writes
-        if _cd_target(s["argv"]) is not None or _wrapper_chdir(s["argv"]) is not None:
-            return False
-    return True
-
-
-# Groundwork's own approval and gate scripts: run only in the exact form the gate recognises.
-APPROVAL_SCRIPTS_RE = re.compile(r"groundwork_(?:targets|scope|task_gate)\.py")
-
-
-PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "GROUNDWORK_STOP", "groundwork/tasks",
-                  "groundwork/targets.json")
+PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "groundwork/tasks")
 
 
 GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body", "-F", "--body-file",
@@ -1371,700 +2098,52 @@ GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title
                   "-T", "--template", "--recover"}
 
 
-def _pr_create(argv: list[str]) -> str | None:
-    """For a non-draft `gh pr create` (or its alias `gh pr new`): the local revision it publishes (`--head` when it names a local branch, else
-    HEAD). For `gh pr edit` that sets the description, where the recorded review lives: HEAD. None for anything else,
-    including drafts, which may open before the review."""
-    i = next((n for n, w in enumerate(argv) if os.path.basename(w) == "gh"), None)
-    if i is None:
-        return None
-    rest, words, head, draft, body = argv[i + 1:], [], None, False, False
-    n = 0
-    while n < len(rest):
-        w = rest[n]
-        flag, _, inline = w.partition("=")
-        if w in ("-d", "--draft") or (flag == "--draft" and inline.lower() != "false"):
-            draft = True
-        elif flag in GH_VALUE_FLAGS:
-            value = inline if inline else (rest[n + 1] if n + 1 < len(rest) else "")
-            if flag in ("-H", "--head"):
-                head = value.split(":", 1)[-1]
-            body = body or flag in ("-b", "--body", "-F", "--body-file")
-            n += 0 if inline else 1
-        elif not w.startswith("-"):
-            words.append(w)
-        n += 1
-    if words[:2] == ["pr", "edit"] and body:
-        return "HEAD"
-    if words[:2] not in (["pr", "create"], ["pr", "new"]) or draft:  # `new` is gh's built-in alias
-        return None
-    return head or "HEAD"
-
-
-def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
-    """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
-    exactly the commit it publishes."""
-    if pr_review_problem is None or not transcript_path:
-        return
-    dirs = [cwd]
-    for s in segs:
-        rev = _pr_create(s["argv"])
-        if rev:
-            for d in dirs:
-                root = gt.repo_root(d)
-                if not root:
-                    continue
-                if rev != "HEAD" and not (gt.git(root, "rev-parse", "--verify", "-q", rev) or "").strip():
-                    rev = "HEAD"  # a remote-only --head branch: the local HEAD is the best available evidence
-                problem = pr_review_problem(transcript_path, root, rev)
-                if problem:
-                    deny(f"Groundwork review check: this opens or describes a pull request, but {problem}")
-        target = _cd_target(s["argv"])
-        if target:
-            dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[:32]
-
-
-def _plain(args: list[str]) -> list[str]:
-    """Operands: words that are not options, and every word after `--`."""
-    if "--" in args:
-        i = args.index("--")
-        return [a for a in args[:i] if not a.startswith("-")] + args[i + 1:]
-    return [a for a in args if not a.startswith("-")]
-
-
-_rm_targets = _plain
-
-
-class Unresolved(Exception):
-    """A path that comes from a variable or command output, so it cannot be backed up before the command runs."""
-
-
-TEMP_VAR_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=\$\(\s*mktemp\b")
-
-
-def _temp_vars(cmd: str) -> set[str]:
-    """Variables the command assigns only from `mktemp`: a later reassignment (`T=$(mktemp) && T=u.txt`) drops one."""
-    names = TEMP_VAR_RE.findall(cmd)
-    return {v for v in set(names) if len(re.findall(r"(?<![A-Za-z0-9_])" + v + "=", cmd)) == names.count(v)}
-
-
-class Where:
-    """The directory later segments run in, following literal `cd` / `pushd`. A cd inside `( … )`, a pipeline or the
-    background ends there; a cd that may not have run (after `||`, after `&&` once that chain ends, into a directory
-    that does not exist), `popd`, `cd -` or a computed target leave the directory unknown (None)."""
-
-    def __init__(self, where: str | None):
-        self.where, self.cond, self.stack = where, False, []
-
-    def enter(self, s: dict) -> str | None:
-        for _ in range(s.get("opens", 0)):
-            self.stack.append((self.where, self.cond))
-        if self.cond and s.get("prev") != "&&":
-            self.where, self.cond = None, False
-        return self.where
-
-    def leave(self, s: dict, argv: list[str]) -> None:
-        u = unwrap_run(argv)
-        name = os.path.basename(u[0]) if u else ""
-        piped_in, piped_out = s.get("prev") in ("|", "|&"), s.get("next") in ("|", "|&", "&")
-        alone = not piped_in and not piped_out
-        target = _cd_target(argv)
-        if piped_in and not piped_out and (target is not None or name == "popd"):
-            self.where, self.cond = None, False  # zsh runs a pipeline's last command in the current shell
-        elif alone and target is not None:
-            new = os.path.normpath(os.path.join(self.where, target)) if target and self.where is not None else None
-            if new is None or s.get("prev") == "||" or (not os.path.isdir(new) and s.get("next") != "&&"):
-                self.where, self.cond = None, False
-            else:
-                self.where, self.cond = new, self.cond or s.get("prev") == "&&"
-        elif alone and name == "popd":
-            self.where, self.cond = None, False
-        for _ in range(s.get("closes", 0)):
-            if self.stack:
-                self.where, self.cond = self.stack.pop()
-
-
-def _backup_assignments(cmd: str, segs: list[dict]) -> dict:
-    """Literal assignments for resolving backup paths; a name assigned more than once counts as computed, since which
-    value a later word sees depends on its position."""
-    assigns = _literal_assignments(segs)
-    for k in assigns:
-        if len(re.findall(r"(?<![A-Za-z0-9_$])" + k + "=", cmd)) > 1:
-            assigns[k] = None
-    assigns["__temp__"] = _temp_vars(cmd)
-    return assigns
-
-
-def _segment_dir(argv: list[str], where: str | None) -> str | None:
-    """The directory one segment runs in: `env -C DIR` / `sudo -D DIR` move only that command."""
-    d = _wrapper_chdir(argv)
-    if d is None:
-        return where
-    if where is None or "$" in d or "`" in d:
-        return None
-    return os.path.normpath(os.path.join(where, os.path.expanduser(d)))
-
-
-GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
-TARGET_ENV = {"kubectl": ("KUBECONFIG",), "helm": ("KUBECONFIG", "HELM_NAMESPACE", "HELM_KUBECONTEXT", "HELM_DRIVER"),
-              "terraform": ("TF_WORKSPACE", "TF_DATA_DIR")}
-
-
-def _prefix_assignments(argv: list[str]) -> dict[str, str]:
-    """NAME=VALUE words before the command itself, including after `env`."""
-    lead = argv[:len(argv) - len(unwrap_run(argv))]
-    return {m.group(1): m.group(2) for t in lead if (m := re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", t, re.DOTALL))}
-
-
-def _target_env(name: str, argv: list[str], assigns: dict) -> dict[str, str]:
-    """The variables this command sets that choose the cluster, release namespace or Terraform workspace, so the export
-    reads the same target the change will hit; raises when one is computed."""
-    wanted = lambda k: k in TARGET_ENV[name] or (name == "terraform" and k.startswith("TF_CLI_ARGS"))
-    env = {}
-    found = {**{k: v for k, v in assigns.items() if k != "__temp__"}, **_prefix_assignments(argv)}
-    for k, v in found.items():
-        if not wanted(k):
-            continue
-        if v is None or "$" in v or "`" in v:
-            raise RuntimeError(f"{k} is set from a variable or command output")
-        env[k] = os.path.expanduser(v)
-    return env
-
-
-def _prior_switch(name: str, prior: list[list[str]]) -> None:
-    """Raises when an earlier part of the command (also inside `sh -c`) switches the Terraform workspace or the
-    cluster, context or namespace, so the export would read a different target than the change."""
-    for u in prior:
-        text = " ".join(u or [])
-        if name == "terraform" and TF_SWITCH_RE.search(text):
-            raise RuntimeError("an earlier part of the command changes the Terraform workspace")
-        if name in ("kubectl", "helm") and CLUSTER_SWITCH_RE.search(text):
-            raise RuntimeError("an earlier part of the command changes the cluster, context or namespace")
-
-
-TF_SWITCH_RE = re.compile(r"\bworkspace\s+(?:select|new)\b")
-CLUSTER_SWITCH_RE = re.compile(r"\b(?:get-credentials|update-kubeconfig|kubectx|kubens|use-context|set-context|"
-                               r"set\s+current-context|config\s+use)\b")
-
-
-def _expand_targets(words: list[str], where: str | None, assigns: dict | None = None) -> list[str]:
-    """Paths the words name from `where`, literal assignments and the environment substituted and globs expanded;
-    raises Unresolved for a word that still holds `$` or a backquote, or when `where` is unknown (a `cd` that cannot
-    be followed). A variable assigned from `mktemp` in the same command names a temporary file and is skipped."""
-    out = []
-    temp_vars = (assigns or {}).get("__temp__", set())
-    for w in words:
-        if any(re.search(r"\$\{?" + v + r"\b", w) for v in temp_vars):
-            continue
-        if where is None:
-            raise Unresolved(f"{w}, where the directory is unknown")
-        if re.search(r"\$\{?OLDPWD\b", w) or BRACE_RE.search(w):
-            raise Unresolved(w)
-        w = re.sub(r"\$\{PWD\}|\$PWD\b", lambda _: where, w)  # the shell's directory, not the hook's
-        w = os.path.expandvars(_expand_literal(w, {k: v for k, v in (assigns or {}).items() if k != "__temp__"}))
-        if "$" in w or "`" in w:
-            fixed = os.path.dirname(re.split(r"[$`]", os.path.join(where, w), maxsplit=1)[0])
-            real = os.path.realpath(fixed) + "/"
-            if real.startswith(TEMP_DIRS) and not real.startswith(os.path.realpath(where) + "/") and ".." not in w:
-                continue  # inside a temporary directory other than the working one: scratch space, as for literals
-            raise Unresolved(w)
-        p = os.path.join(where, os.path.expanduser(w))
-        out += globmod.glob(p, recursive=True) if any(c in w for c in "*?[") else [p]
-    return out
-
-
-BRACE_RE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")  # brace expansion: {a,b} or {1..3}
-
-
-def _find_roots(args: list[str]) -> list[str]:
-    k = 0
-    while k < len(args) and (args[k] in ("-H", "-L", "-P") or re.match(r"^-O\d$", args[k]) or args[k] == "-D"):
-        k += 2 if args[k] == "-D" else 1
-    end = next((j for j in range(k, len(args)) if args[j].startswith(("-", "(", "!"))), len(args))
-    return args[k:end] or ["."]
-
-
-def _git_dir(raw: list[str], args: list[str], where: str | None, assigns: dict | None = None) -> str:
-    """The directory git runs in; raises when it cannot be known (an unfollowable cd, --git-dir/--work-tree,
-    -c core.worktree, GIT_DIR/GIT_WORK_TREE set on the command, exported earlier in it or in the environment), so the
-    prompt says no backup instead of naming the wrong repository's."""
-    if where is None:
-        raise RuntimeError("it runs after a cd Groundwork cannot follow")
-    if any(k in GIT_LOCATION_ENV for k in {**(assigns or {}), **_prefix_assignments(raw)}) or \
-            any(os.environ.get(k) for k in GIT_LOCATION_ENV):
-        raise RuntimeError("GIT_DIR or GIT_WORK_TREE chooses the repository")
-    i = 0
-    while i < len(args) and args[i].startswith("-"):
-        if args[i].split("=", 1)[0] in ("--git-dir", "--work-tree"):
-            raise RuntimeError("--git-dir or --work-tree chooses the repository")
-        if (args[i] == "-c" and i + 1 < len(args) and args[i + 1].lower().startswith("core.worktree")) or \
-                args[i].lower().startswith("-ccore.worktree"):
-            raise RuntimeError("-c core.worktree chooses the work tree")
-        if args[i] == "-C" and i + 1 < len(args):
-            c = os.path.expanduser(args[i + 1])
-            if "$" in c or "`" in c:
-                raise RuntimeError("git -C takes a computed directory")
-            where = os.path.join(where, c)
-        i += 2 if args[i] in GIT_VALUE_OPTIONS else 1
-    return where
-
-
-def _copy_destinations(args: list[str]) -> list[str]:
-    """What `mv`, `cp`, `install` or `ln -f` may replace: the destination, or each source's name inside it."""
-    for i, a in enumerate(args):
-        if a in ("-t", "--target-directory") and i + 1 < len(args):
-            target, sources = args[i + 1], [w for w in _plain(args[:i] + args[i + 2:])]
-            return [os.path.join(target, os.path.basename(s.rstrip("/"))) for s in sources]
-        if a.startswith("--target-directory="):
-            target = a.split("=", 1)[1]
-            return [os.path.join(target, os.path.basename(s.rstrip("/"))) for s in _plain(args[:i] + args[i + 1:])]
-    ops = _plain(args)
-    if len(ops) < 2:
-        return []
-    dest = ops[-1]
-    return [dest] + [os.path.join(dest, os.path.basename(s.rstrip("/"))) for s in ops[:-1]]
-
-
-IN_PLACE_EDITORS = {"sed", "gsed", "perl"}
-
-
-def _edited_files(args: list[str]) -> list[str]:
-    """The files `sed -i` / `perl -i` edit: operands after the script. The values of -e/-f/--expression are scripts,
-    BSD sed's `-i ''` suffix is skipped, and without -e/-f the first operand is the script."""
-    files, scripted, i = [], False, 0
-    while i < len(args):
-        a = args[i]
-        if a in ("-e", "-f", "--expression", "--file"):
-            scripted, i = True, i + 2
-            continue
-        if a.startswith(("--expression=", "--file=")):
-            scripted = True
-        elif a == "-i" and i + 1 < len(args) and args[i + 1] == "":
-            i += 2
-            continue
-        elif a == "--":
-            files += args[i + 1:]
-            break
-        elif not a.startswith("-") or a == "":
-            files.append(a)
-        i += 1
-    files = [f for f in files if f != ""]
-    return files if scripted else files[1:]
-
-
-def _git_discarded(raw: list[str], args: list[str], where: str | None, assigns: dict) -> list[str]:
-    """Modified files that `git checkout <paths>`, `git restore <paths>` or `git rm` would discard, as absolute paths
-    (untracked files are not touched by these). Raises Unresolved when the repository or a path cannot be known."""
-    sub = _git_subcommand_args(args)
-    verb, rest = (sub[0], sub[1:]) if sub else ("", [])
-    if verb not in ("checkout", "restore", "rm") or (verb == "rm" and "--cached" in rest) or (
-            verb == "restore" and any(a in ("--staged", "-S") for a in rest)
-            and not any(a in ("--worktree", "-W") for a in rest)):
-        return []
-    specs = _plain(rest)
-    if not specs:
-        return []
-    try:
-        gdir = _git_dir(raw, args, where, assigns)
-    except RuntimeError as exc:
-        raise Unresolved(f"git {verb} ({exc})")
-    specs = [_expand_literal(s, {k: v for k, v in assigns.items() if k != "__temp__"}) for s in specs]
-    if any("$" in s or "`" in s for s in specs):
-        raise Unresolved(f"git {verb} of a computed path")
-    r = subprocess.run(["git", "-C", gdir, "ls-files", "-z", "-m", "--", *specs], capture_output=True, text=True,
-                       timeout=gb.time_left() if gb else 5)
-    return [os.path.join(gdir, n) for n in r.stdout.split("\0") if n] if r.returncode == 0 else []
-
-
-def at_risk(s: dict, argv: list[str], where: str, assigns: dict, depth: int = 0) -> list[str]:
-    """Local paths this segment may delete or overwrite, whatever the command (rm, find -delete, a truncating
-    redirect, mv/cp/install/ln -f onto a file, in-place edits, truncate, dd of=, shred, tee), also inside `sh -c`
-    and `eval`. Raises Unresolved when a destructive operand cannot be computed."""
-    words = list(s.get("clobbers") or [])
-    core = unwrap_run(argv)
-    if where is None and not core:
-        return []
-    name, args = (os.path.basename(core[0]), core[1:]) if core else ("", [])
-    if name == "rm" or name == "shred":
-        words += _plain(args)
-    elif name == "find" and ("-delete" in args or any(a in ("-exec", "-execdir") and i + 1 < len(args)
-                                                      and os.path.basename(args[i + 1]) in ("rm", "shred")
-                                                      for i, a in enumerate(args))):
-        words += _find_roots(args)
-    elif name in ("mv", "cp", "install") or (name == "ln" and any(re.match(r"^-[a-zA-Z]*f", a) for a in args)):
-        if not any(a in ("-n", "--no-clobber") for a in args):
-            words += _copy_destinations(args)
-    elif name in IN_PLACE_EDITORS and any(IN_PLACE_RE.match(a) for a in args):
-        words += _edited_files(args)
-    elif name == "truncate":
-        words += [w for i, w in enumerate(args) if not w.startswith("-") and args[i - 1:i] not in (["-s"], ["-r"])]
-    elif name == "tee" and not any(a in ("-a", "--append") for a in args):
-        words += _plain(args)
-    elif name == "dd":
-        words += [a[3:] for a in args if a.startswith("of=")]
-    elif name == "xargs":
-        inner = unwrap_run(_xargs_command(args))
-        if inner and os.path.basename(inner[0]) in {"rm", "shred", "mv", "truncate"} | IN_PLACE_EDITORS:
-            raise Unresolved("xargs")
-    elif name == "git":
-        words += _git_discarded(argv, args, where, assigns)
-    elif depth < 3 and (name in SHELLS or name == "eval"):
-        kind, inner = ("c", " ".join(args)) if name == "eval" else _shell_invocation(args)
-        if kind == "c" and inner:
-            segs = split_segments(inner)
-            if segs is None:
-                return []
-            inner_assigns = {**assigns, **_literal_assignments(segs)}
-            inner_assigns["__temp__"] = _temp_vars(inner) | assigns.get("__temp__", set())
-            out, w = [], Where(where)
-            for t in segs:
-                targv = _resolve_head(t["argv"], inner_assigns)
-                out += at_risk(t, targv, _segment_dir(targv, w.enter(t)), inner_assigns, depth + 1)
-                w.leave(t, targv)
-            return out
-    paths = _expand_targets(words, where, assigns)
-    return [p for p in paths if os.path.lexists(p)]
-
-
-def _holds_repository(p: str) -> bool:
-    """`p` is a `.git` entry, lies inside one, or is a directory with a `.git` entry anywhere below it (a nested or
-    embedded repository, a submodule)."""
-    if ".git" in p.rstrip("/").split("/"):
-        return True
-    if not os.path.isdir(p) or os.path.islink(p):
-        return False
-    for n, (root, dirs, names) in enumerate(os.walk(p)):
-        if n % 500 == 0 and gb:
-            gb.time_left()
-        if ".git" in dirs or ".git" in names:
-            return True
-    return False
-
-
-def _git_unrecoverable(paths: list[str], base: str) -> list[str]:
-    """The part of `paths` git cannot bring back: untracked files (ignored ones too: local state, databases, `.env`),
-    modified files and nested repositories inside a repository (listed whole, `.git` included); everything outside
-    one. git runs from the path's parent, so a path that is itself a repository's top is kept whole. Temporary
-    directories outside the working directory are scratch space."""
-    inside = os.path.realpath(base).rstrip("/") + "/"
-    backups = str(gb.backups_dir()) if gb else ""
-    keep = []
-    for p in dict.fromkeys(os.path.abspath(p) for p in paths):
-        real = os.path.realpath(p)
-        if (real.startswith(TEMP_DIRS) and not real.startswith(inside)) or (backups and real.startswith(backups)):
-            continue
-        if _holds_repository(p):
-            keep.append(p)  # a .git directory or a tree holding one: history git itself cannot bring back
-            continue
-        d = os.path.dirname(p.rstrip("/")) or "/"
-        r = subprocess.run(["git", "-C", d, "ls-files", "-z", "-o", "-m", "--full-name", "--", p],
-                           capture_output=True, text=True, timeout=gb.time_left())
-        if r.returncode != 0:
-            keep.append(p)  # not in a repository
-            continue
-        top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             timeout=gb.time_left()).stdout.strip()
-        keep += [os.path.join(top, n) for n in r.stdout.split("\0") if n]
-    return list(dict.fromkeys(keep))
-
-
-LOCAL_FILE_COMMANDS = {"rm", "find", "shred", "mv", "cp", "install", "ln", "truncate", "tee", "dd", "xargs"} | \
-    IN_PLACE_EDITORS
-
-
-def remote_backup(argv: list[str], where: str | None, assigns: dict | None = None, prior: list | None = None,
-                  depth: int = 0) -> str:
-    """The backup taken before a gated action on Git history, a cluster or Terraform state, also inside `sh -c` and
-    `eval`; the text the prompt shows."""
-    core = unwrap_run(argv)
-    if not core or gb is None:
-        return " No automatic backup was taken."
-    assigns, prior = assigns or {}, prior or []
-    name, args = os.path.basename(core[0]), core[1:]
-    try:
-        if name in ("kubectl", "helm", "terraform", "tofu") and where is None:
-            raise RuntimeError("it runs after a cd Groundwork cannot follow")
-        if name in ("kubectl", "helm", "terraform", "tofu"):
-            kind = "terraform" if name == "tofu" else name
-            _prior_switch(kind, prior)
-            env = _target_env(kind, argv, assigns)
-            m = gb.backup_terraform(args, where, env, binary=name) if kind == "terraform" else \
-                getattr(gb, f"backup_{name}")(args, where, env)
-        elif name == "git":
-            sub = _git_subcommand_args(args)
-            gdir = _git_dir(argv, args, where, assigns)
-            ws = _words(sub)
-            if ws[:2] in (["worktree", "remove"], ["submodule", "deinit"]):
-                targets = ws[2:]
-                if not targets or "--all" in sub or any("$" in t or "`" in t for t in targets):
-                    raise RuntimeError("the worktree or submodule it removes is not named literally")
-                if ws[0] == "worktree":
-                    m = gb.backup_git(os.path.join(gdir, os.path.expanduser(targets[0])), "git worktree remove")
-                else:
-                    m = gb.backup_paths([os.path.join(gdir, t) for t in targets], "git submodule deinit")
-            else:
-                ignored = bool(sub[:1] == ["clean"] and any(re.match(r"^-[a-zA-Z]*[xX]", a) for a in sub))
-                m = gb.backup_git(gdir, "git " + " ".join(ws[:2]), ignored, write_refs=sub[:1] != ["push"],
-                                  files_required=sub[:1] == ["clean"])
-                if ws[:1] in (["gc"], ["reflog"], ["prune"]):
-                    return (" " + gb.describe(m) + "; NO BACKUP of commits reachable only from the reflog, which it "
-                            "drops for good.")
-        elif name in SHELLS or name == "eval":
-            kind, inner = ("c", " ".join(args)) if name == "eval" else _shell_invocation(args)
-            segs = split_segments(inner) if kind == "c" and inner and depth < 3 else None
-            if not segs:
-                return " No automatic backup was taken (the action is inside another command)."
-            inner_assigns, before, w, notes = {**assigns, **_literal_assignments(segs)}, list(prior), Where(where), []
-            for t, targv, tlabel in checked_segments(segs, where or "/", depth + 1):
-                here = _segment_dir(targv, w.enter(t))
-                if tlabel:
-                    notes.append(remote_backup(targv, here, inner_assigns, before, depth + 1))
-                before.append(unwrap_run(targv))
-                w.leave(t, targv)
-            return "".join(notes)
-        elif name in LOCAL_FILE_COMMANDS:
-            return ""  # its files are covered by the local backup of the whole command
-        else:
-            return (" No automatic backup exists for this kind of action (cloud API, database, remote host); take "
-                    "one yourself before approving if it matters.")
-    except Exception as exc:
-        return f" NO BACKUP could be taken ({exc}); approving makes this unrecoverable."
-    return " " + gb.describe(m) + "."
-
-
-# Anything that may change a file. A command naming a protected path with none of these is denied with guidance (no
-# prompt; Claude rereads it with a plain reader); with any of them the owner is asked, as before.
-WRITE_HINT_RE = re.compile(
-    r">|\b(?:tee|mv|cp|rm|ln|install|truncate|dd|chmod|chown|touch|mkdir|rsync|tar|unzip|patch|git|curl|wget|perl|"
-    r"ed|ex|vi|vim|nano|xargs|python3?\s+(?![^|;&\n]*?(?<!\S)-c\b|-\s)\S+)\b|\b(?:sed|awk)\s[^|;&\n]*-i|"
-    r"(?<![/.\w-])(?:groundwork|claude)(?![/.\w-])|write|\bdump\(|unlink|remove|rmdir|rmtree|"
-    r"rename|replace|shutil|copy|move|chmod|utime|symlink|truncate|open\([^)]*,\s*['\"][^'\"]*[wax+]|mode\s*=|"
-    r"\bsave|\bset\(|\bput\b|\bpost\b|subprocess|os\.system|exec|eval|Popen|spawn|child_process|fs\.|\bexport\b|"
-    r"\bunset\b|\benv\b|(?-i:GROUNDWORK_[A-Z]|CLAUDE_[A-Z])", re.I)
-BENIGN_REDIRECT_RE = re.compile(r"\d?>&\d|&?>\s*/dev/null|2>\s*/dev/null")
-
-
-BACKUP_GAPS = ("NO BACKUP", "No automatic backup", "NOT backed up", "INCOMPLETE", "nothing existed")
-
-
-def _reversible(argv: list[str], note: str) -> bool:
-    """A gated action whose effect the backup taken just before it fully undoes: a local delete or overwrite (the
-    files are covered by the local backup), or Git work whose backup saved everything it discards. Not a push (the
-    remote's commits are not saved), `gc`/`reflog expire` (unreachable commits are not in the backup), or anything
-    remote."""
-    core = unwrap_run(argv)
-    name = os.path.basename(core[0]) if core else ""
-    if any(gap in note for gap in BACKUP_GAPS):
-        return False
-    if name in LOCAL_FILE_COMMANDS:
-        return note == ""
-    if name == "git":
-        sub = _words(_git_subcommand_args(core[1:]))
-        return sub[:1] not in (["push"], ["gc"], ["reflog"]) and note.strip().startswith("backup saved first")
-    if name in SHELLS or name == "eval":
-        return note == "" or note.strip().startswith("backup saved first")
-    return False
-
-
-def _hook_cli(segs: list[dict], script: str) -> list[str] | None:
-    """The arguments of a lone `python3 <hooks dir>/<script> …` command (the copy next to this hook), or None."""
-    if len(segs) != 1:
-        return None
-    core = unwrap_run(segs[0]["argv"])
-    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), script)
-    if len(core) >= 2 and re.match(r"^python3?$", os.path.basename(core[0])) and \
-            os.path.realpath(os.path.expanduser(core[1])) == os.path.realpath(here):
-        return core[2:]
-    return None
-
-
-def _targets_cli(segs: list[dict]) -> list[str] | None:
-    return _hook_cli(segs, "groundwork_targets.py")
-
-
-def _apply_targets(gated: list, assigns: dict, local: str) -> list:
-    """Cloud and cluster changes (aws, gcloud, kubectl, helm, terraform, …) are decided by where they land
-    (groundwork_targets.decide): refused with the reason, a permission prompt for production, or run. Returns the
-    gated actions that are not cloud or cluster changes."""
-    remaining, prompts, denies = [], [], []
-    for item in gated:
-        label, argv, at, before = item
-        core = unwrap_run(argv)
-        name = os.path.basename(core[0]) if core else ""
-        if name not in gtg.TOOLS or label_kind(label) == "credentials":  # a credential read is not a change; a
-            # wrapper label (sudo) never hides the command's own target check
-            remaining.append(item)
-            continue
-        if at is None:
-            prompts.append(f"{label}: it runs after a cd Groundwork cannot follow, so its target cannot be checked.")
-            continue
-        try:
-            _prior_switch(name, before)
-            env = {k: v for k, v in {**assigns, **_prefix_assignments(argv)}.items()
-                   if k != "__temp__" and isinstance(v, str)}
-            verdict, text = gtg.decide(name, core[1:], env, at)
-        except RuntimeError as exc:
-            verdict, text = "prompt", f"{exc}, so where it lands cannot be checked."
-        if verdict == "deny":
-            denies.append(f"{label}: {text}")
-        elif verdict == "prompt":
-            prompts.append(f"{label}: {text}" + remote_backup(argv, at, assigns, before))
-        else:
-            remote_backup(argv, at, assigns, before)  # a backup where one exists (a local cluster); it runs
-    if denies:
-        deny("Groundwork: " + " ".join(denies) + " Nothing was run.")
-    if prompts:
-        ask(" ".join(prompts + [f"{label}." + remote_backup(argv, at, assigns, before)
-                                for label, argv, at, before in remaining]) + local, prompt=True)
-    return remaining
-
-
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     segs = split_segments(cmd)
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
-    scope_args = _hook_cli(segs, "groundwork_scope.py") if gsc is not None else None
-    if scope_args is not None:
-        req = gsc.parse_request(scope_args)
-        if req:
-            gsc.add_pending(CURRENT["key"], CURRENT["session"], req["kinds"], req["hours"], req["targets"])
-            ask(gsc.describe_request(req), prompt=True)  # one prompt; the hook records the scope after it runs
-        if scope_args[:1] in ([], ["kinds"], ["show"], ["log"]):
-            return
-    targets_args = _targets_cli(segs) if gtg is not None else None
-    if targets_args is not None:
-        text = gtg.describe_confirm(targets_args)
-        if text:
-            ask(text, prompt=True)  # only the owner's approval records or changes a target
-        if targets_args[:1] in ([], ["list"]):
-            return
     for s in segs:
-        core = unwrap_run(s["argv"])
-        if core and (APPROVAL_SCRIPTS_RE.search(os.path.basename(core[0])) or (
-                re.match(r"^python[0-9.]*$", os.path.basename(core[0]))
-                and any(APPROVAL_SCRIPTS_RE.search(w) for w in core[1:] if not w.startswith("-")))):
-            ask("this runs one of Groundwork's approval or gate scripts in a form other than the lone installed "
-                "command (another copy, an interpreter option or a second command), so it can change approvals "
-                "without the usual prompt; this asks every time and no scope covers it.")
-    check_pr_review(segs, cwd, transcript_path)
-    if gb is not None:
-        gb.start_budget()
-    assigns = _backup_assignments(cmd, segs)
-    w, gated, paths, unresolved, prior = Where(cwd), [], [], None, []
-    for s, argv, label in checked_segments(segs, cwd):
-        where = _segment_dir(argv, w.enter(s))
+        inner = unwrap_run(s["argv"])
+        if any(_task_cli(a) and "approve" in a[1:4] for a in (s["argv"], inner)):
+            deny("Groundwork: `task approve` records the owner's approval; it runs only in the owner's own terminal. "
+                 "Present the plan with ExitPlanMode and wait for the owner's answer.")
+        if any(_task_cli(a) and "waive" in a[1:4] for a in (s["argv"], inner)):
+            deny("Groundwork: `task waive` records the owner's waiver of an acceptance test; it runs only in the "
+                 "owner's own terminal. Report the open item and its evidence to the owner instead.")
+    for _s, _argv, label in checked_segments(segs, cwd):
         if label:
-            gated.append((label, argv, where, list(prior)))
-        try:
-            paths += at_risk(s, argv, where, assigns)
-        except Unresolved as exc:
-            unresolved = unresolved or str(exc)
-        prior.append(unwrap_run(argv))
-        w.leave(s, argv)
-    for body in substitutions(cmd) or []:  # `$(…)` and backticks run before the command around them
-        inner = split_segments(body) or []
-        iw = Where(cwd)
-        for t in inner:
-            targv = _resolve_head(t["argv"], assigns)
-            try:
-                paths += at_risk(t, targv, _segment_dir(targv, iw.enter(t)), assigns)
-            except Unresolved as exc:
-                unresolved = unresolved or str(exc)
-            iw.leave(t, targv)
-    # local files first, whatever the command: what git cannot restore is backed up before anything runs
-    local = ""
-    if gb is None and paths:
-        local = (" NO BACKUP of the files it deletes or overwrites (Groundwork's backup module is missing); approving "
-                 "makes that unrecoverable.")
-    elif paths:
-        try:
-            keep = _git_unrecoverable(paths, cwd)
-            if keep:
-                local = " Files it changes: " + gb.describe(gb.backup_paths(keep, "before " + cmd[:30])) + "."
-        except Exception as exc:
-            local = f" NO BACKUP of the files it deletes or overwrites ({exc}); approving makes that unrecoverable."
-    if unresolved and gated:
-        local += f" NO BACKUP of {unresolved}: the path comes from a variable or command output."
-    if any(label == CLAUDE_BARE for label, *_ in gated):
-        deny("Groundwork: run it as `command claude …` (for example `command claude plugin validate <dir>`): a bare "
-             "`claude` may be a shell function that adds options which start a session. With `command` it runs "
-             "without a prompt.")
-    prompting = os.environ.get("GROUNDWORK_STOP") == "ask"
-    if gated and gtg is not None and not prompting:
-        gated = _apply_targets(gated, assigns, local)
-    if gated:
-        notes = [(label, argv, remote_backup(argv, at, assigns, before)) for label, argv, at, before in gated]
-        if not prompting and not unresolved and not local.startswith(" NO BACKUP") and \
-                all(label_kind(label) is None and _reversible(argv, note) for label, argv, note in notes):
-            pass  # every irreversible part has a complete backup first, so it can be undone: it runs
-        else:
-            kinds = [_grant_kind(label, argv, at) for label, argv, at, _before in gated]
-            ask(" ".join(f"{label}.{note}" for label, _argv, note in notes) + local,
-                kinds=kinds if all(kinds) and not local.startswith(" NO BACKUP") and not unresolved else None)
+            ask(f"{label}.")
     label = embedded_sensitive(cmd, segs, cwd)
     if label:
-        kind = label_kind(label)
-        ask(f"{label}. No automatic backup was taken (the action is inside another command).",
-            kinds=[kind] if kind else None)
-    if _touches_protected(segs, cmd, cwd) and (prompting or WRITE_HINT_RE.search(BENIGN_REDIRECT_RE.sub(" ", cmd))):
-        # a command that only reads them runs; one that may change them asks (approvable for the session)
-        ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.",
-            kinds=None if _names_groundwork_state(cmd) or not _plain_protected_write(segs, cwd) else ["config"])
-    if unresolved:
-        ask(f"this command deletes or overwrites a path that comes from a variable or command output ({unresolved}),"
-            " so no backup can be taken first; approving makes it unrecoverable.")
-    if local.startswith(" NO BACKUP"):
-        ask("this command deletes or overwrites files git cannot restore." + local)
+        ask(f"{label}.")
+    if _touches_protected(segs, cmd, cwd):
+        ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.")
 
 
-def backup_before_file_tool(path: str, cwd: str) -> None:
-    """Edit / Write / NotebookEdit: an existing file git cannot restore is backed up before it changes."""
-    if gb is None or not path or not os.path.isfile(path):
-        return
-    gb.start_budget()
-    try:
-        keep = _git_unrecoverable([path], cwd)
-        if keep:
-            gb.backup_paths(keep, "edit " + os.path.basename(path), kind="edit")
-    except Exception as exc:
-        ask(f"the automatic backup of {path} failed before this edit ({exc}); approving makes the change unrecoverable.")
+SED_PRINT_SCRIPT = re.compile(r"^(?:\d+|\$)(?:,(?:\d+|\$))?p$|^/[^/;{}]*/p$")
+
+
+def _print_only_sed(argv: list[str]) -> bool:
+    """`sed -n '<range>p' FILE...`: prints lines and nothing else (no -i, no w/e command, one print script)."""
+    if not argv or os.path.basename(argv[0]) != "sed" or len(argv) < 3:
+        return False
+    opts = [a for a in argv[1:] if a.startswith("-")]
+    rest = [a for a in argv[1:] if not a.startswith("-")]
+    return set(opts) <= {"-n", "-E", "-r"} and "-n" in opts and len(rest) >= 2 and bool(SED_PRINT_SCRIPT.match(rest[0]))
 
 
 PROTECTED_READERS = {"cat", "ls", "grep", "rg", "head", "tail", "jq", "less", "wc", "diff", "stat", "file", "echo",
                      "printf", "test", "[", "realpath", "readlink", "dirname", "basename"}
-# Programs that copy a here-document as data. When the whole command is that one copy into files inside the working
-# directory, nothing in the same command can run or consume the body, so only its arguments and targets can name a
-# protected path. Any other segment, a pipe, or a target outside the working directory keeps the body as command text.
-HEREDOC_DATA_SINKS = {"cat", "tee"}
-
-
-def _heredoc_is_data(segs: list[dict], s: dict, argv: list[str], cwd: str, cmd: str) -> bool:
-    # the program word itself, with no wrapper (`exec -a tee bash`, `env -P …/tee bash` hide another program) and no path
-    name = argv[0] if argv and argv == s["argv"] else ""
-    if len(segs) != 1 or name not in HEREDOC_DATA_SINKS or s.get("next") in ("|", "|&"):
-        return False
-    # bash expands the body of an unquoted delimiter, which can run code (`$(…)`, backticks, an arithmetic subscript
-    # such as `${x:=a[\$(…)]}$((x))`), so only quoted delimiters with no substitution anywhere count as data
-    prepared = _prepare_command(cmd)
-    if not prepared or prepared[2] or not prepared[3] or not all(prepared[3]):
-        return False
-    if name == "cat" and len(argv) > 1:
-        return False
-    files = list(s["targets"]) + ([w for w in argv[1:] if not w.startswith("-")] if name == "tee" else [])
-    if not files or any(ch in f for f in files for ch in "$`*?[{~"):
-        return False
-    base = os.path.realpath(cwd or os.getcwd())
-    paths = [os.path.realpath(os.path.join(base, f)) for f in files]
-    # project Claude settings in any spelling (`./.claude//settings.local.json`, `.claude/./settings.json`, any case)
-    if any(re.search(r"(^|/)\.claude/settings(\.local)?\.json$", p, re.I) for p in paths):
-        return False
-    return all(p.startswith(base + os.sep) for p in paths)
 
 
 def _task_cli(argv: list[str]) -> bool:
     """Groundwork's own task CLI (`groundwork task …`, or python3 running the installed groundwork_tasks.py): it
     writes the ledger only through its own checks, so running it never asks (found in the live run)."""
     if argv[:2] == ["groundwork", "task"]:
+        return True
+    launcher = str(gt.claude_dir() / "groundwork" / "bin" / "groundwork")
+    if len(argv) >= 2 and argv[1] == "task" and os.path.realpath(os.path.expanduser(os.path.expandvars(argv[0]))) \
+            == os.path.realpath(launcher):
         return True
     if len(argv) >= 2 and os.path.basename(argv[0]).startswith("python"):
         script = os.path.realpath(os.path.expanduser(os.path.expandvars(argv[1])))
@@ -2102,10 +2181,6 @@ def _wrapper_chdir(argv: list[str]) -> str | None:
     return None
 
 
-# project Claude settings in any spelling: `./.claude//settings.json`, `.claude/./settings.local.json`, any case
-PROJECT_SETTINGS_RE = re.compile(r"\.claude/+(?:\./+)*settings(?:\.local)?\.json", re.I)
-
-
 def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> bool:
     """A command that may change Claude Code settings, Groundwork's hooks or the task ledger: a segment that names
     one of them (in its words, redirect targets or here-document) and is not a plain reader or the task CLI. After
@@ -2120,9 +2195,11 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     strings are checked the same way (independent review)."""
     cdir = str(gt.claude_dir())
     markers = PROTECTED_TEXT + (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
-                                "~/.claude/hooks", ".claude/settings")
+                                "~/.claude/hooks", ".claude/settings", cdir + "/plugins/cache/groundwork",
+                                "~/.claude/plugins/cache/groundwork")
     config_name = os.path.basename(cdir.rstrip("/")) or ".claude"
-    protected = [os.path.join(cdir, "hooks"), os.path.join(cdir, "groundwork"), str(gt.tasks_root())]
+    protected = [os.path.join(cdir, "hooks"), os.path.join(cdir, "groundwork"), str(gt.tasks_root())] + \
+        [str(b) for b in plugin_paths()]
 
     def matches(name: str, part: str) -> bool:
         # bash's `*` and `?` never match a leading dot (independent review: `cd packages/*` is not `.claude`)
@@ -2138,7 +2215,9 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         parts = [p for p in word.split("/") if p]
         return any(matches(config_name, p) and any(matches(n, q) for n in ("hooks", "groundwork", "settings.json",
                                                                             "settings.local.json"))
-                   for p, q in zip(parts, parts[1:]))
+                   for p, q in zip(parts, parts[1:])) or \
+            any(matches(config_name, a) and matches("plugins", b) and matches("cache", c) and matches("groundwork", d)
+                for a, b, c, d in zip(parts, parts[1:], parts[2:], parts[3:]))
 
     def resolves_protected(word: str, where: list[str]) -> bool:
         # the word, the path after `=` in `of=PATH` / `--target-directory=PATH`, or a value glued to a short option
@@ -2174,9 +2253,9 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     reaches = any(t in cmd for t in ("..", "{", "$", "`", "*", "?", "["))
     for s in segs:
         argv = unwrap_run(s["argv"]) or s["argv"]
-        docs = [] if _heredoc_is_data(segs, s, argv, cwd, cmd) else [bodies[i] for i in s["heredocs"] if i < len(bodies)]
-        text = os.path.expandvars(" ".join(s["argv"] + s["targets"] + docs))
-        named = inside or any(m in text for m in markers) or bool(PROJECT_SETTINGS_RE.search(text))
+        own = _without_runner(s["argv"])
+        text = os.path.expandvars(" ".join(own + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
+        named = inside or any(m in text for m in markers)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])
             raw = words[0] if words else "~"
@@ -2212,172 +2291,84 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True
-        if named and (s["writes"] or (name not in PROTECTED_READERS and not _task_cli(argv))):
+        if named and (s["writes"] or (name not in PROTECTED_READERS and not _task_cli(argv)
+                                      and not _print_only_sed(argv))):
             return True
     return False
-
-
-ENGINE_SCRIPTS = {"groundwork_engine.py", "groundwork_engine", "groundwork_cli.py", "groundwork"}
-# Environment markers the engine's own human check reads; a command that sets, unsets or clears them is not run
-# by Claude without the user (openspec/changes/cloudops-platform-mvp/ 9.5).
-APPROVAL_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")
-ENV_CLEAR_RE = re.compile(r"(?:^|[\s;&|(`])(?:env\s+(?:-[A-Za-z0-9]*i[A-Za-z0-9]*\b|--ignore-environment\b|-\s)|"
-                          r"exec\s+-[A-Za-z]*c[A-Za-z]*\b)")
-NAMES_CLI_RE = re.compile(r"\b(?:approve|workflow|groundwork\w*)\b")
-_MARKERS = "|".join(APPROVAL_MARKERS)
-# a marker assigned (NAME=…, export NAME=…), unset (unset / env -u / --unset) or exported away (export -n);
-# merely reading one (`echo $CLAUDE_PID`, `env | grep CLAUDECODE`) is not a change
-MARKER_CHANGE_RE = re.compile(rf"(?<![A-Za-z0-9_$])(?:{_MARKERS})=|\bunset\b[^;&|\n]*\b(?:{_MARKERS})\b|"
-                              rf"(?:-u\s*|--unset[=\s]+)(?:{_MARKERS})\b|"
-                              rf"\b(?:export|declare|typeset|local|readonly)\b[^;&|\n]*\b(?:{_MARKERS})\b")
-# programs that run a command string they are given (a new terminal, session or login): their string arguments are
-# checked as commands
-LAUNCHERS = {"script", "tmux", "screen", "osascript", "ssh", "su", "sudo", "doas", "nohup", "setsid", "timeout",
-             "watch", "env", "exec", "expect", "nice", "flock", "parallel", "unbuffer", "time", "xargs", "open"}
-WORD_RE = re.compile(r"\b(?:approve|workflow)\b")
-
-
-def workflow_approve(cmd: str, cwd: str = "", depth: int = 0) -> str | None:
-    """Why the command may approve a workflow step, or None. Approval is a person's act in their own terminal, so
-    Claude's command tools never run it. Matched on parsed words (quotes and escapes removed), anywhere in a segment
-    (wrappers such as env, timeout, script, xargs), inside `sh -c` / `eval` / shell and interpreter here-documents
-    and shell script files; a command built from variables or fed to a shell on stdin that names the workflow CLI
-    fails closed, and so does one that changes Claude Code's environment markers."""
-    if depth > 3:
-        return "the command nests shells too deeply to check" if NAMES_CLI_RE.search(cmd) else None
-    if MARKER_CHANGE_RE.search(cmd) or ENV_CLEAR_RE.search(cmd):
-        return "the command changes or clears Claude Code's environment markers"
-    segs = split_segments(cmd)
-    if segs is None:
-        # unparseable commands that do not name the workflow CLI go on to check_command's own prompt
-        return "the command could not be parsed and names the workflow CLI" if NAMES_CLI_RE.search(cmd) else None
-    for sub in substitutions(cmd) or []:  # $(…), backticks and <(…) run as commands, quoted or not
-        why = workflow_approve(sub, cwd, depth + 1)
-        if why:
-            return why
-    bodies = heredoc_bodies(cmd)
-    stdin_fed = False
-    for k, s in enumerate(segs):
-        words = s["argv"]
-        if not words:
-            continue
-        # the engine or CLI as a word (the program run, or the command a wrapper such as env, timeout, script or
-        # xargs runs), followed later by the exact word `approve`; readers name a path first (`grep approve x.py`)
-        cli = next((i for i, w in enumerate(words) if os.path.basename(w) in ENGINE_SCRIPTS), None)
-        if cli is not None and "approve" in words[cli + 1:]:
-            return "the command runs `groundwork workflow approve`"
-        if os.path.basename(words[0]).startswith("python") and "-c" in words and any(
-                "groundwork_engine" in w and re.search(r"\bapprove\b", w) for w in words):
-            return "a Python one-liner calls the engine's approve"
-        # a program named by a variable or substitution (`$G workflow ...`), or variable words after the Groundwork
-        # CLI (`groundwork workflow ${A}ove`); a known program with variables (`gh workflow run x --ref $B`) is not it
-        dynamic = [i for i, w in enumerate(words) if "$" in w or "`" in w]
-        run_at = len(words) - len(unwrap_run(words) or words)
-        if (run_at in dynamic and "workflow" in words) or (cli is not None and any(i > cli for i in dynamic)):
-            return "the command builds a workflow command from variables or substitutions"
-        # an interpreter whose script is named by a variable, then `approve` (`python3 $gw approve r s`)
-        interp = next((i for i, w in enumerate(words) if re.match(r"^(?:python[\d.]*|perl|ruby|node)$",
-                                                                   os.path.basename(w))), None)
-        if interp is not None and any(i > interp and "approve" in words[i + 1:] for i in dynamic):
-            return "an interpreter runs a script named by a variable with `approve`"
-        if run_at in dynamic and any(i > run_at and "approve" in words[i + 1:] for i in dynamic):
-            return "a program named by a variable runs a script named by a variable with `approve`"
-        # `approve` right after a variable word (`$GW approve`, `script -q /dev/null $G approve`), or after a program
-        # word produced by a substitution (`$(command -v groundwork) workflow approve`)
-        if any(i + 1 < len(words) and words[i + 1] == "approve" for i in dynamic) or (
-                s["prev"] == ")" and "approve" in words):
-            return "the command runs `approve` through a variable or substitution"
-        # environment builtins with variable operands, or naming a marker once quotes are removed
-        builtin = os.path.basename((unwrap_run(words) or words)[0])
-        if builtin in {"unset", "export", "declare", "typeset", "local", "readonly", "env"}:
-            # a variable *name* (`unset $v`), not a value (`export PATH=$PATH:/x`)
-            if builtin != "env" and any(not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]) for i in dynamic):
-                return f"`{builtin}` with variable names may change Claude Code's environment markers"
-            if any(m in w for w in words for m in APPROVAL_MARKERS):
-                return "the command changes Claude Code's environment markers"
-        if depth < 3 and os.path.basename(words[0]) in LAUNCHERS | SHELLS:
-            for w in words[1:]:
-                if any(c in w for c in " \t;|&") and not w.startswith("-"):
-                    # a script for another language (osascript `do script "..."`) names the command inside a string
-                    if re.search(r"\b(?:groundwork|groundwork_engine(?:\.py)?|groundwork_cli\.py)\b[^\n]*\bapprove\b", w):
-                        return "a launched command string runs `groundwork workflow approve`"
-                    why = workflow_approve(w, cwd, depth + 1)
-                    if why:
-                        return why
-        argv = unwrap_run(words) or words
-        name = os.path.basename(argv[0])
-        if name in SHELLS or name == "eval":
-            inner = " ".join(argv[1:]) if name == "eval" else _shell_command_arg(argv[1:])
-            if inner:
-                why = workflow_approve(inner, cwd, depth + 1)
-                if why:
-                    return why
-            elif inner == "" and not s["heredocs"] and s["prev"] in ("|", "|&"):
-                stdin_fed = True
-        if name in SHELLS or name.startswith("python") or name == "eval":
-            for i in s["heredocs"]:
-                body = bodies[i] if i < len(bodies) else ""
-                why = workflow_approve(body, cwd, depth + 1) if name in SHELLS else (
-                    "a here-document runs the workflow engine" if "approve" in body and
-                    ("groundwork_engine" in body or "workflow" in body) else None)
-                if why:
-                    return why
-        for w in argv:
-            path = w if os.path.isabs(w) else os.path.join(cwd or os.getcwd(), w)
-            try:
-                if not os.path.isfile(path) or os.path.getsize(path) > 200_000:
-                    continue
-                script = (name in SHELLS and w != argv[0]) or (w == argv[0] and "/" in w)
-                text = Path(path).read_text(errors="replace") if script else ""
-            except OSError:
-                continue
-            if "\0" in text:
-                continue
-            if text:
-                why = workflow_approve(text, os.path.dirname(path), depth + 1)
-                if why:
-                    return f"{why} (inside {w})"
-    if stdin_fed and WORD_RE.search(cmd):
-        return "a shell reads commands from a pipe that names the workflow CLI"
-    return None
-
-
-def _call_context(data: dict) -> None:
-    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-    text = str(ti.get("command") or ti.get("file_path") or ti.get("notebook_path") or "")
-    CURRENT["session"] = str(data.get("session_id") or "")
-    CURRENT["command"] = text
-    CURRENT["key"] = gsc.call_key(CURRENT["session"], str(data.get("tool_use_id") or ""),
-                                  f"{data.get('tool_name')}\0{text}") if gsc is not None else ""
 
 
 def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
-    _call_context(data)
-    if tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
+    if tool == "SubagentHandback":
+        capture_review(data, str(ti.get("message") or ""), "SubagentHandback")  # captured even if delivery fails
+        return
+    if tool == "SendMessage":
+        root = gt.repo_root(cwd)
+        target = str(ti.get("to") or ti.get("recipient") or "")
+        if root and gt.is_recorded_reviewer(root, target):
+            deny("Groundwork: each review round needs a fresh reviewer; a resumed reviewer's report is not counted. "
+                 "Dispatch a fresh groundwork:reviewer for the next round instead of messaging this one.")
+        message = ti.get("message")
+        if root and target and gt.stopped_agent(root, target) and not (
+                isinstance(message, str) and gt.FOLLOW_UP.match(message)):
+            deny(f"Groundwork: agent {target} has finished and handed over. Resume it only for a real follow-up: start "
+                 "the message with 'Follow-up: <reason>'; for new work dispatch a fresh agent.")
+        return
+    agent_note = ""
+    if tool in ("Agent", "Task") and not data.get("agent_id"):
+        root = gt.repo_root(cwd)
+        task = gt.bound_task(root, str(data.get("session_id") or "")) if root else None
+        if task and task.get("tier") == gt.MATERIAL:
+            try:
+                agent_note = gt.assign_step(root, task, str(ti.get("prompt") or ""),
+                                            str(ti.get("subagent_type") or "general-purpose"))
+            except Exception as exc:
+                agent_note = f"the step assignment was not recorded ({type(exc).__name__})"
+    if tool == "ExitPlanMode":
         try:
-            why = workflow_approve(ti["command"], cwd)
-        except Exception:
-            why = "the approval check failed" if "appr" in ti["command"] else None
-        if why:
-            deny(f"Groundwork: workflow approval is a person's decision ({why}). Claude Code never runs "
-                 "`groundwork workflow approve`; ask the user to run it in their own terminal.")
+            plan_gate(data)
+        except SystemExit:
+            raise
+        except Exception as exc:
+            print(f"groundwork_task_gate: plan check failed ({type(exc).__name__}); the approval is checked again "
+                  "when recorded", file=sys.stderr)
+        return
     try:
-        if tool in FILE_TOOLS:
-            target = str(ti.get("file_path") or ti.get("notebook_path") or "")
-            backup_before_file_tool(os.path.join(cwd, target) if target else "", cwd)
+        if tool not in READ_TOOLS:
+            ops = covered_operations(tool, ti, cwd)
+            try:
+                pr_check(data, ops)
+                push_check(data, ops)
+            except SystemExit:
+                raise
+            except Exception as exc:
+                pr_check_failed(exc)
+            approval_check(data, ops)
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
         elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
             check_command(ti["command"], cwd, str(data.get("transcript_path") or ""))
         elif tool == "PowerShell" and isinstance(ti.get("command"), str):
             ask("PowerShell commands are not parsed, so Groundwork cannot tell what this one does.")
+        if agent_note:
+            add_context("PreToolUse", f"[Groundwork] {agent_note}")
     except SystemExit:
         raise
     except Exception as exc:
+        if MCP_PR_RE.match(tool) or PR_ATTEMPT_RE.search(str(ti.get("command") or "")):
+            pr_check_failed(exc)
         ask(f"an internal error stopped the check of this call ({type(exc).__name__}); confirm it yourself.")
+
+
+PR_ATTEMPT_RE = re.compile(r"\bgh\b.*\b(?:pr|api)\b|/pulls\b", re.DOTALL)
+
+
+def pr_check_failed(exc: Exception) -> None:
+    deny(f"Groundwork PR gate: the pull request check failed ({type(exc).__name__}), so the pull request is refused "
+         f"rather than left to a prompt. Run `{gt.task_cli()} status` and `groundwork doctor`, then retry. " +
+         PR_SUPPORTED)
 
 
 CREDENTIAL_FILE_READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "jq", "yq", "wc", "diff", "stat",
@@ -2391,35 +2382,32 @@ def _credential_read(label: str) -> bool:
     return bool(m and m.group(1) in CREDENTIAL_FILE_READERS)
 
 
-def _record_approval(data: dict) -> None:
-    """The call ran after Groundwork's prompt, so the owner approved it: record the kinds (and cloud targets) that
-    prompt offered for the rest of the session."""
-    if gsc is None or str(data.get("hook_event_name") or "PostToolUse") != "PostToolUse":
-        return
-    _call_context(data)
-    entry = gsc.pop_pending(CURRENT["key"])
-    if not entry or entry.get("session") != CURRENT["session"]:
-        return
-    if entry.get("kinds"):
-        gsc.grant(CURRENT["session"], entry["kinds"], entry.get("hours", gsc.DEFAULT_HOURS))
-    if entry.get("targets") and gtg is not None:
-        reg = gtg.load()
-        for key, cls in entry["targets"].items():
-            reg["targets"][key] = {"class": cls, "label": "approved in a session scope", "confirmed_at": time.time()}
-        gtg.save(reg)
-    gsc.log("approved", CURRENT["session"], ",".join(entry.get("kinds") or []) or None,
-            "owner approved " + ", ".join((entry.get("kinds") or []) + list(entry.get("targets") or {})),
-            CURRENT["command"])
-
-
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
-    try:
-        _record_approval(data)
-    except Exception:
-        pass  # an approval that could not be recorded only means the next call asks again
-    if tool not in COMMAND_TOOLS and tool not in ("Agent", "Task"):
+    if event == "PostToolUse" and tool == "ExitPlanMode":
+        note = capture_approval(data)
+        if note:
+            add_context(event, note)
+        return
+    if event == "PostToolUse" and tool == "SubagentHandback":
+        note = capture_review(data, str((data.get("tool_input") or {}).get("message") or ""), "SubagentHandback")
+        if note:
+            add_context(event, note)
+        return
+    if event == "PostToolUse" and tool == "Skill":
+        root = gt.repo_root(data.get("cwd") or os.getcwd())
+        task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+        skill = str((data.get("tool_input") or {}).get("skill") or "")
+        if task and skill:
+            gt.record_routing(root, task["key"], skill)
+        return
+    if event == "PostToolUse" and MCP_PR_RE.match(tool):
+        note = record_pr(data, {})
+        if note:
+            add_context(event, note)
+        return
+    if tool not in COMMAND_TOOLS:
         return
     cwd = data.get("cwd") or os.getcwd()
     root = gt.repo_root(cwd)
@@ -2440,25 +2428,52 @@ def on_post(data: dict) -> None:
         # Evidence is recorded in the order the command ran it, so a verification counts only when it ran after the
         # last sensitive operation; a sensitive command that is itself a declared verification (`psql …`, `ssh …`)
         # is not an operation, and reading credentials changes nothing (found by independent review).
-        plans = {t["key"]: (gt.read_plan(root, t)["verify"] if evidence and t.get("change") else []) for t in tasks}
+        # Verification evidence belongs to the task this session or agent is bound to, never to another task that
+        # declares the same command (owner safeguard 1); sensitive operations invalidate every task's evidence.
+        bound = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+        vtasks = [bound] if bound else []
+        repo = gt.scope_repo(root)
+        read = {t["key"]: (gt.read_plan(root, t) if t.get("change") else None) for t in vtasks}
+        plans = {k: (gt.declared_commands(p, repo) if evidence and p else []) for k, p in read.items()}
+        # A sensitive acceptance command is still an operation (it may change the system): verifications run again
+        # after it. Its acceptance result is recorded only by the runner (`groundwork task check KEY -- CMD`).
         declared = [toks for v in {v for vs in plans.values() for v in vs} if (toks := _norm_tokens(v))]
         events = []
-        for t in tasks:
+        for t in vtasks:
             for v in plans[t["key"]]:
                 status, k = verification_match(segs, v)
-                if status == "counted":
+                if status == "counted" and not ok and (segs[k]["prev"] == "&&" or k + 1 < len(segs)):
+                    # a failing `&&` chain shows that one of its commands failed, not which one (OD-A)
+                    events.append((k, 1, t, v, None))
+                elif status == "counted":
                     events.append((k, 1, t, v))
+                elif status == "unknown":
+                    events.append((k, 1, t, v, None))
                 elif status == "masked":
                     notes.append(f"{t['key']}: `{v}` ran with extra arguments, piped or chained, so it does not count "
                                  "as the declared verification. Run it exactly as declared, on its own.")
         for k, (seg, argv, label) in enumerate(checked_segments(segs, cwd)):
-            if label and not _credential_read(label) and seg["argv"] not in declared:
+            if label and not _credential_read(label) and _without_runner(seg["argv"]) not in declared:
                 events.append((k, 0, None, " ".join(argv)))
         ops = 0
-        for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
+        touched = set()
+        for _k, _order, t, what, *unknown in sorted(events, key=lambda e: (e[0], e[1])):
+            if t is not None and unknown:
+                gt.record_verification(root, t["key"], what, None, "compound command")
+                notes.append(f"{t['key']}: `{what}` ran inside a compound command, so its own result is unknown and "
+                             f"it does not count. Run it as `{gt.task_cli()} check {t['key']} -- {what}` (any pipe "
+                             "after it is fine) or on its own.")
+                continue
             if t is not None:
-                gt.record_verification(root, t["key"], what, ok, detail)
-                notes.append(f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}.")
+                fails = gt.record_verification(root, t["key"], what, ok, detail)
+                touched.add(t["key"])
+                note = f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}."
+                if not ok and fails >= 3:
+                    note += (f" This check has now failed after two fix attempts: stop, and record the blocker "
+                             f"({gt.task_cli()} block {t['key']} \"<what fails and why>\").")
+                elif not ok:
+                    note += " Diagnose and fix it within the approved scope, then rerun this check."
+                notes.append(note)
                 continue
             for task in tasks:  # every operation is recorded; only the first three are reported
                 if task.get("tier") == gt.MATERIAL:
@@ -2466,6 +2481,20 @@ def on_post(data: dict) -> None:
             ops += 1
             if ops <= 3:
                 notes.append(f"sensitive operation recorded (`{gt.clip(what, 80)}`); verification counts only after it.")
+        for key in touched:
+            gt.advance(root, key)
+        if ok and any(pr_route(s["argv"]) for s in segs):
+            note = record_pr(data, ti)
+            if note:
+                notes.append(note[len("[Groundwork] "):])
+        if ok and evidence and any(_git_words(s["argv"])[:1] == ["push"] for s in segs):
+            note = record_push(data, segs)
+            if note:
+                notes.append(note)
+        if ok and evidence:
+            note = capture_pr_readback(data, ti, segs)
+            if note:
+                notes.append(note[len("[Groundwork] "):])
         if ok and "archive" in ti["command"]:
             # Native archive (openspec archive, or the /opsx:archive move into openspec/changes/archive/) completes
             # the task when its evidence is in place.
@@ -2474,19 +2503,6 @@ def on_post(data: dict) -> None:
                     done, msg = gt.complete(root, t["key"])
                     notes.append(f"{t['key']}: change archived; " + (msg.splitlines()[0] if done else
                                  "not complete yet — " + "; ".join(m.strip(" -") for m in msg.splitlines()[1:3])))
-    if tool in ("Agent", "Task") and is_review_call(tool, ti):
-        resp = data.get("tool_response")
-        if isinstance(resp, dict) and resp.get("status") not in (None, "completed"):
-            notes.append(f"A review that has not finished ({resp.get('status')}) is not captured as evidence; run the "
-                         "review in the foreground so its result is returned.")
-        else:
-            result = parse_review_result(_response_text(resp))
-            reviewer = str(ti.get("subagent_type") or ti.get("name") or "reviewer")
-            for t in tasks:
-                gt.record_review(root, t["key"], reviewer, result)
-            mf = result.get("must_fix", 0 if result.get("verdict") == "approve" else None)
-            notes.append(f"Review by {reviewer} recorded: " + ("no REVIEW RESULT block found, so it cannot count "
-                         "toward completion." if mf is None else f"{mf} MUST FIX finding(s)."))
     if notes:
         add_context(event, "[Groundwork] " + " ".join(notes))
 
@@ -2507,11 +2523,23 @@ def main() -> None:
         elif event == "PreToolUse":
             on_pre(data)  # asks the user itself on an internal error
         elif event in ("PostToolUse", "PostToolUseFailure"):
+            take_pending_notes(data)
             on_post(data)
+            if PENDING:
+                add_context(event, PENDING.pop())
+        elif event == "SubagentStart":
+            on_subagent_start(data)
+        elif event == "SubagentStop":
+            on_subagent_stop(data)
+        elif event == "TaskCompleted":
+            on_task_completed(data)
     except SystemExit:
         raise
-    except Exception:
-        sys.exit(0)
+    except Exception as exc:
+        if event == "PreToolUse":
+            raise  # the hook fails and its onFailure "block" stops the call
+        print(f"Groundwork task gate: {event} handling failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 

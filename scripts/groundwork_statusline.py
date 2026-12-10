@@ -91,7 +91,6 @@ DEFAULT_STATUSLINE_CONFIG = {
     "show_cost": False,
     "show_plan_usage": True,     # account-wide 5h plan usage ("5h 82%"); shown only when Claude Code sends it
     "show_validation": True,
-    "show_progress": True,       # the current task's plan progress ("GW-1 6/41 ██░░ ▸ next-step") from the ledger
     "plain_text": False,         # True: ASCII-only fallback, no Unicode symbols — takes precedence
                                  # over symbol_set/separator below (see _fmt_integrations()/render()):
                                  # plain_text already replaces symbols with words and │ with | entirely,
@@ -158,7 +157,6 @@ KEY_SCHEMA = {
     "show_cost": ("bool", None),
     "show_plan_usage": ("bool", None),
     "show_validation": ("bool", None),
-    "show_progress": ("bool", None),
     "plain_text": ("bool", None),
     "symbol_set": ("choice", ["default", "ascii", "emoji"]),
     "separator": ("choice", ["unicode", "ascii"]),
@@ -400,24 +398,6 @@ def _fmt_last_turn(fields: dict, plain: bool, show_validation: bool) -> Optional
     return marker + sep.join(parts)
 
 
-def _fmt_progress(cwd: Optional[str]) -> Optional[str]:
-    """Plan progress from persisted run files only (no fingerprint, no refresh). Never raises."""
-    if not cwd:
-        return None
-    try:
-        import importlib.util
-        here = Path(__file__).resolve().parent
-        for cand in (here.parent / "hooks" / "groundwork_progress.py", CLAUDE_DIR / "hooks" / "groundwork_progress.py"):
-            if cand.is_file():
-                spec = importlib.util.spec_from_file_location("groundwork_progress", cand)
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                return mod.render_line(mod.snapshot(cwd, light=True)) or None
-    except Exception:
-        return None
-    return None
-
-
 def _fmt_integrations(cache: dict, cfg: dict, plain: bool) -> Optional[str]:
     if not cache:
         return None
@@ -495,10 +475,6 @@ def render(stdin: dict, cfg: dict) -> str:
         plan_s = _fmt_plan(stdin)
         if plan_s:
             line2_parts.append(plan_s)
-    if cfg.get("show_progress", True):
-        prog_s = _fmt_progress(cwd)
-        if prog_s:
-            line2_parts.append(prog_s)
     lt_s = _fmt_last_turn(last_turn, plain, cfg.get("show_validation", True))
     if lt_s:
         line2_parts.append(lt_s)

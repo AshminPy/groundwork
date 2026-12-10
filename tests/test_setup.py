@@ -17,6 +17,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SETUP = REPO_ROOT / "setup.sh"
+CLAUDE_STUB = REPO_ROOT / "tests" / "claude_stub.py"
+# The `claude` stand-in: plugin and marketplace state in the config dir, as the real CLI keeps it (tests/claude_stub.py).
+CLAUDE_STUB_BODY = f'exec "{sys.executable}" "{CLAUDE_STUB}" "$@"\n'
+SKILLS = ("clarify", "plan", "reason", "validate", "debug", "status")
 
 _FAILURES: list[str] = []
 PASS = FAIL = 0
@@ -100,7 +104,8 @@ class Box:
         self.home.mkdir(parents=True, exist_ok=True)
         bin_dir = root / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        (bin_dir / "claude").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) printf "ecc@ecc\\ngroundwork-workflows@groundwork\\n";; *) exit 0;; esac\n')
+        (bin_dir / "claude").write_text("#!/usr/bin/env bash\n" + CLAUDE_STUB_BODY)
+        self.claude_log = root / "claude-calls.log"
         (bin_dir / "openspec").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "1.12.0";; *) exit 0;; esac\n')
         (bin_dir / "npm").write_text('#!/usr/bin/env bash\nexit 0\n')
         for f in ("claude", "openspec", "npm"):
@@ -109,6 +114,7 @@ class Box:
                         HOME=str(self.home),
                         GROUNDWORK_BACKUP_DIR=str(self.backups), GROUNDWORK_LAUNCH_AGENTS_DIR=str(self.agents),
                         GROUNDWORK_NO_LAUNCHCTL="1", NODE_USE_SYSTEM_CA="0", GROUNDWORK_SETUP_SKIP_TESTS="1",
+                        CLAUDE_STUB_LOG=str(self.claude_log),
                         # Forces the launchd scheduling path deterministically regardless of the CI
                         # host's real platform (production-code override, mirrors prereq_box's use
                         # of GROUNDWORK_OS for the same reason); real users never set this.
@@ -122,6 +128,13 @@ class Box:
 
     def settings(self) -> dict:
         return json.loads((self.cfg / "settings.json").read_text())
+
+    def plugin_state(self) -> dict:
+        path = self.cfg / "plugins" / "stub_state.json"
+        return json.loads(path.read_text()) if path.exists() else {"marketplaces": {}, "plugins": {}}
+
+    def claude_calls(self) -> str:
+        return self.claude_log.read_text() if self.claude_log.exists() else ""
 
     def backup_dirs(self) -> list:
         return sorted(p for p in self.backups.glob("groundwork-*") if p.is_dir()) if self.backups.exists() else []
@@ -148,9 +161,25 @@ def test_setup() -> None:
         r = a.run("--non-interactive", "--profile", "work")
         check("fresh machine: setup exits 0", r.returncode == 0, r.stdout[-800:] + r.stderr[-800:])
         check("fresh machine: backup created with existed=no and no claude copy", len(a.backup_dirs()) == 1 and "existed=no" in (a.backup_dirs()[0] / "BACKUP-INFO.txt").read_text() and not (a.backup_dirs()[0] / "claude").exists())
-        check("fresh machine: installed (VERSION, rules, playbooks, hooks, generator)", (a.cfg / "groundwork" / "VERSION").is_file() and len(list((a.cfg / "rules" / "groundwork").glob("*.md"))) == 5 and len(list((a.cfg / "groundwork" / "playbooks").glob("*.md"))) == 10 and (a.cfg / "hooks" / "groundwork_telemetry.py").is_file() and (a.cfg / "groundwork" / "bin" / "groundwork_report.py").is_file())
+        check("fresh machine: installed (VERSION, one core rule, no playbooks, hooks, generator)", (a.cfg / "groundwork" / "VERSION").is_file() and [f.name for f in (a.cfg / "rules" / "groundwork").glob("*.md")] == ["core.md"] and not (a.cfg / "groundwork" / "playbooks").exists() and (a.cfg / "hooks" / "groundwork_telemetry.py").is_file() and (a.cfg / "groundwork" / "bin" / "groundwork_report.py").is_file())
+        staged = a.cfg / "groundwork" / "plugin"
+        check("fresh machine: plugin staged in the config dir (manifest, hooks.json, launcher, skills, reviewer)",
+              (staged / ".claude-plugin" / "plugin.json").is_file() and (staged / "hooks" / "hooks.json").is_file()
+              and os.access(staged / "hooks" / "groundwork_run.sh", os.X_OK) and (staged / "agents" / "reviewer.md").is_file()
+              and all((staged / "skills" / n / "SKILL.md").is_file() for n in SKILLS) and not list((staged / "hooks").glob("*.py")))
+        pin = (a.cfg / "groundwork" / "PYTHON").read_text().strip() if (a.cfg / "groundwork" / "PYTHON").exists() else ""
+        check("fresh machine: interpreter pin is an absolute, executable Python 3.10+", pin.startswith("/") and os.access(pin, os.X_OK)
+              and subprocess.run([pin, "-c", "import sys; sys.exit(sys.version_info < (3, 10))"]).returncode == 0, pin)
+        check("fresh machine: plugin registered from the staged copy and enabled; settings hold no hooks",
+              a.plugin_state()["marketplaces"] == {"groundwork": str(staged)} and list(a.plugin_state()["plugins"]) == ["groundwork@groundwork"]
+              and a.settings().get("enabledPlugins") == {"groundwork@groundwork": True} and "hooks" not in a.settings(),
+              json.dumps(a.plugin_state()) + json.dumps(a.settings()))
+        check("fresh machine: no ECC marketplace or plugin command run", "ecc" not in a.claude_calls().lower(), a.claude_calls())
         check("work profile set through settings env", a.settings()["env"].get("GROUNDWORK_PROFILE") == "work", json.dumps(a.settings().get("env")))
         check("agent teams disabled by default", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS" not in a.settings().get("env", {}))
+        live_md = os.path.join(os.path.realpath(a.home), ".claude", "CLAUDE.md")
+        check("isolated profile: the default profile's CLAUDE.md is excluded (claudeMdExcludes)",
+              a.settings().get("claudeMdExcludes") == [live_md], json.dumps(a.settings().get("claudeMdExcludes")))
         check("weekly schedule by default (config + one plist)", json.loads((a.cfg / "groundwork" / "report.json").read_text())["schedule"] == "weekly" and len(list(a.agents.glob("*.plist"))) == 1)
         check("first dashboard generated", (a.cfg / "groundwork" / "reports" / "dashboard.html").is_file())
         check("summary printed", all(x in r.stdout for x in ("installed successfully.", "Profile:       work", "Agent Teams:   disabled", "Reports:       weekly", "Validation:    skipped", "./setup.sh --verify", "./setup.sh --rollback")), r.stdout[-900:])
@@ -158,12 +187,23 @@ def test_setup() -> None:
 
         # ---- verify success, then failure
         r = a.run("--verify")
-        check("verify: PASS overall, exit 0, all rows present", r.returncode == 0 and "Overall             PASS" in r.stdout and all(x in r.stdout for x in ("Groundwork version", "Rules", "Playbooks", "Hooks", "ECC", "Workflows", "Gateway", "OpenSpec", "Telemetry", "Dashboard", "Reporting schedule")), r.stdout)
+        check("verify: PASS overall, exit 0, all rows present, no ECC row without ECC", r.returncode == 0 and "Overall             PASS" in r.stdout and all(x in r.stdout for x in ("Groundwork version", "Core rule", "Plugin", "Hooks", "Hook health", "OpenSpec", "Telemetry", "Dashboard", "Reporting schedule")) and "ECC" not in r.stdout, r.stdout)
+        check("verify: hooks counted from the plugin's registration", "17 registered by the Groundwork plugin" in r.stdout, r.stdout)
         check("verify changes nothing", len(a.backup_dirs()) == 1)
         (a.cfg / "groundwork" / "VERSION").unlink()
-        shutil.rmtree(a.cfg / "groundwork" / "playbooks")
+        shutil.rmtree(a.cfg / "groundwork" / "plugin" / "skills" / "debug")
         r = a.run("--verify")
-        check("verify after damage: NOT CONFIGURED / FAIL rows, exit 1", r.returncode == 1 and "NOT CONFIGURED" in r.stdout and "Playbooks           FAIL" in r.stdout and "Overall             FAIL" in r.stdout, r.stdout)
+        check("verify after damage: NOT CONFIGURED / FAIL rows, exit 1", r.returncode == 1 and "NOT CONFIGURED" in r.stdout and "Plugin              FAIL" in r.stdout and "Overall             FAIL" in r.stdout, r.stdout)
+        reviewer = a.cfg / "groundwork" / "plugin" / "agents" / "reviewer.md"
+        original = reviewer.read_text()
+        reviewer.write_text(original.replace("tools: Read, Grep, Glob", "tools: Read, Grep, Glob, Edit"))
+        r = a.run("--verify")
+        check("verify: a reviewer agent with a write tool fails the Plugin row", r.returncode == 1
+              and "not read-only (tools: Read, Grep, Glob, Edit)" in r.stdout, r.stdout)
+        reviewer.write_text(original)
+        (a.cfg / "groundwork" / "PYTHON").unlink()
+        r = a.run("--verify")
+        check("verify with the interpreter pin missing: hook health FAIL names the pin", r.returncode == 1 and "Hook health         FAIL" in r.stdout and "PYTHON" in r.stdout, r.stdout)
 
         # ---- existing config, interactive answers: personal, no teams, daily; repeated run; backups not overwritten
         b = Box(tmp / "b")
@@ -178,8 +218,46 @@ def test_setup() -> None:
         r2 = b.run("--non-interactive", "--profile", "personal", "--schedule", "monthly")
         bk2 = b.backup_dirs()
         check("repeated setup: exits 0, second backup added, first backup intact", r2.returncode == 0 and len(bk2) == 2 and (bk2[0] / "claude" / "my-notes.md").read_text() == "mine\n", r2.stdout[-400:])
-        hooks = [h["command"] for ev in b.settings()["hooks"].values() for g in ev for h in g["hooks"]]
-        check("repeated setup: idempotent settings (15 hook entries once, profile kept)", len(hooks) == 15 and b.settings()["env"]["GROUNDWORK_PROFILE"] == "personal" and json.loads((b.cfg / "groundwork" / "report.json").read_text())["schedule"] == "monthly")
+        check("repeated setup: idempotent settings (no hooks, one plugin, one marketplace, profile kept)", "hooks" not in b.settings() and b.settings()["enabledPlugins"] == {"groundwork@groundwork": True} and list(b.settings()["extraKnownMarketplaces"]) == ["groundwork"] and len(b.plugin_state()["plugins"]) == 1 and b.settings()["env"]["GROUNDWORK_PROFILE"] == "personal" and json.loads((b.cfg / "groundwork" / "report.json").read_text())["schedule"] == "monthly", json.dumps(b.settings()))
+        check("repeated setup: registration ran each time and found the existing marketplace and plugin",
+              b.claude_calls().count("plugin marketplace add") == 2 and b.claude_calls().count("plugin install groundwork@groundwork") == 2, b.claude_calls())
+
+        # ---- upgrade from an M0 install: earlier settings hooks, 2.x rule files and playbooks
+        u = Box(tmp / "u")
+        seed_existing(u.cfg)
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import merge_settings as ms
+        m0_hooks = {}
+        for ev, matcher, script in (("PreToolUse", "Bash", "block_protected_push.py"), ("Stop", None, "require_material_review.py"),
+                                    ("Stop", None, "groundwork_reply_check.py"), ("SessionStart", None, "groundwork_session_snapshot.py"),
+                                    ("UserPromptSubmit", None, "groundwork_task_gate.py")):
+            g = {"hooks": [{"type": "command", "command": f"{sys.executable} {u.cfg}/hooks/{script}"}]}
+            if matcher:
+                g["matcher"] = matcher
+            m0_hooks.setdefault(ev, []).append(g)
+        m0_hooks["Stop"].append({"hooks": [{"type": "command", "command": "echo user-stop"}]})
+        settings_m0 = json.loads((u.cfg / "settings.json").read_text())
+        settings_m0.update(hooks=m0_hooks, statusLine=dict(ms.LEGACY_STATUSLINE_VALUE))
+        (u.cfg / "settings.json").write_text(json.dumps(settings_m0, indent=2) + "\n")
+        (u.cfg / "rules" / "groundwork").mkdir(parents=True)
+        for n in ("architecture-quality.md", "engineering-workflow.md", "evidence-policy.md", "output-contract.md", "task-routing.md"):
+            (u.cfg / "rules" / "groundwork" / n).write_text(f"2.x {n}\n")
+        (u.cfg / "rules" / "groundwork" / "my-own-rule.md").write_text("mine\n")
+        (u.cfg / "groundwork" / "playbooks").mkdir(parents=True)
+        (u.cfg / "groundwork" / "playbooks" / "plan.md").write_text("2.x playbook\n")
+        r = u.run("--non-interactive", "--profile", "work")
+        check("upgrade from M0: setup exits 0", r.returncode == 0, r.stdout[-800:] + r.stderr[-400:])
+        left = [h["command"] for ev in u.settings().get("hooks", {}).values() for g in ev for h in g["hooks"]]
+        check("upgrade from M0: earlier Groundwork settings hooks removed, the user's own hook kept", left == ["echo user-stop"], left)
+        check("upgrade from M0: status line moved to the config-dir path", u.settings()["statusLine"]["command"].endswith(f"{u.cfg}/groundwork/bin/groundwork_statusline.py")
+              and u.settings()["statusLine"] != ms.LEGACY_STATUSLINE_VALUE, u.settings().get("statusLine"))
+        retired = list(u.cfg.glob("backups/groundwork-2x-*"))
+        check("upgrade from M0: 2.x rule files and playbooks moved to one backup, the user's own rule and core.md in place",
+              len(retired) == 1 and len(list(retired[0].glob("*.md"))) == 5 and (retired[0] / "playbooks" / "plan.md").is_file()
+              and sorted(f.name for f in (u.cfg / "rules" / "groundwork").glob("*.md")) == ["core.md", "my-own-rule.md"]
+              and not (u.cfg / "groundwork" / "playbooks").exists(), [str(p) for p in u.cfg.rglob("*.md")][:20])
+        r = u.run("--verify")
+        check("upgrade from M0: verify PASS (one registration per hook)", r.returncode == 0 and "Overall             PASS" in r.stdout, r.stdout)
 
         # ---- agent teams enabled; yearly + disabled schedules; other profile via prompt
         c = Box(tmp / "c")
@@ -303,7 +381,7 @@ def test_setup() -> None:
             (clean / "npm").write_text('#!/usr/bin/env bash\nexit 0\n'); os.chmod(clean / "npm", 0o755)
             mk = lambda n, body: ((clean / n).write_text(body), os.chmod(clean / n, 0o755))
             node_stub = 'case "$1" in --version) echo v22.1.0;; -p) echo 22;; esac\n'
-            claude_stub = 'case "$1" in --version) echo "2.1.258 (Claude Code)";; plugin) printf "ecc@ecc\\ngroundwork-workflows@groundwork\\n";; *) exit 0;; esac\n'
+            claude_stub = CLAUDE_STUB_BODY
             # package-manager stubs "install" by dropping tool stubs into the installed/ dir (on PATH) and logging the call
             installer = (f'#!/usr/bin/env bash\necho "$0 $*" >> "{root}/pm.log"\n'
                          f'case "$*" in *node*|*nodejs*) printf \'#!/usr/bin/env bash\\n{node_stub}\' > "{tools}/node"; chmod +x "{tools}/node";; esac\n'
@@ -364,8 +442,31 @@ def test_setup() -> None:
         k.run("--non-interactive", "--profile", "work")
         r = k.run("--uninstall")
         check("uninstall: delegates to uninstall.sh (exit 0)", r.returncode == 0, r.stdout[-400:] + r.stderr[-300:])
-        check("uninstall: Groundwork removed, telemetry and reports kept, user files kept", not (k.cfg / "groundwork" / "playbooks").exists() and not (k.cfg / "groundwork" / "bin").exists() and not (k.cfg / "rules" / "groundwork").exists() and (k.cfg / "groundwork" / "telemetry" / "events.jsonl").is_file() and (k.cfg / "groundwork" / "reports" / "dashboard.html").is_file() and (k.cfg / "my-notes.md").is_file())
+        check("uninstall: Groundwork removed, telemetry and reports kept, user files kept", not (k.cfg / "groundwork" / "playbooks").exists() and not (k.cfg / "groundwork" / "bin").exists() and not (k.cfg / "rules" / "groundwork").exists() and not (k.cfg / "hooks" / "groundwork_health.py").exists() and (k.cfg / "groundwork" / "telemetry" / "events.jsonl").is_file() and (k.cfg / "groundwork" / "reports" / "dashboard.html").is_file() and (k.cfg / "my-notes.md").is_file())
+        check("uninstall: the claudeMdExcludes entry Groundwork added is removed", "claudeMdExcludes" not in k.settings(),
+              json.dumps(k.settings().get("claudeMdExcludes")))
         check("uninstall: profile env and hooks unmerged, user env kept", "GROUNDWORK_PROFILE" not in k.settings().get("env", {}) and k.settings()["env"]["KEEP"] == "1" and not any("groundwork" in h["command"] for ev in k.settings().get("hooks", {}).values() for g in ev for h in g["hooks"]))
+        check("uninstall: plugin and marketplace removed through the CLI, staged plugin and pin deleted",
+              k.plugin_state() == {"marketplaces": {}, "plugins": {}} and "groundwork@groundwork" not in k.settings().get("enabledPlugins", {})
+              and "groundwork" not in k.settings().get("extraKnownMarketplaces", {}) and not (k.cfg / "groundwork" / "plugin").exists()
+              and not (k.cfg / "groundwork" / "PYTHON").exists(), json.dumps(k.plugin_state()) + json.dumps(k.settings()))
+        r = k.run("--uninstall")
+        check("uninstall repeated: exits 0 and skips the registrations already gone", r.returncode == 0
+              and k.claude_calls().count("plugin uninstall") == 1 and k.claude_calls().count("marketplace remove") == 1, r.stdout[-400:] + r.stderr[-300:] + k.claude_calls())
+
+        # ---- uninstall with another plugin present: only Groundwork's registration goes
+        o = Box(tmp / "o")
+        o.run("--non-interactive", "--profile", "work")
+        other = tmp / "other-plugin"
+        (other / ".claude-plugin").mkdir(parents=True)
+        (other / ".claude-plugin" / "plugin.json").write_text('{"name": "other", "version": "1.0.0"}')
+        (other / ".claude-plugin" / "marketplace.json").write_text('{"name": "othermkt", "owner": {"name": "x"}, "plugins": [{"name": "other", "source": "./"}]}')
+        subprocess.run(["bash", str(o.root / "bin" / "claude"), "plugin", "marketplace", "add", str(other)], env=o.env, capture_output=True)
+        subprocess.run(["bash", str(o.root / "bin" / "claude"), "plugin", "install", "other@othermkt"], env=o.env, capture_output=True)
+        r = o.run("--uninstall")
+        check("uninstall with another plugin: that plugin and its marketplace stay registered and enabled",
+              r.returncode == 0 and list(o.plugin_state()["plugins"]) == ["other@othermkt"] and o.settings().get("enabledPlugins") == {"other@othermkt": True}
+              and list(o.settings().get("extraKnownMarketplaces", {})) == ["othermkt"], json.dumps(o.settings()) + r.stderr[-300:])
 
         # ---- paths with spaces
         sp = tmp / "gw space dir"
@@ -378,54 +479,24 @@ def test_setup() -> None:
     finish()
 
 
-def test_verify_reports_ecc_version() -> None:
-    print("setup.sh --verify ECC version reporting (Groundwork 2.0 Phase 1, independent-review finding M5)")
+def test_ecc_advisory() -> None:
+    print("setup.sh: ECC is never installed; an enabled ECC is an advisory --verify row")
     if shutil.which("bash") is None:
         print("  skip: bash not available")
         return
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
-        a = Box(tmp / "a")
+        # Config dir = $HOME/.claude: the default profile, where 2.x installed ECC.
+        a = Box(tmp / "a", name="home/.claude")
         r = a.run("--non-interactive", "--profile", "work")
-        check("setup for ECC-version test exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
-
-        # Realistic multi-line `claude plugin list` output (unlike Box's default one-line stub) —
-        # matches the real Claude Code CLI's actual format, confirmed by direct reproduction against
-        # a live install (design.md §A.6). Version exactly matches ECC_REF's pin (v2.2.1, see
-        # setup.sh): the expected, pinned-match case — no "differs" note.
-        (a.root / "bin" / "claude").write_text(
-            '#!/usr/bin/env bash\n'
-            'case "$1" in\n'
-            '  --version) echo "2.1.258 (Claude Code)";;\n'
-            '  plugin) printf "Installed plugins:\\n\\n  > ecc@ecc\\n    Version: 2.2.1\\n    Scope: user\\n    Status: enabled\\n\\n  > groundwork-workflows@groundwork\\n    Version: 0.1.0\\n";;\n'
-            '  *) exit 0;;\n'
-            'esac\n'
-        )
-        os.chmod(a.root / "bin" / "claude", 0o755)
+        check("default profile setup exits 0", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
+        check("default profile setup: no ECC marketplace or plugin command", "ecc" not in a.claude_calls().lower(), a.claude_calls())
+        r = a.run("--verify", extra={"CLAUDE_STUB_ECC": "1", "CLAUDE_STUB_ECC_HOOKS": "7"})
+        check("ECC enabled: advisory row names ECC and its hook count, overall PASS, exit 0",
+              r.returncode == 0 and "ECC                 ADVISORY" in r.stdout and "7 hook entries" in r.stdout
+              and "Overall             PASS" in r.stdout, r.stdout)
         r = a.run("--verify")
-        check("verify: exit 0 with a realistic multi-line claude plugin list stub", r.returncode == 0, r.stdout + r.stderr)
-        check("verify: parses the real installed ECC version from 'claude plugin list'",
-              "ECC" in r.stdout and "2.2.1" in r.stdout and "version not parsed" not in r.stdout, r.stdout)
-        check("verify: version matching the ECC_REF pin reports pinned, no drift note",
-              "(pinned to v2.2.1)" in r.stdout and "differs" not in r.stdout, r.stdout)
-
-        # Same shape, but a version other than the ECC_REF pin (e.g. from a manual 'claude plugin
-        # update' run outside install.sh's pin) — must still PASS (not a broken install) and name
-        # the mismatch distinctly, not fail the row.
-        (a.root / "bin" / "claude").write_text(
-            '#!/usr/bin/env bash\n'
-            'case "$1" in\n'
-            '  --version) echo "2.1.258 (Claude Code)";;\n'
-            '  plugin) printf "Installed plugins:\\n\\n  > ecc@ecc\\n    Version: 2.1.9\\n    Scope: user\\n    Status: enabled\\n\\n  > groundwork-workflows@groundwork\\n    Version: 0.1.0\\n";;\n'
-            '  *) exit 0;;\n'
-            'esac\n'
-        )
-        os.chmod(a.root / "bin" / "claude", 0o755)
-        r = a.run("--verify")
-        check("verify: version differing from the ECC_REF pin is a PASS with a note, not a FAIL",
-              r.returncode == 0 and "ECC                 PASS" in r.stdout and "2.1.9" in r.stdout, r.stdout)
-        check("verify: pin-mismatch note names the pin and the likely cause",
-              "(pinned to v2.2.1 — this differs, likely from a manual 'claude plugin update' outside the pin)" in r.stdout, r.stdout)
+        check("ECC absent: no ECC row, overall PASS", r.returncode == 0 and "ECC" not in r.stdout, r.stdout)
     finish()
 
 
@@ -463,16 +534,14 @@ def test_capabilities_and_routines() -> None:
         # ---- regression: --doctor must still show Capabilities/Routines even when core checks
         # fail (previously: verify_install()'s non-zero return under `set -e` short-circuited
         # run_doctor() before verify_capabilities() ever ran, silently dropping the whole section).
-        shutil.rmtree(b.cfg / "groundwork" / "playbooks")
+        (b.cfg / "rules" / "groundwork" / "core.md").rename(b.cfg / "core.md.aside")
         r = b.run("--doctor")
         check("--doctor with a broken core install still exits non-zero (core health reflected)", r.returncode == 1, r.stdout + r.stderr)
         check("--doctor with a broken core install still shows the Capabilities section (regression)",
               "Capability profile" in r.stdout and "sre-cloudops" in r.stdout, r.stdout)
         check("--doctor with a broken core install still shows the Routines section (regression)",
               "-- Routines --" in r.stdout and "Jira EOD" in r.stdout, r.stdout)
-        (b.cfg / "groundwork" / "playbooks").mkdir(parents=True, exist_ok=True)
-        for src in (REPO_ROOT / "playbooks").glob("*.md"):
-            shutil.copy(src, b.cfg / "groundwork" / "playbooks" / src.name)
+        (b.cfg / "core.md.aside").rename(b.cfg / "rules" / "groundwork" / "core.md")
 
         # ---- regression (independent-review MUST FIX): a hand-corrupted config.json must not
         # crash --doctor outright (worse than the bug above — the whole script aborted silently,
@@ -668,9 +737,105 @@ def test_profile_driven_wizard_fires_on_both_entry_points() -> None:
     finish()
 
 
+def test_isolated_profile_changes_nothing_outside() -> None:
+    """An install into a config dir other than $HOME/.claude leaves $HOME (shell rc files, ~/.claude, LaunchAgents,
+    backups), global npm packages and launchd alone, for setup.sh, install.sh and uninstall.sh. The Groundwork plugin is
+    registered with CLAUDE_CONFIG_DIR set to the profile, so its state lands in the profile only."""
+    print("isolated profile: setup/install/uninstall change nothing outside the config dir")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        home = tmp / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / "settings.json").write_text('{"permissions": {"deny": ["Bash(rm -rf *)"]}}\n')
+        (home / ".bashrc").write_text("# my bashrc\nexport A=1\n")
+        (home / ".zshrc").write_text("# my zshrc\n\n# >>> groundwork CLI PATH (added by Groundwork's install.sh) >>>\n"
+                                     "[ -f \"$HOME/.claude/groundwork/env\" ] && . \"$HOME/.claude/groundwork/env\"\n"
+                                     "# <<< groundwork CLI PATH <<<\n")
+        (home / ".profile").write_text("# my profile\n")
+        cfg = tmp / "isolated-profile"
+        log = tmp / "calls.log"
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        stubs = {
+            "claude": 'echo "claude CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR:-unset} $*" >> "%s"; ' + CLAUDE_STUB_BODY.rstrip(),
+            "openspec": 'echo "openspec $*" >> "%s"; case "$1" in --version) echo "1.13.2";; esac; exit 0',
+            "npm": 'echo "npm $*" >> "%s"; exit 0',
+            "launchctl": 'echo "launchctl $*" >> "%s"; exit 0',
+            # gh is stubbed so the real CLI does not create its own state files in the empty test HOME.
+            "gh": 'echo "gh $*" >> "%s"; exit 1',
+        }
+        for name, body in stubs.items():
+            (bin_dir / name).write_text("#!/usr/bin/env bash\n" + body % log + "\n")
+            os.chmod(bin_dir / name, 0o755)
+
+        def snapshot() -> dict:
+            return {str(f.relative_to(home)): f.read_bytes() for f in sorted(home.rglob("*")) if f.is_file()}
+
+        before = snapshot()
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("GROUNDWORK_NO_LAUNCHCTL", "GROUNDWORK_LAUNCH_AGENTS_DIR", "GROUNDWORK_BACKUP_DIR",
+                            "GROUNDWORK_INSTALLER", "GROUNDWORK_UNINSTALLER")}
+        env.update(PATH=f"{bin_dir}:{os.environ['PATH']}", HOME=str(home), CLAUDE_CONFIG_DIR=str(cfg),
+                   NODE_USE_SYSTEM_CA="0", GROUNDWORK_SETUP_SKIP_TESTS="1", GROUNDWORK_OS="darwin")
+        r = subprocess.run(["bash", str(SETUP), "--non-interactive", "--profile", "work", "--schedule", "weekly"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        check("isolated setup: exits 0", r.returncode == 0, r.stdout[-1200:] + r.stderr[-600:])
+        check("isolated setup: says what it leaves unchanged", "Isolated profile" in r.stdout, r.stdout[-1200:])
+        check("isolated setup: hooks installed in the config dir", (cfg / "hooks" / "groundwork_guard.py").is_file())
+        calls = log.read_text() if log.exists() else ""
+        changing = [c for c in calls.splitlines() if c.startswith(("npm", "launchctl", "openspec config"))]
+        check("isolated setup: no npm, openspec config or launchctl call", changing == [], calls)
+        plugin_calls = [c for c in calls.splitlines() if c.startswith("claude ") and " plugin " in c]
+        check("isolated setup: every plugin command ran with CLAUDE_CONFIG_DIR set to the profile; no ECC command",
+              plugin_calls and all(f"CLAUDE_CONFIG_DIR={cfg} " in c for c in plugin_calls) and "ecc" not in calls.lower(), calls)
+        prof_settings = json.loads((cfg / "settings.json").read_text())
+        check("isolated setup: the plugin is enabled in the profile, staged inside it",
+              prof_settings.get("enabledPlugins") == {"groundwork@groundwork": True}
+              and prof_settings["extraKnownMarketplaces"]["groundwork"]["source"]["path"] == str(cfg / "groundwork" / "plugin"),
+              json.dumps(prof_settings))
+        check("isolated setup: verification passes", "Overall             PASS" in r.stdout and "ECC" not in r.stdout, r.stdout[-1500:])
+        check("isolated setup: $HOME unchanged (rc files, ~/.claude, no LaunchAgents, no ~/.claude-backups)",
+              snapshot() == before and not (home / "Library").exists() and not (home / ".claude-backups").exists(),
+              sorted(set(snapshot()) ^ set(before)))
+        check("isolated setup: weekly job written inside the config dir only",
+              len(list((cfg / "groundwork" / "launchagents").glob("*.plist"))) == 1)
+        check("isolated setup: backups kept beside the config dir",
+              any((tmp / "isolated-profile-backups").glob("groundwork-*")))
+        r = subprocess.run(["bash", str(cfg / "groundwork" / "bin" / "setup.sh"), "--doctor"], capture_output=True,
+                           text=True, env=env, timeout=120)
+        check("installed setup.sh --doctor runs (groundwork doctor / rollback use it)",
+              "Overall             PASS" in r.stdout and "No such file" not in r.stderr, r.stdout[-800:] + r.stderr[-400:])
+
+        r = subprocess.run(["bash", str(REPO_ROOT / "uninstall.sh")], capture_output=True, text=True, env=env,
+                           timeout=120)
+        check("isolated uninstall: exits 0", r.returncode == 0, r.stdout[-800:] + r.stderr[-400:])
+        calls = log.read_text() if log.exists() else ""
+        check("isolated uninstall: no launchctl call", "launchctl" not in calls, calls)
+        check("isolated uninstall: $HOME unchanged, including the default profile's rc block", snapshot() == before,
+              sorted(set(snapshot()) ^ set(before)))
+        check("isolated uninstall: its own job file removed",
+              not list((cfg / "groundwork" / "launchagents").glob("*.plist")))
+        check("isolated uninstall: plugin registration removed from the profile",
+              "groundwork@groundwork" not in json.loads((cfg / "settings.json").read_text()).get("enabledPlugins", {}))
+
+        # Negative proof: an installer copy that registers the plugin without the profile's CLAUDE_CONFIG_DIR writes the
+        # plugin state into $HOME/.claude, and the snapshot comparison above catches it.
+        leaky = tmp / "leaky-repo"
+        shutil.copytree(REPO_ROOT, leaky, ignore=shutil.ignore_patterns(".git", "tests", "openspec", "docs", "evals"))
+        text = (leaky / "install.sh").read_text()
+        assert text.count('claude plugin marketplace add "$CLAUDE_DIR/groundwork/plugin"') == 1
+        (leaky / "install.sh").write_text(text.replace('claude plugin marketplace add "$CLAUDE_DIR/groundwork/plugin"',
+                                                       'env -u CLAUDE_CONFIG_DIR claude plugin marketplace add "$CLAUDE_DIR/groundwork/plugin"'))
+        before_leak = snapshot()
+        subprocess.run(["bash", str(leaky / "install.sh")], capture_output=True, text=True, env=env, timeout=300)
+        check("negative proof: a copy that drops CLAUDE_CONFIG_DIR for plugin registration changes $HOME and is detected",
+              snapshot() != before_leak and ".claude/plugins/stub_state.json" in set(snapshot()) - set(before_leak),
+              sorted(set(snapshot()) ^ set(before_leak)))
+
+
 if __name__ == "__main__":
-    for t in (test_setup, test_verify_reports_ecc_version, test_capabilities_and_routines, test_routine_configuration_wizard,
-              test_profile_driven_wizard_fires_on_both_entry_points):
+    for t in (test_setup, test_ecc_advisory, test_capabilities_and_routines, test_routine_configuration_wizard,
+              test_profile_driven_wizard_fires_on_both_entry_points, test_isolated_profile_changes_nothing_outside):
         try:
             t()
         except AssertionError:

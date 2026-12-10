@@ -1,14 +1,19 @@
 {
   "name": "groundwork",
-  "description": "Groundwork workflow plugins for governed CloudOps engineering",
   "owner": {
-    "name": "Groundwork maintainers"
+    "name": "Ashmin",
+    "url": "https://github.com/AshminPy"
+  },
+  "metadata": {
+    "description": "Local marketplace for the Groundwork plugin, registered by the Groundwork installer from its staged copy."
   },
   "plugins": [
     {
-      "name": "groundwork-workflows",
-      "source": "./plugins/groundwork-workflows",
-      "description": "CloudOps workflow commands (dev-ops, gke-factory, sre-agent, solution-design, agent-team, aws-readonly) that run on Groundwork governance"
+      "name": "groundwork",
+      "source": "./",
+      "description": "Evidence-driven engineering guidance and controls for Claude Code.",
+      "version": "3.0.0-rc.2",
+      "license": "MIT"
     }
   ]
 }

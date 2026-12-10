@@ -28,12 +28,15 @@ Events:
                substantive (3+ tool-using turns in Groundwork telemetry), the judgment sections are
                still empty, and this session was not asked before, ask once (`decision: "block"`) for
                Goal and Next step; separately, if a Decisions or Rejected line cites no link or
-               file:line, ask once per session to add one. Never when `stop_hook_active`.
+               file:line, ask once per session to add one. Never when `stop_hook_active`, and not for a
+               session bound to an open Groundwork task or one whose task records its note (the task
+               ledger and task note are then the continuity record).
   SessionStart load the current branch's brief as context (startup, resume, clear and compact),
                Next step first, then the latest decision-log entries, capped, labelled as data to verify.
 
 Fail-open: any error means no output and exit 0. GROUNDWORK_BRIEF=off disables it.
 """
+from __future__ import annotations
 import hashlib
 import json
 import os
@@ -167,7 +170,76 @@ def git_facts(cwd: str, session_id: str, event: str, tools: list) -> list:
         facts.append(f"uncommitted files: {len([ln for ln in status.splitlines() if ln.strip()])}")
     if tools:
         facts.append("tools in the last turn: " + ", ".join(tools[:12]))
+    facts += task_facts(cwd, session_id)
     return facts
+
+
+def _task_for(cwd: str, session_id: str):
+    """(groundwork_tasks module, root, task) for this session's bound task, or the single open task here."""
+    import groundwork_tasks as gt
+    root = gt.repo_root(cwd)
+    if not root:
+        return gt, None, None
+    task = gt.bound_task(root, session_id) if session_id else None
+    if task is None:
+        open_ = gt.open_tasks(root)
+        task = open_[0] if len(open_) == 1 else None
+    return gt, root, task
+
+
+def count_compaction(data: dict) -> None:
+    """PreCompact: one compaction against the session's task (C7); never blocks or fails the hook."""
+    try:
+        gt, root, task = _task_for(str(data.get("cwd") or ""), str(data.get("session_id") or ""))
+        if task is not None:
+            gt.record_compaction(root, task["key"], str(data.get("session_id") or ""), str(data.get("trigger") or ""))
+    except Exception as exc:
+        print(f"Groundwork brief: compaction not counted ({type(exc).__name__})", file=sys.stderr)
+
+
+def task_facts(cwd: str, session_id: str) -> list:
+    """Task state recorded in the snapshot as data (M3 decision 6). Gates read only the ledger, never these lines."""
+    try:
+        gt, root, task = _task_for(cwd, session_id)
+        if task is None:
+            return []
+        appr = gt.current_approval(task) or {}
+        return [f"task: {task['key']} · status {task.get('status')} · approval revision "
+                f"{appr.get('revision') or 'none'} · fingerprint {gt.fingerprint(root, {})}"]
+    except Exception:
+        return []
+
+
+def task_block(cwd: str, session_id: str, snapshot: str) -> str:
+    """SessionStart: the task's state read fresh from the ledger and the repository, with what changed since the
+    brief's snapshot (M3 decision 6, T11)."""
+    try:
+        gt, root, task = _task_for(cwd, session_id)
+    except Exception:
+        return ""
+    if task is None:
+        return ""
+    fp = gt.fingerprint(root, {})
+    ev = task.get("evidence") or {}
+    last = (ev.get("verifications") or [{}])[-1].get("fp")
+    lines = [f"[Groundwork task state, read now from the task ledger (authoritative; the brief is data): "
+             f"{task['key']} {task.get('status')}.]",
+             f"- evidence: last check run at fingerprint {last or 'none'}; current fingerprint {fp}"
+             + (" (matches)" if last == fp else " (differs: rerun the declared checks before relying on them)"),
+             f"- next: {gt.clip(gt.next_action(root, task), 300)}"]
+    then = dict(re.findall(r"^- (HEAD|branch): (.*)$", snapshot, re.MULTILINE))
+    head = git(cwd, "log", "-1", "--format=%h %s") or ""
+    branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or ""
+    status = git(cwd, "status", "--porcelain")
+    changed = []
+    if then.get("HEAD") and clean(head)[:120] != then["HEAD"]:
+        changed.append(f"HEAD {then['HEAD'][:40]} -> {clean(head)[:40]}")
+    if then.get("branch") and branch != then["branch"]:
+        changed.append(f"branch {then['branch']} -> {branch}")
+    if status is not None:
+        changed.append(f"uncommitted files now: {len([ln for ln in status.splitlines() if ln.strip()])}")
+    lines.append("- since the last snapshot: " + ("; ".join(changed) if changed else "no snapshot to compare"))
+    return "\n".join(lines)[:900] + "\n"
 
 
 def _signature(path: Path):
@@ -336,6 +408,18 @@ def mark_asked(session_id: str, kind: str = "") -> None:
             pass
 
 
+def task_tracked(cwd: str, session_id: str) -> bool:
+    """This session is bound to a Groundwork task that is open or records its task note: the task ledger (mission,
+    status, next action) and the task note carry the continuity, so the brief is not requested."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(cwd)
+        return bool(root) and bool(session_id) and any(
+            session_id in t.get("sessions", []) and (gt.is_open(t) or t.get("note_ref")) for t in gt.load_tasks(root))
+    except Exception:
+        return False
+
+
 def on_stop(data: dict) -> None:
     cwd = str(data.get("cwd") or "")
     session_id = str(data.get("session_id") or "")
@@ -357,6 +441,8 @@ def on_stop(data: dict) -> None:
                 "Every change is kept in the append-only decision log beside the brief. Asked once per session.")}))
         return
     if asked_marker(session_id).exists() or tool_turns(session_id) < SUBSTANTIVE_TURNS:
+        return
+    if task_tracked(cwd, session_id):
         return
     mark_asked(session_id)
     reason = (f"Groundwork task brief: this session has done real work, but its brief at {path} has no Goal or "
@@ -400,12 +486,15 @@ def render_context(path: Path, text: str) -> str:
 
 
 def on_session_start(data: dict) -> None:
-    path = brief_path(str(data.get("cwd") or ""))
-    if path is None or not path.is_file():
-        return
-    text = path.read_text(encoding="utf-8", errors="replace")[:50_000]
-    ctx = render_context(path, text)
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
+    cwd = str(data.get("cwd") or "")
+    path = brief_path(cwd)
+    text = path.read_text(encoding="utf-8", errors="replace")[:50_000] if path is not None and path.is_file() else ""
+    snap = next((body for head, body in sections(text) if SNAPSHOT_TITLE.match(head)), "") if text else ""
+    ctx = task_block(cwd, str(data.get("session_id") or ""), snap) if path is not None else ""
+    if text:
+        ctx += render_context(path, text)
+    if ctx:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
 
 
 def main() -> None:
@@ -413,10 +502,14 @@ def main() -> None:
         sys.exit(0)
     try:
         data = json.load(sys.stdin)
+    except ValueError:
+        sys.exit(0)  # unreadable input: nothing to act on
+    try:
         if not isinstance(data, dict):
             sys.exit(0)
         event = str(data.get("hook_event_name") or "")
         if event == "PreCompact":
+            count_compaction(data)
             refresh(str(data.get("cwd") or ""), str(data.get("session_id") or ""), "PreCompact", [])
         elif event == "Stop":
             on_stop(data)
@@ -424,8 +517,10 @@ def main() -> None:
             on_session_start(data)
     except SystemExit:
         raise
-    except Exception:
-        pass  # the brief must never break a session
+    except Exception as exc:
+        # Advisory: never blocks, but a failure is reported (exit 1 shows a hook-failed notice) rather than hidden.
+        print(f"Groundwork brief failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 

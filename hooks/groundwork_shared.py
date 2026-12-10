@@ -6,6 +6,7 @@ module on their default sys.path.
 Kept deliberately tiny: only what at least two hooks genuinely need identically. If a
 helper is used by only one hook, it stays in that hook.
 """
+from __future__ import annotations
 import hashlib
 import json
 import os

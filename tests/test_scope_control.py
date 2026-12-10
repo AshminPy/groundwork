@@ -114,11 +114,20 @@ def test_scope_control() -> None:
         std = {"schema": gt.SCHEMA, "key": "GW-2", "title": "tweak", "mission": "tweak app", "tier": gt.STANDARD,
                "state": gt.OPEN, "created_at": gt.now(), "blockers": [], "evidence": {},
                "base_commit": git(repo, "rev-parse", "HEAD").strip()}
+        vault = Path(d) / "vault"
+        vault.mkdir()
+        os.environ.update(GROUNDWORK_NOTE_VAULTS=f"work={vault}", GROUNDWORK_NOTE_VAULT_MAP="*=work")
+        note = vault / "GW-2.md"
+        note.write_text(f"# GW-2\n\n## Outcome\n\nAt {std['base_commit'][:12]}.\n\n## Evidence\n\nx\n\n## Decisions\n\n"
+                        "x\n\n## Limitations\n\nx\n")
+        std["note_ref"] = str(note)  # M2: completion needs the task note; M3: in the configured vault
+        std["repo_root"] = root
         gt.save_task(root, std)
         (repo / "hooks" / "legacy.py").write_text("# TODO: an old note nobody asked about\n# TODO: and a new one\n")
         ok, msg = gt.complete(root, "GW-2")
         check("drift is a warning, never a refusal", ok and "TODO/FIXME added" in msg and "hooks/legacy.py:2" in msg, msg)
         del os.environ["CLAUDE_CONFIG_DIR"]
+        del os.environ["GROUNDWORK_NOTE_VAULTS"], os.environ["GROUNDWORK_NOTE_VAULT_MAP"]
     assert not _FAILURES, "\n".join(_FAILURES)
 
 

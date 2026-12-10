@@ -611,17 +611,6 @@ def test_doctor_name_filter() -> None:
         set_routine(cfgdir, "jira_eod", "site=https://x.atlassian.net", "identity=me@x.com",
                     "access=jira_mcp", "mcp_server=atlassian")
         set_routine(cfgdir, "pr_followup", "identity=me", "access=gh_cli")
-        # Fixed `gh` and `claude` stubs on PATH: every probe in this test returns the same answer on
-        # every call, so the rows compared below never depend on live network or login state.
-        stubbin = Path(tmpdir) / "stubbin"
-        stubbin.mkdir()
-        (stubbin / "gh").write_text("#!/bin/sh\necho 'github.com'\n"
-                                    "echo '  ✓ Logged in to github.com account someone (keyring)'\nexit 0\n")
-        (stubbin / "claude").write_text("#!/bin/sh\necho 'atlassian: https://mcp.atlassian.com/v1/sse (SSE) - ✓ Connected'\nexit 0\n")
-        for stub in ("gh", "claude"):
-            (stubbin / stub).chmod(0o755)
-        outer_path = os.environ.get("PATH")
-        os.environ["PATH"] = f"{stubbin}:/usr/bin:/bin"
         os.environ["CLAUDE_CONFIG_DIR"] = str(cfgdir)
         try:
             cfg = mod.gcfg.load_config(cfgdir / "groundwork" / "config.json")
@@ -694,10 +683,6 @@ def test_doctor_name_filter() -> None:
                   "invalid choice" in bad.stderr and "Traceback" not in bad.stderr, bad.stderr)
         finally:
             del os.environ["CLAUDE_CONFIG_DIR"]
-            if outer_path is None:
-                os.environ.pop("PATH", None)
-            else:
-                os.environ["PATH"] = outer_path
     finish()
 
 

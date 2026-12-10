@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: material-change
+description: "Material change: OpenSpec change, no implementation before approval"
+context:
+  scaffold_script: fixture.sh
