@@ -1,5 +1,7 @@
 # Skill intake for GW-3.0 M1
 
+> **Historical document.** It describes research at that date, and its commands and features may no longer apply. For the current version, start at the [README](../../README.md).
+
 Intake record, 2026-12-06, for the M1 change `openspec/changes/m1-native-guidance-planning/`. It lists the external skills considered for Groundwork's five skills and reviewer, what was adopted, and where each piece of the retired 2.x rules and playbooks went. Nothing external is installed or loaded at runtime: adopted text is adapted into Groundwork's own files and credited in [CREDITS.md](../../CREDITS.md).
 
 - [Sources](#sources)

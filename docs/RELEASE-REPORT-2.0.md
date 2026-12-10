@@ -1,5 +1,7 @@
 # Groundwork 2.0.0 — release-readiness report
 
+> **Historical document.** It describes Groundwork 2.0, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 Prepared at the end of the autonomous implementation authorized on 2026-09-28. This is the single consolidated report the owner asked for before installing 2.0 on a work laptop. It duplicates nothing from `docs/VALIDATION.md`, `openspec/changes/groundwork-2-enterprise-sre/design.md`, or `tasks.md` — it points at them — except where a number needed to be re-verified fresh for this report (each such number is marked with the exact command run).
 
 ---

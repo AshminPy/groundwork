@@ -1,5 +1,7 @@
 # Integration strategy (Groundwork 2.1)
 
+> **Current for 3.0.0-rc.2, optional.** Mentions of playbooks, personas and rule files other than `rules/core.md` refer to 2.x, which 3.0 replaced.
+
 Groundwork does not install, configure, or store credentials for any external system — that ownership belongs to the task's own environment (`docs/ARCHITECTURE.md`'s capability-ownership matrix, unchanged in 2.1). This document is the evidence Groundwork's capability-resolution model (`engineering-workflow.md` §6a) and the setup-time capability configurator point at: what's actually trustworthy, official, and safe to reach for, researched live (2026-09-28), not assumed. Wire any of these yourself, at whatever scope (`local`/`project`/`user`) and permission level fits your environment.
 
 **Slack is deliberately not included** — not researched, not recommended, per explicit scope.
@@ -32,7 +34,7 @@ Connect only what a task genuinely needs, prefer a vendor-official server when o
 
 ## Querying live status (Integration Catalog, 2.2)
 
-Everything above is static research, true regardless of what's installed on any given machine. For live, per-machine readiness — read-only, no credentials touched — use the Integration Catalog, preferably through the stable `groundwork` CLI ([README.md](../README.md#the-groundwork-command)):
+Everything above is static research, true regardless of what's installed on any given machine. For live, per-machine readiness — read-only, no credentials touched — use the Integration Catalog, preferably through the stable `groundwork` CLI ([User guide](USER-GUIDE.md#beyond-core)):
 
 ```bash
 groundwork integrations list            # one row per integration: name, access, summary state

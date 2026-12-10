@@ -7,7 +7,7 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 
 | Tier | What happens | Enforced by |
 |---|---|---|
-| HARD DENY | The action never runs, whatever the mode or approval. Claude reads the reason and changes course. | Native `permissions.deny` rules from the installer (`scripts/merge_settings.py`, `GROUNDWORK_DENY`); `hooks/block_protected_push.py`; the review check before `gh pr create` |
+| HARD DENY | The action never runs, whatever the mode or approval. Claude reads the reason and changes course. | Native `permissions.deny` rules from the installer (`scripts/merge_settings.py`, `GROUNDWORK_DENY`); `hooks/block_protected_push.py`; the approval, push and pull request gates in `hooks/groundwork_task_gate.py` |
 | HUMAN APPROVAL | Claude Code's own permission prompt asks the owner. In a non-interactive run nobody can answer, so the call is denied. | `hooks/groundwork_task_gate.py` (`permissionDecision: ask`), plus the owner's own `ask` rules |
 | AUTONOMOUS | Runs without a prompt, still subject to the owner's own settings and the evidence and review gates at completion. | Nothing to approve: no rule or hook matches |
 
@@ -17,12 +17,13 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
   (native deny rules).
 - A push to `main`, `master`, `production`, `prod` or `release`, any force push (`--force`, `-f`, `+refspec`,
   `--force-with-lease`), `--all`, `--mirror`, and pushes the hook cannot resolve (`block_protected_push.py`).
-- A non-draft `gh pr create` unless the most recent reviewer subagent in the session reported `Must-fix: 0` on
-  exactly the commit being published (`require_material_review.py` `pr_review_problem`, called by the task gate).
-  `gh pr new` is the same command, and `gh pr edit` that sets the description (`-b`, `--body`, `-F`, `--body-file`)
-  is checked the same way, because the description carries the recorded review. A draft PR may open before the
-  review, and `gh pr ready` is not checked locally; the GitHub `review-check` workflow checks every PR update,
-  including `ready_for_review`.
+- For a MATERIAL task without an approved plan: edits, commits, pushes and pull requests, except in the task's own
+  OpenSpec change.
+- A pull request, draft or ready (`gh pr create`, `gh pr new`), without a tracked task, or before its declared checks
+  passed and, for MATERIAL work, `groundwork:reviewer` reported `Must-fix: 0` on exactly the commit being published.
+  A push of new commits to an open recorded pull request is checked the same way. `gh api …/pulls`, MCP pull request
+  creation and `gh pr ready <PR>` are always refused. In this repository, the GitHub `review-check` workflow also
+  checks every pull request update.
 
 ## HUMAN APPROVAL
 
@@ -40,8 +41,8 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 ## AUTONOMOUS
 
 Reading and searching the repository, editing files in the working tree, running tests and linters, local Git
-(`status`, `diff`, `add`, `commit`, branch creation), pushing a feature branch, opening a draft PR, and running the
-Groundwork task CLI.
+(`status`, `diff`, `add`, `commit`, branch creation), pushing a feature branch, and running the Groundwork task CLI.
+A MATERIAL task needs its plan approved first.
 
 ## Decisions
 
@@ -49,16 +50,15 @@ Groundwork task CLI.
   a credential, and a deny rule cannot be approved case by case. The owner's rule "never print secret values" still
   applies to what Claude does after approval.
 - Exit code 2 is not used. JSON `permissionDecision` and `decision: block` are documented, carry a reason Claude can
-  act on, and work in every mode. Every Groundwork hook fails open on unreadable input, so a broken hook never
-  locks a session; the review checks fail open only when git or the transcript cannot be read.
-- No new deny rules were needed for this change: every tier above was already enforced, except the review check
-  before a PR.
+  act on, and work in every mode. The exception is a mandatory hook (push guard, task gate, finishing check) that
+  cannot run or prints invalid output: it blocks, through `hooks/groundwork_guard.py` and `onFailure: "block"`
+  (Claude Code 2.1.295 or newer). Other hooks fail open.
 
 ## What the pull request review check proves
 
 | Layer | Proves | Does not prove |
 |---|---|---|
-| Local task gate (`gh pr create`, `gh pr new`, `gh pr edit` of the description) | In this Claude Code session, the most recent reviewer subagent reported `Must-fix: 0` on the content fingerprint of the commit being published | That the review was thorough; anything done outside Claude Code |
+| Local task gate (`gh pr create`, `gh pr new`) | For a MATERIAL task, the most recent valid `groundwork:reviewer` reported `Must-fix: 0` on the content fingerprint of the commit being published | That the review was thorough; anything done outside Claude Code |
 | `review-check` workflow | The description records `Must-fix: 0` for the fingerprint of the PR head, recomputed by CI from the commit | Who wrote the block: anyone who can edit the description can type it, and the fingerprint is public |
 | Required status check on `main` (ruleset `protect-main`, source GitHub Actions) | A PR cannot merge unless `review-check` passed on its head, and only GitHub Actions can set that status | That the workflow itself was not changed by the PR: a `pull_request` workflow runs from the PR's own code |
 
@@ -66,7 +66,7 @@ So the check is an enforced, independently recomputable record, not a hard guara
 guarantee needs a second identity that the author does not control, such as a required approving review from
 another GitHub account or app.
 
-To require the check on `main` (owner only; it changes a repository setting), add a `required_status_checks` rule
+The check is already required on `main`. To restore it (owner only; it changes a repository setting), add a `required_status_checks` rule
 for `review-check` with integration 15368 (GitHub Actions) to the existing `protect-main` ruleset, resending its
 existing rules:
 

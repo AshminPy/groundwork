@@ -1,5 +1,7 @@
 # Groundwork 2.2.0 — release report
 
+> **Historical document.** It describes Groundwork 2.2, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 **Release version**: 2.2.0
 **Release date**: 2026-09-30
 **Release baseline**: `main` at `08f5cc6` (merge of PR #27), the validated state immediately before the release branch (`release/2.2.0`) was cut. This is Groundwork's **first formal, tagged GitHub release** — no prior version (1.0.0 through 2.1.0) was ever tagged or published as a GitHub Release; all prior history exists only in `CHANGELOG.md`.

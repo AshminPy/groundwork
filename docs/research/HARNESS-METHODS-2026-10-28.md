@@ -1,5 +1,7 @@
 # Should Groundwork adopt methods from other AI harnesses?
 
+> **Historical document.** It describes research at that date, and its commands and features may no longer apply. For the current version, start at the [README](../../README.md).
+
 Research and planning only, 2026-10-28. Nothing was installed, run, merged or changed in production code.
 
 ## Verdict

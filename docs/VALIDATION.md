@@ -1,5 +1,7 @@
 # Validation — real tests, real transcripts, including the failures
 
+> **Historical document.** It describes test evidence from earlier versions (apart from the GW-3.0 testing standards), and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 This is the actual evidence Groundwork's hooks and rules were built and fixed against. Deterministic test evidence (a command and its exact result) is kept separate from model-behaviour observations (what an agent did in a real session), because they prove different things — see `rules/evidence-policy.md` §6.
 
 ---

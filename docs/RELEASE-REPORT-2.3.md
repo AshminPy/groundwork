@@ -1,5 +1,7 @@
 # Groundwork 2.3.0 — release report
 
+> **Historical document.** It describes Groundwork 2.3, and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
+
 **Release version**: 2.3.0
 
 **Release baseline**: `main` at the merge of PR #37 (`629f927`), the validated state after a

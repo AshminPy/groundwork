@@ -1,48 +1,104 @@
 # Troubleshooting
 
-**`./setup.sh` says prerequisites are missing.**
-It lists each one with the exact official command for your OS and installs them after you answer `y` (Homebrew on macOS; apt, dnf or apk on Linux with `sudo`). Two things it will not do: install Claude Code (install it from https://code.claude.com/docs/en/setup and sign in once with `claude`), and install Homebrew (run the printed one-liner yourself, it needs your password). A Node.js that exists but is older than 20.19.0 is left to your version manager — upgrade with nvm/asdf/volta or from nodejs.org. In `--non-interactive` mode nothing is installed unless you pass `--install-prereqs`, and Linux needs passwordless `sudo` for that. After installing, open a new terminal if the tools are still not found.
+Start here, both read-only:
 
-**`./setup.sh --verify` shows FAIL or NOT CONFIGURED.**
-Each row names the missing piece and its path. `NOT CONFIGURED` for the dashboard or schedule just means nothing has been generated or scheduled yet (`python3 ~/.claude/groundwork/bin/groundwork_report.py generate`, `… schedule weekly`). A FAIL on rules, playbooks, hooks or the generator means files were removed or the install is partial: run `./setup.sh` (or `./install.sh`) again — both are idempotent. `--verify` never changes anything.
-
-**`./setup.sh --rollback` refuses to run.**
-It refuses on purpose when: there is no backup under `~/.claude-backups/`, the newest one has no `BACKUP-INFO.txt` (not made by setup.sh), two backups share the same timestamp (pass the one you mean: `./setup.sh --rollback <dir>`), or the backup was taken from a different config directory. Nothing is moved until those checks pass; when they do, the current `~/.claude` is moved aside, never deleted.
-
-**The dashboard is empty, says "insufficient data", or the schedule does not run.**
-The dashboard only counts tool-using tasks; a fresh install has none. `N/A` and "insufficient data" are deliberate — no metric is ever shown as 0% without data, and trends need at least five known outcomes in both the current and the previous period. Regenerate any time with `python3 ~/.claude/groundwork/bin/groundwork_report.py generate --snapshot`; check the schedule with `… status` and `launchctl print gui/$(id -u)/com.groundwork.report`. The launchd job exists only on macOS; on Linux run the generate command from cron. The generator never runs inside a hook, so a reporting failure cannot affect Claude Code.
-
-**Telemetry records show `profile: unknown`.**
-`GROUNDWORK_PROFILE` is not set in your `settings.json` `env`. `./setup.sh` sets it from the profile question; by hand: `python3 scripts/merge_settings.py --profile work ~/.claude/settings.json`. Profile is observed from that variable, never taken from the model's text.
-
-
-**A Node-based CLI (`openspec`, `npx ...`) prints its output and then never returns control — Claude Code eventually reports it "moved to the background."**
-Node 22.x on macOS can block at process exit while loading CA certificates from the system keychain (`SecTrustSettingsCopyTrustSettings`). `install.sh` sets `NODE_USE_SYSTEM_CA=0` in `settings.json`'s `env` block to work around this — it's harmless on Linux/Windows and only affects processes Claude Code itself launches. If you still see this outside Claude Code (e.g. running `openspec` directly in your own shell), add `export NODE_USE_SYSTEM_CA=0` to your shell profile, or set `NODE_EXTRA_CA_CERTS=<path>` if you need a corporate CA specifically.
-
-**GateGuard blocks the first edit of a file, or the first Bash command of a session, asking for facts.**
-This is ECC's own hook, not Groundwork's — it's asking you (or the agent) to state what's being changed and why before the first touch of something new. State the requested facts and retry the identical operation; it won't ask again for that file this session. For scratch/generated trees where this is pure friction, add a glob to `GATEGUARD_EXEMPT_GLOBS` (Groundwork's installer already exempts `*.md`/`*.txt`/`*.rst`). For setup or repair sessions where you want it off entirely, run with `ECC_GATEGUARD=off`.
-
-**`require_material_review.py` is blocking and I don't understand why.**
-It only fires when: an `openspec/changes/*/tasks.md` under the current directory has every box checked, AND `git status` shows that change directory as uncommitted/untracked. If both are true, run `groundwork task fingerprint`, then dispatch a reviewer subagent on the diff: an `Agent`/`Task` call whose `subagent_type` or `name` contains "review" (an ECC reviewer, a project/user reviewer subagent, or an Agent Team reviewer teammate). An inline `Skill` review does not count, because it runs in the author's own conversation, and a free-text `description` does not count either. Ask the reviewer to end with a `REVIEW RESULT` block: `Verdict:`, `Must-fix: N` and `Reviewed: <fingerprint>` (see `output-contract.md`). The gate evaluates the *most recent* reviewer's block. It clears only when it reports `Must-fix: 0` and `Reviewed:` equals the current fingerprint. A missing block, a missing `Reviewed:`, or a fingerprint from before a later code change keeps it blocked, and the message shows both fingerprints. `Must-fix: N > 0` keeps it blocked until a fresh reviewer reports `Must-fix: 0` on the current code; an edit plus a re-run of validation are shown as diagnostics but are not enough by themselves. If you believe a MUST FIX finding is wrong, get a reviewer to say so explicitly in its own `REVIEW RESULT` block. Claude Code itself stops re-running any Stop hook after 8 consecutive blocks, so a session can never be trapped.
-
-**The session snapshot is missing, wrong, or too noisy.**
-`groundwork_session_snapshot.py` runs at every SessionStart (startup, resume, clear, compact, fork) and only reports what it can read from the repository: git facts (including other worktrees with uncommitted or unpushed work), `openspec/changes/*/tasks.md` checkbox counts, signal files, and verification commands declared in Makefile / package.json / pyproject / tox / nox / Go / Rust / Terraform / CI files. It emits nothing outside a git repo without `openspec/`, is capped at 2,500 characters, and fails open. Run it by hand to see exactly what it would inject:
 ```bash
-echo '{"cwd":"'"$PWD"'"}' | python3 ~/.claude/hooks/groundwork_session_snapshot.py
+groundwork doctor
 ```
-Set `GROUNDWORK_SNAPSHOT=off` (shell or `settings.json` `env`) to disable it. A discovered command is a hint, not an instruction — the rules tell Claude to confirm it against the README before use.
 
-**Claude formed an Agent Team for something small — or never forms one.**
-Agent Teams are Claude Code's experimental feature and are off unless `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` is set (`./install.sh --agent-teams` sets it; the default install never does). With it on, any subagent Claude *names* launches as a teammate, so teams can form during ordinary delegation; set the variable to `0` to stop that. Teams never spawn in `-p` (non-interactive) sessions. Groundwork's rule (engineering-workflow.md §6) tells Claude when a team is justified and to fall back to subagents otherwise — that part is guidance, not a hook.
+```bash
+groundwork task status
+```
 
-**`/opsx:*` commands aren't available in a project.**
-Run `openspec init --tools claude` in that project's root once. `openspec update` refreshes the generated `.claude/commands/opsx/` and `.claude/skills/openspec-*/` files after an OpenSpec CLI upgrade.
+- [Installation](#installation)
+- [Commands and hooks](#commands-and-hooks)
+- [Tasks and approvals](#tasks-and-approvals)
+- [Pull requests and reviews](#pull-requests-and-reviews)
+- [Dashboard and telemetry](#dashboard-and-telemetry)
 
-**Hooks seem to fire twice, or rules seem to be applied twice.**
-Never copy ECC's `hooks/hooks.json` content into your own `settings.json` — the plugin already registers it. Check with `claude --debug` and look for `Registered N hooks from M plugins`; Groundwork's own four hooks live only in `settings.json`, ECC's live only in its plugin manifest. For rules: if you upgraded from the pre-Groundwork harness, make sure `~/.claude/rules/harness/` no longer contains `engineering-workflow.md` / `evidence-policy.md` (the installer moves them to `~/.claude/backups/`) — Claude Code loads every `*.md` under `~/.claude/rules/` recursively.
+## Installation
 
-**Session context feels heavy.**
-Run `/context` to see the breakdown. ECC's agent/skill catalog is the dominant cost — `claude plugin details ecc@ecc` reports it directly ("Always-on" total; ~43.6K tokens measured 2026-09-28, see [VALIDATION.md](VALIDATION.md)) — and is paid whether or not any of it is used this session, because Groundwork's install path has no smaller-profile option for ECC's full catalog (see [ARCHITECTURE.md](ARCHITECTURE.md)). Groundwork 2.1 pins ECC to a tested ref rather than floating `main` (stops silent version drift), but pinning does not shrink the catalog itself — the token cost above is unchanged by it. Groundwork adds five rule files (~255 lines) plus at most 2.5 KB of snapshot. The only lever is disabling the whole plugin for sessions that don't need it (`claude plugin disable ecc@ecc`, `claude plugin enable ecc@ecc` to bring it back) — **confirmed** (not just asserted; verified by inspecting the installed Claude Code CLI's own source, v2.1.283) that `skillOverrides` in settings has no effect on plugin-provided skills, so it is not a usable cost lever here.
+| Problem | What to do |
+|---|---|
+| **Setup says prerequisites are missing** | Answer `y` to install them. It cannot install Claude Code ([install it](https://code.claude.com/docs/en/setup)) or Homebrew (run the printed command). Update an old Node with your version manager. Then open a new terminal. |
+| **`--verify` shows FAIL** | Run `./setup.sh` again; it is safe to repeat. |
+| **`--verify` shows NOT CONFIGURED or ADVISORY** | Optional. Nothing to fix. |
+| **Version shows 2.7.0** | `groundwork update` was run. [Reinstall RC2](UPGRADE-ROLLBACK.md#if-you-ran-groundwork-update-by-mistake). |
+| **Version shows something else** | You installed without the tag. `git checkout v3.0.0-rc.2`, then `./setup.sh`. |
+| **`git checkout` says the tag is unknown** | `git fetch --tags origin`. |
+| **`groundwork update --check` says UNKNOWN** | Expected on RC2. Do not run `groundwork update`. |
+| **`--rollback` refuses** | No usable backup, two with the same time, or one from another folder. Nothing was changed. Pass the folder you mean. |
 
-**A push was denied unexpectedly.**
-`block_protected_push.py` resolves the target branch from an explicit refspec if you gave one, otherwise from the current branch. If you're on `main` locally and run a bare `git push`, it's denied for that reason even without a remote branch named in the command. Push a feature branch explicitly (`git push -u origin your-branch`) and open a PR instead.
+## Commands and hooks
+
+**`groundwork: command not found`.** Open a new terminal. Or call it directly:
+
+```bash
+~/.claude/groundwork/bin/groundwork doctor
+```
+
+**Nothing seems to be enforced.** Restart Claude Code. If that does not help, a setting or company policy may disable hooks: [New-machine checks](NEW-MACHINE-CHECKS.md#0-is-anything-stopping-hooks-on-this-machine).
+
+**Every command is blocked with "run groundwork doctor".** A safety hook cannot run, and [that blocks by design](USER-GUIDE.md#10-fail-closed-hooks). Run `groundwork doctor` in your own terminal, usually followed by `./setup.sh`. A moved or removed Python is the common cause.
+
+**Hooks seem to run twice.** Groundwork registers its hooks only through its plugin. Re-run `./setup.sh`; it removes old copies from `settings.json`.
+
+**A prompt to state facts before the first edit of a file.** That is the ECC plugin's GateGuard, not Groundwork. Answer it, or disable ECC.
+
+**`/opsx:*` commands are missing.** In the project: `openspec init --tools claude`.
+
+**`openspec` or `npx` prints its output and never returns (macOS).** A Node 22 issue with the system keychain. Setup works around it inside Claude Code. In your own shell:
+
+```bash
+export NODE_USE_SYSTEM_CA=0
+```
+
+**The context feels heavy.** Run `/context`. Groundwork adds one short rule file, six skill descriptions and a capped summary. Large plugins are the usual cause.
+
+## Tasks and approvals
+
+**Edits are refused: "has no plan approval yet".** Approve the plan in Plan mode, or run `groundwork task approve KEY` in your own terminal. See [Approvals](FAQ.md#approvals).
+
+**A prompt is blocked: "one engineering task per session".** Open a new session with the command shown.
+
+**The task cannot complete: "note vault configuration".** [Set up the notes folder](QUICKSTART.md#4-set-up-the-notes-folder) and restart. Check and complete from **inside Claude Code** (ask Claude to run `groundwork task vaults`): a plain terminal does not read the folder from Claude's settings, so it always reports this problem.
+
+**The wrong thing was tracked.** `groundwork task cancel KEY`.
+
+**A harmless request became material.** Its wording matched a risk word. Cancel and rephrase, or approve the short plan.
+
+**My work was not tracked.** Start the prompt with a key (`COR-123: …`), or run `groundwork task intake "<description>"`.
+
+**A check passed but is not recorded.** Run it alone, exactly as the plan declares it: `groundwork task check KEY -- <command>`.
+
+**Evidence turned stale and I changed nothing.** A new untracked file counts as a change. Commit it, or list it in `.git/info/exclude`, then re-run the checks and one review.
+
+**Claude keeps stopping to say what is missing.** The finishing check objects once, then lets Claude stop with the task marked PARTIAL.
+
+## Pull requests and reviews
+
+**A push was refused.** You are on a protected branch, or forcing. Push a feature branch and open a pull request.
+
+**The pull request is refused.** The message lists why. The usual fixes: name a ticket key; run the checks; get one fresh review; commit and push *before* `gh pr create`, as separate commands.
+
+**The review does not count.** Only `groundwork:reviewer` counts. It must end with a `REVIEW RESULT` block naming the current fingerprint (`groundwork task fingerprint`).
+
+**`review-check` fails on GitHub (this repository).** Put the reviewer's `REVIEW RESULT` block for the latest commit at the end of the pull request description.
+
+**A merged pull request is not seen.** Ask Claude to check the task. It reads the pull request with the GitHub CLI, so `gh` must be installed and signed in.
+
+## Dashboard and telemetry
+
+**The dashboard is empty or shows N/A.** It needs tool-using sessions first. Missing data is never shown as 0%.
+
+**It does not refresh on schedule.** Scheduling works on macOS only. Elsewhere, run:
+
+```bash
+python3 ~/.claude/groundwork/bin/groundwork_report.py generate
+```
+
+**Profile shows `unknown`.** Run `./setup.sh` and choose a profile.
+
+## Still stuck?
+
+Open an issue with the `groundwork doctor` output and the exact message. Never attach `settings.json` or a backup; they can contain secrets.
