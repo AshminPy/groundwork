@@ -119,6 +119,15 @@ def test_protected_paths() -> None:
             f"git -c core.pager=x log {hooks}", f"git diff --output={s}", f"git checkout -- {hooks}",
             f"cat > notes.md <<EOF\n$(rm {s})\nEOF", f"cat > x.sh <<'EOF'\nrm {s}\nEOF", f"cat > {hooks}/notes.md <<'EOF'\nx\nEOF"))
         cli = f"{hooks}/groundwork_tasks.py"
+        note = "cat > notes.md <<'EOF'\nran `ls`, then $(date)\nEOF\n"
+        expect(e, repo, "a note with quoted command names, then the task CLI", "routine", (
+            note + f"T={cli}; python3 $T list", note + f"cat {s}", f"cat > notes.md <<'EOF'\n`rm {s}` was not run\nEOF"))
+        expect(e, repo, "a note whose text the shell would run, or that is run or piped", "guarded", (
+            f"cat > notes.md <<EOF\n`rm {s}`\nEOF", f"cat > notes.md <<EOF\nran `ls`\nEOF\nT={s}; cp x $T",
+            f"cat > notes.md <<'EOF' <<E2\na\nEOF\n`rm {s}`\nE2", f"cat > run.sh <<'EOF'\n`rm {s}`\nEOF",
+            f"cat > {hooks}/notes.md <<'EOF'\nran `ls`\nEOF", note + f"T={cli}; cp x $T",
+            f"cat > notes.md <<'EOF'\n`rm {s}`\nEOF\nsh notes.md", f"tee notes.md <<'EOF' | sh\n`rm {s}`\nEOF",
+            f"bash <<'EOF'\n`rm {s}`\nEOF"))
         expect(e, repo, "the task CLI through a variable", "routine", (f"T={cli}; python3 $T list", f"T={cli}; python3 \"$T\" show X-1"))
         out = e.bash(repo, f"T={cli}; python3 $T approve GW-1")
         check("task approve through a variable is denied", "owner's own terminal" in denied(out), str(out))

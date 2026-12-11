@@ -685,7 +685,7 @@ verify_install() {
   local skills=0 s
   for s in clarify plan reason validate debug status; do [ -f "$CLAUDE_DIR/groundwork/plugin/skills/$s/SKILL.md" ] && skills=$((skills + 1)); done
   local rtools rbad=""
-  rtools="$(sed -n 's/^tools:[[:space:]]*//p' "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" 2>/dev/null | head -1)"
+  rtools="$(sed -n 's/^tools:[[:space:]]*//p' "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" 2>/dev/null | head -1 || true)"
   for s in $(printf '%s' "$rtools" | tr ',' ' '); do case "$s" in Read|Grep|Glob) ;; *) rbad="$rbad $s" ;; esac; done
   if [ -n "$rbad" ] || { [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] && [ -z "$rtools" ]; }; then
     line "Plugin" FAIL "the reviewer agent is not read-only (tools: ${rtools:-not listed}); its reviews would not count"

@@ -382,7 +382,8 @@ def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
             found = _heredoc_delimiter(cmd, j)
             if found:
                 heredocs.append((found[0], strip, found[2]))
-                out.append("<< " + HEREDOC_MARK + _encode(found[0]) + " ")  # body taken out below; `-` no longer matters
+                mark = HEREDOC_MARK * (2 if found[2] else 1)  # twice: a quoted delimiter, so the body is plain text
+                out.append("<< " + mark + _encode(found[0]) + " ")  # body taken out below; `-` no longer matters
                 i, boundary = found[1], False
             else:
                 out.append(cmd[i:j])
@@ -427,6 +428,7 @@ def _split_operators(tok: str) -> list[str]:
 
 def split_segments(cmd: str):
     """[{argv, writes, prev, next}] for each simple command, or None when the command cannot be parsed.
+    `literal`: no here-document of the segment is expanded by the shell (their delimiters are quoted).
     `writes`: an output redirection to a real file (also with no command, `> f`). prev/next: the operator
     before/after the segment; a newline after an operator (`a ||⏎b`) does not replace it."""
     prepared = _prepare_command(cmd)
@@ -440,22 +442,23 @@ def split_segments(cmd: str):
         tokens = [part for tok in lex for part in _split_operators(tok)]
     except ValueError:
         return None
-    segments, cur, writes, targets, docs, prev, n_docs = [], [], False, [], [], None, 0
+    segments, cur, writes, targets, docs, prev, n_docs, literal = [], [], False, [], [], None, 0, True
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in SEPARATORS:
             if cur or writes or docs:
                 segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                                 "next": tok})
+                                 "next": tok, "literal": literal})
                 prev = tok
             elif tok != "\n" or prev is None:
                 prev = tok
-            cur, writes, targets, docs = [], False, [], []
+            cur, writes, targets, docs, literal = [], False, [], [], True
         elif REDIRECT_RE.match(tok):
             target = (tokens[i + 1] if i + 1 < len(tokens) else "").translate(_DECODE)
             if tok == "<<" and target.startswith(HEREDOC_MARK):
                 docs.append(n_docs)  # index into _prepare_command's bodies
+                literal = literal and target.startswith(HEREDOC_MARK * 2)
                 n_docs += 1
             if (tok.startswith((">", "&>")) or tok == "<>") and not (tok == ">&" and target.isdigit()) \
                     and target not in DEV_SINKS:
@@ -469,7 +472,7 @@ def split_segments(cmd: str):
         i += 1
     if cur or writes or docs:
         segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                         "next": None})
+                         "next": None, "literal": literal})
     return segments
 
 
@@ -2607,7 +2610,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         docs = [bodies[i] for i in s["heredocs"] if i < len(bodies)]
         name = os.path.basename(argv[0]) if argv else ""
         body = "\n".join(docs)
-        if docs and name in ("cat", "tee") and "$(" not in body and "`" not in body:
+        if docs and name in ("cat", "tee") and (s["literal"] or "$(" not in body and "`" not in body):
             files = s["targets"] + (_words(argv[1:]) if name == "tee" else [])
             if files and all(f.endswith(PROTECTED_TEXT_FILES) for f in files):
                 docs = []  # prose written to a document
