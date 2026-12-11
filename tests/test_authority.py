@@ -862,6 +862,119 @@ def test_pr_gate_target_revision() -> None:
     finish()
 
 
+def test_explained_prompts() -> None:
+    print("rc.3 4.1: the prompt says what, where, what changes, undo and why")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        for cmd in ("aws s3 rb s3://bucket", "kubectl delete pod x", "sudo ls", "ssh host uptime"):
+            reason = asked(e.bash(repo, cmd))
+            check(f"`{cmd}`: every field is there", all(f in reason for f in (
+                "Groundwork: ", "Purpose: ", "\nWhere: ", " | Changes: ", "\nUndo: ", " | Why asked: ")), reason)
+        reason = asked(e.bash(repo, "aws s3 rb s3://bucket"))
+        check("what the command does not say reads UNKNOWN", "profile UNKNOWN" in reason or "Where: UNKNOWN" in reason,
+              reason)
+        check("no task: the purpose is UNKNOWN", "Purpose: UNKNOWN" in reason, reason)
+        secret = "ghp_" + "a" * 36
+        reason = asked(e.bash(repo, f"kubectl create secret generic x --from-literal=t={secret}"))
+        check("a secret in the command is not repeated", reason and secret not in reason, reason)
+        reason = asked(e.bash(repo, "kubectl delete pod " + " ".join(f"pod-{n}" for n in range(400))))
+        check("a long command gives a short prompt", 0 < len(reason) <= 700, str(len(reason)))
+        reason = asked(e.bash(repo, "kubectl --context prod -n web delete pod x"))
+        check("a cluster command names its context and namespace", "prod" in reason and "web" in reason, reason)
+        material(e, repo, "COR-391")
+        reason = asked(e.bash(repo, "aws s3 rb s3://bucket"))
+        check("the bound task is the purpose", "Purpose: COR-391" in reason, reason)
+    finish()
+
+
+def test_waiting_prompts() -> None:
+    print("rc.3 4.2: a waiting prompt is visible and decides nothing")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        material(e, repo, "COR-392")
+
+        def status() -> dict:
+            return json.loads(e.cli(repo, "status", "COR-392", "--json").stdout)
+
+        def event(name: str, **extra):
+            return e.hook({"hook_event_name": name, "cwd": str(repo), "session_id": e.session, "tool_name": "Bash",
+                           "tool_input": {"command": "kubectl delete pod x"}, **extra})
+        check("PermissionRequest returns no decision", event("PermissionRequest") is None)
+        check("the tracker names the waiting prompt", "kubectl delete pod x" in status()["owner_action"],
+              status()["owner_action"])
+        event("PostToolUse", agent_id="other-agent", tool_response={})
+        check("another agent's event does not clear it", "kubectl" in status()["owner_action"])
+        e.ran(repo, "kubectl delete pod x")
+        check("the next event clears it", "kubectl" not in status()["owner_action"], status()["owner_action"])
+        event("PermissionRequest")
+        e.prompt(repo, "no, leave it")
+        check("a new prompt clears it", "kubectl" not in status()["owner_action"])
+        event("PermissionRequest", tool_input={"command": "kubectl x --token ghp_" + "a" * 36})
+        check("a secret is not stored", "ghp_aaaa" not in status()["owner_action"])
+        e.session = "another"
+        event("PermissionRequest")
+        e.session = "s1"
+        e.prompt(repo, "go on")
+        check("another session's prompt is not this task's", status()["owner_action"] == "none",
+              status()["owner_action"])
+        check("PermissionDenied returns no decision", event("PermissionDenied") is None)
+        check("and is kept in the history", any(h.get("event") == "permission-denied" or "permission-denied" in str(h)
+                                               for h in e.task(repo, "COR-392")["history"]))
+    finish()
+
+
+def test_approved_repositories() -> None:
+    print("rc.3 4.3 and 5.2: an approval names its repositories; a session cannot leave its task")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, a, b, c = Env(tmp), make_repo(tmp, "a"), make_repo(tmp, "b"), make_repo(tmp, "c")
+        for r in (a, b, c):
+            add_origin(tmp, r)
+        slug = with_cfg(e, lambda: gt.origin_slug(str(b))).lower()
+        material(e, a, "COR-393", approve=False)
+        sub = tmp / "a-wt"
+        git(a, "worktree", "add", "-q", str(sub))
+
+        def forms() -> dict:
+            return {
+                "an edit": write(e, b), "an absolute path": e.pre(a, "Write", {"file_path": str(b / "x"), "content": ""}),
+                "cd": e.bash(a, f"cd {b} && git commit -m x"), "git -C": e.bash(a, f"git -C {b} commit -m x"),
+                "--git-dir": e.bash(a, f"git --git-dir={b}/.git --work-tree={b} commit -m x"),
+                "a shell write": e.bash(a, f"echo x > {b}/x"), "an unknown folder": e.bash(tmp, 'git -C "$DIR" push'),
+                "a subagent": write(e, b, agent_id="sub1", agent_type="general-purpose"),
+                "--repo": e.bash(a, f"gh pr create --repo {slug} --title x --body y"),
+            }
+        for name, out in forms().items():
+            check(f"unapproved, {name}: denied in another repository", denied(out), str(out))
+        check("unapproved, another worktree: denied", denied(write(e, sub)))
+        check("reading elsewhere is fine", e.bash(b, "git log -1") is None)
+        e.approve(a, "COR-393", plan="# Plan for COR-393\n\nGo.")
+        check("home is covered", write(e, a) is None)
+        check("a repository the plan does not name is refused", "does not declare" in denied(write(e, b)),
+              denied(write(e, b)))
+        t = e.task(a, "COR-393")
+        doc = with_cfg(e, lambda: gt.change_dir(str(a), t)) / "tasks.md"
+        doc.write_text(doc.read_text() + f"\n## Outcome\n- pr: {slug}\n")
+        check("a `pr:` line added after approval changes nothing", "does not declare" in denied(write(e, b)))
+        check("presenting a plan that leaves it out is stopped before the owner is asked",
+              slug in denied(e.approve(a, "COR-393", plan="# Plan for COR-393\n\nGo.")))
+        e.approve(a, "COR-393")
+        check("approved again with it named: allowed", write(e, b) is None, str(write(e, b)))
+        check("a third repository is still refused", denied(write(e, c)))
+        check("a subagent too", denied(write(e, c, agent_id="sub2", agent_type="general-purpose")))
+        e.new_session()
+        check("another session is not blocked there", write(e, c) is None and write(e, b) is None)
+        e.prompt(a, "continue COR-393")
+        check("a new session needs no new approval", write(e, a) is None, str(write(e, a)))
+        e.reviewed(a, REVIEW_BAD)
+        check("fixing a review finding needs none", write(e, a) is None, str(write(e, a)))
+        with_cfg(e, lambda: gt.update_task(str(a), "COR-393", lambda r: [x.pop("repos", None) for x in r["approvals"]]))
+        check("an approval recorded before rc.3 keeps its reach", write(e, c) is None, str(write(e, c)))
+    finish()
+
+
 def test_routing_and_checkpoints() -> None:
     print("routing directive, routing record, checkpoints and the TaskCompleted guard")
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -912,6 +1025,7 @@ def test_routing_and_checkpoints() -> None:
 TESTS = (test_state_and_ledger, test_genuine_approval, test_approval_gate, test_plan_check,
          test_standard_and_worktrees, test_reviews,
          test_pr_stop_completion, test_pr_gate_chained_commit, test_pr_gate_target_revision,
+         test_explained_prompts, test_waiting_prompts, test_approved_repositories,
          test_routing_and_checkpoints)
 
 if __name__ == "__main__":

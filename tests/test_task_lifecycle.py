@@ -140,7 +140,11 @@ class Env:
     def approve(self, repo: Path, key: str, session: str | None = None, plan: str | None = None):
         """The owner approves the plan in Plan mode, as Claude Code reports it: PreToolUse of ExitPlanMode in Plan mode
         (the dialog is shown), then PostToolUse of the same call after the owner's answer, out of Plan mode."""
-        plan = plan or f"# Plan for {key}\n\nImplement the change."
+        if plan is None:
+            t = self.task(repo, key) or {}
+            repos = self._with_cfg(lambda: gt.read_plan(gt.repo_root(repo), t)["outcomes"]["pr_repos"]) if t.get(
+                "change") else []
+            plan = f"# Plan for {key}\n\nImplement the change.\n" + "".join(f"\n- pr: {r}" for r in repos)
         self.calls = getattr(self, "calls", 0) + 1
         call = f"toolu_plan{self.calls:04d}"
         base = {"cwd": str(repo), "session_id": session or self.session, "tool_name": "ExitPlanMode",

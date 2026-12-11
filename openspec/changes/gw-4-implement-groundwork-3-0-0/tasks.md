@@ -18,9 +18,9 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 3.4 `task guard`; verify with throwaway repositories: target changed, added and removed after prepare; backup failure; no way to skip a required backup; unsupported or non-literal form refused; ignored and untracked files; reused ID; `worktree prune` with two dead records; unsaved work; scenarios U1-U5 and S1-S4
 
 ## 4. Prompts and approval continuity
-- [ ] 4.1 Explained prompts; verify: UNKNOWN fields, redaction, length
-- [ ] 4.2 Waiting approvals in the ledger and tracker
-- [ ] 4.3 Repositories stored in the approval; verify: an added repository is refused, older approvals unchanged, fixes and new sessions need none
+- [x] 4.1 Explained prompts; verify: UNKNOWN fields, redaction, length
+- [x] 4.2 Waiting approvals in the ledger and tracker
+- [x] 4.3 Repositories stored in the approval; verify: an added repository is refused, older approvals unchanged, fixes and new sessions need none
 
 ## 5. Tasks and isolation
 - [ ] 5.1 Record at first work; verify: first edit, shell write, commit, push, PR, MCP write and subagent write are each denied; a summary prompt leaves nothing

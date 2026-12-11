@@ -188,7 +188,7 @@ def test_setup() -> None:
         # ---- verify success, then failure
         r = a.run("--verify")
         check("verify: PASS overall, exit 0, all rows present, no ECC row without ECC", r.returncode == 0 and "Overall             PASS" in r.stdout and all(x in r.stdout for x in ("Groundwork version", "Core rule", "Plugin", "Hooks", "Hook health", "OpenSpec", "Telemetry", "Dashboard", "Reporting schedule")) and "ECC" not in r.stdout, r.stdout)
-        check("verify: hooks counted from the plugin's registration", "17 registered by the Groundwork plugin" in r.stdout, r.stdout)
+        check("verify: hooks counted from the plugin's registration", "19 registered by the Groundwork plugin" in r.stdout, r.stdout)
         check("verify changes nothing", len(a.backup_dirs()) == 1)
         (a.cfg / "groundwork" / "VERSION").unlink()
         shutil.rmtree(a.cfg / "groundwork" / "plugin" / "skills" / "debug")

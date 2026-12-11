@@ -32,6 +32,7 @@ import os
 import re
 import shlex
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1460,12 +1461,20 @@ def approval_check(data: dict, ops: list) -> None:
     sid, agent_id = str(data.get("session_id") or ""), str(data.get("agent_id") or "")
     for cls, path, _targets, _rev in ops:
         root = gt.repo_root(path)
+        if not root and ("$" in path or "`" in path):  # a target that cannot be resolved: the session's own task
+            root = gt.repo_root(data.get("cwd") or os.getcwd()) or (
+                gt.session_task_elsewhere("", sid, agent_id) or {}).get("_ledger_root")
         if not root:
             continue  # outside every repository: not repository work
         task = gt.bound_task(root, sid, agent_id)
         troot = root  # where the task is recorded
         if agent_id and (task is None or not gt.agent_record(task, agent_id)):
             own = gt.session_task_elsewhere(root, "", agent_id)  # an agent acts only under its own task
+            if own is not None:
+                task, troot = own, own.pop("_ledger_root")
+        if task is not None and troot == root and sid not in task.get("sessions", []) and not (
+                agent_id and gt.agent_record(task, agent_id)):
+            own = gt.session_task_elsewhere(root, sid, agent_id)  # this repository's task is not the session's own
             if own is not None:
                 task, troot = own, own.pop("_ledger_root")
         if task is None:
@@ -1509,10 +1518,18 @@ def approval_check(data: dict, ops: list) -> None:
             gt.mark_executing(troot, key)
             continue
         why = gt.approval_problem(troot, task)
+        if not why and not same_repo and not (cls in ("edit", "commit") and _throwaway(root)):
+            why = gt.repo_problem(task, root)
         if why:
             deny(f"Groundwork approval gate: {why}. Read-only work and the task's own OpenSpec change are not "
                  f"affected; implementation continues after approval. `{gt.task_cli()} status {key}` shows the task.")
         gt.mark_executing(troot, key)
+
+
+def _throwaway(root: str) -> bool:
+    """A scratch repository with no remote: nothing in it can be delivered."""
+    temp = [tempfile.gettempdir(), "/tmp", "/private/tmp"]
+    return not gt.origin_url(root) and any(under(root, Path(os.path.realpath(t))) for t in temp)
 
 
 def repo_label(root: str) -> str:
@@ -2020,6 +2037,12 @@ def plan_gate(data: dict) -> None:
             deny("Groundwork plan check (before the owner is asked): the plan must name exactly one open MATERIAL "
                  f"task key ({', '.join(t['key'] for t in tasks)}). Name it in the plan and call ExitPlanMode again.")
         return
+    missing = [r for r in (gt.read_plan(root, task, inherit=False)["outcomes"]["pr_repos"] if task.get("change") else [])
+               if r not in gt.plan_repos(plan)]
+    if missing:
+        deny(f"Groundwork plan check (before the owner is asked): {task['key']}'s change also declares "
+             f"{', '.join(missing)}, which the presented plan does not name. Add " +
+             ", ".join(f"`- pr: {r}`" for r in missing) + " under ## Outcome and call ExitPlanMode again.")
     if str(data.get("permission_mode") or "") == "plan":
         gt.record_plan_presented(root, task["key"], str(data.get("tool_use_id") or ""),
                                  str(data.get("session_id") or ""), plan)
@@ -2701,6 +2724,24 @@ def _affects_evidence(found: Finding, root: str) -> bool:
         not found.paths or any(under(p, Path(root)) or under(root, Path(p)) for p in found.paths)))
 
 
+def on_waiting(data: dict) -> None:
+    """PermissionRequest: a prompt is on the owner's screen. Recorded for the tracker; never answered here."""
+    sid, tool = str(data.get("session_id") or ""), str(data.get("tool_name") or "a tool")
+    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    what = str(ti.get("command") or ti.get("file_path") or ("approve the plan" if tool == "ExitPlanMode" else ""))
+    if sid and data.get("tool_name") and tool != "AskUserQuestion":
+        gt.set_waiting(sid, str(data.get("agent_id") or ""), f"{tool}: {what}" if what else tool)
+
+
+def on_denied(data: dict) -> None:
+    """PermissionDenied: kept in the task's history, nothing else."""
+    here = _bound(data)
+    if here:
+        ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        what = gt.redact(f"{data.get('tool_name')}: {ti.get('command') or ti.get('file_path') or ''}")
+        gt.update_task(here[0], here[1]["key"], lambda t: gt.add_history(t, "permission-denied", gt.clip(what, 200)))
+
+
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
@@ -2836,9 +2877,18 @@ def main() -> None:
     except Exception:
         sys.exit(0)
     event = data.get("hook_event_name")
+    if event != "PermissionRequest":
+        try:
+            gt.clear_waiting(str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+        except Exception:
+            pass  # only the tracker's note
     try:
         if event == "UserPromptSubmit":
             on_prompt(data)
+        elif event == "PermissionRequest":
+            on_waiting(data)
+        elif event == "PermissionDenied":
+            on_denied(data)
         elif event == "PreToolUse":
             on_pre(data)  # asks the user itself on an internal error
         elif event in ("PostToolUse", "PostToolUseFailure"):

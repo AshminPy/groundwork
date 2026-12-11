@@ -1115,7 +1115,8 @@ def home_plan(root: str, task: dict) -> dict | None:
         if not t or not is_open(t) or t.get("tier") != MATERIAL or not t.get("change"):
             continue
         p = _read_own_plan(other, t)
-        if slug in p["outcomes"]["pr_repos"] and approval_problem(other, t, inherit=False) is None:
+        if slug in p["outcomes"]["pr_repos"] and approval_problem(other, t, inherit=False) is None \
+                and repo_problem(t, root) is None:
             p["inherited"] = {"root": os.path.abspath(other), "key": key,
                               "approval": dict(current_approval(t) or {})}
             return p
@@ -1806,6 +1807,26 @@ def presented_problem(task: dict, tool_use_id: str, session_id: str, plan_text: 
     return None
 
 
+def plan_repos(plan_text: str) -> list[str]:
+    """The other repositories a presented plan declares (`- pr: owner/name` lines)."""
+    return sorted({v.lower() for kind, v in OUTCOME_LINE.findall(plan_text)
+                   if kind.lower() == "pr" and REPO_SLUG.match(v)})
+
+
+def repo_problem(task: dict, root: str) -> str | None:
+    """Why the task's approval does not cover the repository at `root`, or None. Approvals recorded before rc.3 hold no
+    repositories and cover what they covered then."""
+    a = current_approval(task) or {}
+    if a.get("repos") is None or repo_key(root) == (a.get("repo") or {}).get("key"):
+        return None
+    slug = origin_slug(root).lower()
+    home = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", str((a.get("repo") or {}).get("origin") or ""))
+    if slug and (slug in a["repos"] or (home and slug == home.group(1).lower())):
+        return None
+    return (f"the approved plan of {task.get('key')} does not declare {slug or root}. Add `- pr: "
+            f"{slug or '<owner>/<repository>'}` under ## Outcome in the plan and present it again")
+
+
 def record_approval(root: str, key: str, source: str, session_id: str = "", permission_mode: str = "",
                     plan_text: str = "") -> tuple[bool, str]:
     """Record the owner's approval of the task's plan; moves the task to APPROVED. The plan digest is kept for audit;
@@ -1813,6 +1834,8 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
     def apply(t):
         if not is_open(t) or t.get("status") in (DONE, CANCELLED_STATUS):
             return (False, f"{key} is {t.get('status')}; nothing to approve")
+        repos = plan_repos(plan_text) if plan_text else (
+            _read_own_plan(root, t)["outcomes"]["pr_repos"] if t.get("change") else [])
         if t.get("tier") != MATERIAL:
             return (False, f"{key} is a STANDARD task: the request authorizes it; no plan approval is recorded")
         ts = now()
@@ -1821,7 +1844,8 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
         t["approvals"].append({"source": source, "ts": ts, "session": session_id,
                                "revision": _digest(f"{source}|{ts}|{digest}"), "plan_digest": digest,
                                "worktree": os.path.abspath(root), "branch": current_branch(root),
-                               "repo": repo_identity(root), "permission_mode": permission_mode, "schema": SCHEMA})
+                               "repo": repo_identity(root), "permission_mode": permission_mode, "schema": SCHEMA,
+                               "repos": repos})
         t.pop("plan_presented", None)
         _bind_session(t, session_id)
         if t.get("status") in (PLANNING, APPROVED):
@@ -1914,7 +1938,7 @@ def session_task_elsewhere(root: str, session_id: str, agent_id: str = "") -> di
     decision 5 and multi-repository scopes). Its `_ledger_root` names where it is recorded."""
     if not session_id and not agent_id:
         return None
-    here = repo_key(root)
+    here = repo_key(root) if root else ""
     for other in _all_roots():
         if not os.path.isdir(other) or repo_key(other) == here:
             continue
@@ -3078,8 +3102,44 @@ def acceptance_part(root: str, task: dict, plan: dict | None) -> str:
     return f", accept {s['resolved']}/{s['total']}" + (f" ({', '.join(parts)})" if parts else "")
 
 
+WAITING_MAX = 24 * 3600  # a prompt recorded longer ago than this was left by a session that ended
+
+
+def _waiting_file(session_id: str) -> Path:
+    return tasks_root() / "_waiting" / f"{_digest(session_id)}.json"
+
+
+def set_waiting(session_id: str, agent_id: str, what: str) -> None:
+    """A permission prompt is on the owner's screen in this session."""
+    path = _waiting_file(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps({"agent_id": agent_id, "what": clip(redact(what), 160), "ts": now()}))
+    os.replace(tmp, path)
+
+
+def clear_waiting(session_id: str, agent_id: str = "") -> None:
+    """The session's next event: the prompt was answered. Another agent's event says nothing about it."""
+    w = waiting(session_id)
+    if w is not None and w.get("agent_id", "") == agent_id:
+        with contextlib.suppress(OSError):
+            _waiting_file(session_id).unlink()
+
+
+def waiting(session_id: str) -> dict | None:
+    try:
+        w = json.loads(_waiting_file(session_id).read_text())
+        return w if now() - float(w["ts"]) < WAITING_MAX else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def owner_action(root: str, task: dict) -> str:
     """What only the owner can do next for this task, or "none"."""
+    for sid in task.get("sessions", []) if is_open(task) else []:
+        w = waiting(sid)
+        if w:
+            return f"answer the permission prompt: {w.get('what')}"
     st = task.get("status")
     if st == PLANNING and task.get("tier") == MATERIAL:
         return "approve the plan when it is presented in Plan mode"

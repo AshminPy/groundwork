@@ -149,6 +149,32 @@
         ]
       }
     ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh\" \"${CLAUDE_PLUGIN_ROOT}/../../hooks/groundwork_task_gate.py\"",
+            "statusMessage": "Groundwork waiting prompt...",
+            "timeout": 10
+          }
+        ],
+        "matcher": ""
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh\" \"${CLAUDE_PLUGIN_ROOT}/../../hooks/groundwork_task_gate.py\"",
+            "statusMessage": "Groundwork denied prompt...",
+            "timeout": 10
+          }
+        ],
+        "matcher": ""
+      }
+    ],
     "SubagentStart": [
       {
         "hooks": [

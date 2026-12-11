@@ -101,6 +101,8 @@ TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
     ("PostToolUse", "", 20, "Groundwork task evidence..."),
     ("PostToolUseFailure", "Bash", 20, "Groundwork task evidence..."),
+    ("PermissionRequest", "", 10, "Groundwork waiting prompt..."),
+    ("PermissionDenied", "", 10, "Groundwork denied prompt..."),
     ("SubagentStart", None, 10, "Groundwork agent binding..."),
     ("SubagentStop", None, 20, "Groundwork review capture..."),
     ("TaskCompleted", None, 10, "Groundwork checkpoint check..."),
