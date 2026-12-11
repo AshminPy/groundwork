@@ -33,7 +33,7 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 ## 7. Install, update, rollback
 - [x] 7.1 Notes folder and permissions in setup and doctor
 - [x] 7.2 Version comparison and downgrade refusal
-- [ ] 7.3 Rollback kit; verify on an isolated copy: install, upgrade from rc.2, roll back, records and sessions unchanged
+- [x] 7.3 Rollback kit; verify on an isolated copy: install, upgrade from rc.2, roll back, records and sessions unchanged
 - [x] 7.4 PR #58 decision: the two snapshot timing tests passed 20 of 20 runs, so their limits stay
 
 ## 8. Documentation
