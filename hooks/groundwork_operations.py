@@ -431,12 +431,17 @@ TERRAFORM_VERBS = {"apply", "destroy", "import", "taint", "untaint", "state", "f
                    "validate", "output", "show", "fmt", "console", "graph", "providers", "refresh", "test", "get"}
 
 
+TERRAGRUNT_VALUES = ("--working-dir", "--terragrunt-working-dir", "--config", "--terragrunt-config")
+
+
 def terraform(name: str, args: list[str], cwd: str, base: str | None) -> Finding | None:
     words = [a for a in args if not a.startswith("-")]
     every = False
     if name == "terragrunt":
         every = "run-all" in words or "stack" in words or "--all" in args
         # flags with values, `run`, `stack run` and `exec -- terraform` come before the verb
+        skip = {args.index(f) + 1 for f in TERRAGRUNT_VALUES if f in args}
+        words = [a for i, a in enumerate(args) if i not in skip and not a.startswith("-")]
         words = words[next((i for i, w in enumerate(words) if w in TERRAFORM_VERBS or computed(w)), len(words)):]
     sub = words[0] if words else ""
     changes = sub in ("apply", "destroy", "import", "taint", "untaint") or (

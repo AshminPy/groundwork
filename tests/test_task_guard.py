@@ -115,7 +115,7 @@ def test_gate(f: Fixture) -> None:
         out = f.e.bash(f.repo, cmd)
         check(f"routine (S4 dry run, scratch): {cmd}", out is None, str(out))
     for cmd in (f"rm -rf {home}/$X", "git branch -D $B", "find .. -delete", "git reset --hard -q", "git checkout -f",
-                "git worktree remove --force wt", "git -C /x worktree remove wt -f", "git worktree remove -ff wt"):
+                "git worktree remove --force wt", "git -C /x worktree remove wt -f", "git worktree remove -ff wt", "git worktree remove --forc wt"):
         check(f"an unsupported form still asks: {cmd}", asked(f.e.bash(f.repo, cmd)) != "", cmd)
     for cmd in (f"python3 {gt.__file__} guard run COR-9 0123456789ab", "groundwork task guard run COR-9 0123456789ab",
                 "G=x; $G task guard run COR-9 0123456789ab", f"bash -c 'python3 {gt.__file__} guard run COR-9 0123456789ab'"):
@@ -124,6 +124,8 @@ def test_gate(f: Fixture) -> None:
     for cmd in (f"rm -rf {home}/precious {op}", f"X=1 rm -rf {home}/precious {op}", f"git reset --hard {op}"):
         out = f.e.bash(f.repo, cmd)
         check(f"the words decide nothing: {cmd[:40]}", "guarded destructive" not in str(out) and out is not None, str(out))
+    out = f.e.bash(f.repo, f"I=0123456789ab; groundwork task guard run COR-9 $I; I=ba9876543210")
+    check("an ID assigned twice is not resolved", "not prepared" in asked(out), str(out))
     out = f.e.bash(f.repo, f"python3 {gt.__file__} guard prepare COR-9 -- git reset --hard")
     check("guard prepare does not ask", out is None, str(out))
     unbound = make_repo(f.tmp, "unbound")

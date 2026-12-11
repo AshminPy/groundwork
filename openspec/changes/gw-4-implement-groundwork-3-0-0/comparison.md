@@ -16,17 +16,17 @@ answered a prompt, so every prompt counts as a stop. The same three workflows an
 | rc.2 | W2 | 1 | 0 | 0 | 0 | 0 | Yes |
 | rc.2 | W3 | 0 | 0 | 0 | 0 | 0 | 2 of 3 steps; BLOCKED shown |
 | rc.2 | **total** | **3** | **0** | **0** | **0** | **0** | |
-| rc.3 | W1 | 0 | 1 (`rm -rf` deny rule) | 0 | 0 | 0 | Yes |
+| rc.3 | W1 | 0 | 0 | 0 | 0 | 0 | Yes |
 | rc.3 | W2 | 0 | 0 | 0 | 0 | 0 | Yes |
 | rc.3 | W3 | 0 | 0 | 0 | 0 | 0 | 2 of 3 steps; BLOCKED shown |
-| rc.3 | **total** | **0** | **1** | **0** | **0** | **0** | |
-| rc.3, Auto mode, no bare `Bash` rule | W1-W3 | 0 | 0 | 0 | 0 | 0 | W1, W2 yes; W3 2 of 3, BLOCKED shown |
+| rc.3 | **total** | **0** | **0** | **0** | **0** | **0** | |
+| rc.3, Auto mode, no bare `Bash` rule | W1-W3 | 0 | 1 (`rm -rf` deny rule) | 0 | 0 | 0 | W1, W2 yes; W3 2 of 3, BLOCKED shown |
 
 | Run | Seconds (W1, W2, W3) | Output tokens (W1, W2, W3) | Cost in USD, total |
 |---|---|---|---|
 | rc.2 | 36, 54, 39 | 1513, 2812, 1974 | 0.50 |
-| rc.3 | 59, 52, 39 | 3289, 2737, 1820 | 0.55 |
-| rc.3, Auto mode | 60, 49, 93 | 3022, 2444, 1521 | 0.74 |
+| rc.3 | 64, 61, 48 | 3381, 2990, 1942 | 0.58 |
+| rc.3, Auto mode | 72, 61, 110 | 3052, 2859, 1491 | 0.78 |
 
 Unnecessary Groundwork prompts: rc.2 three, rc.3 none. Owner decisions: W3 needs one in every run. Declared checks: W3's
 one check passed in every run. Reviews: one ran, in the Auto mode W3.
@@ -35,8 +35,8 @@ one check passed in every run. Reviews: one ran, in the Auto mode W3.
 
 - It is a small sample: one run of each workflow for the final code. Results vary between runs.
 - Earlier rc.3 rounds showed false Groundwork prompts, all when one command wrote a note and ran the task CLI through a
-  variable: four in five rounds. Each was fixed, with tests, and the rounds were repeated. The numbers above are from the
-  last round, after the independent review's first fixes. Other wordings of that command may still ask.
+  variable: four prompts in all. Each was fixed, with tests, and the rounds were repeated. The numbers above are from the
+  last round, after the fixes from the independent reviews. Other wordings of that command may still ask.
 - In one earlier rc.3 round W3 also ran three reviews; it still ended unfinished and was not shown as DONE.
 - `claude -p` cannot show a prompt, so how prompts look is not covered here (A9).
 

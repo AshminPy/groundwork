@@ -142,7 +142,9 @@ def test_protected_paths() -> None:
             f"trap 'rm $H' EXIT; H={cli}; true", f"alias f='rm $H'; H={cli}; f", f"for i in 1 2; do rm $H; H={cli}; done",
             f"while true; do rm \"$H\"; H={cli}; done", f"declare -n R=H; H={cli}; rm $R", f"C=$(date); H={cli}; cp x $H", f"C=$(date); H={cli}; D=$H; rm $D",
             f"C=$(date); H={cli}; rm $_", f"f() for x in 1; do rm $H; done; H={cli}; f", f"eval 'f() {{ rm $H; }}'; H={cli}; f", f"source ./x.sh; H={cli}; f",
-            f"export -f f; typeset -x H; H={cli}; ./tool", f"H={cli}; C=$(echo $H); rm $C"))
+            f"export -f f; typeset -x H; H={cli}; ./tool", f"H={cli}; C=$(echo $H); rm $C",
+            f"find {hooks} -name '*.py' | xargs rm -f; H={cli}; python3 \"$H\" list", f"ls {hooks}/* | while read f; do rm $f; done; H={cli}; python3 $H list",
+            f"cat {hooks}/a | xargs -n1 rm; H={cli}; python3 $H list", f"ls {hooks} | sort | xargs rm; H={cli}; python3 $H list", f"xargs rm <<< {hooks}/x.py; H={cli}; python3 $H list"))
         expect(e, repo, "the protected path can reach another command", "guarded", (
             doc + f"H={cli}\npython3 $H list; cp $N $H", f"H={cli}; N=$H; cp x $N", f"H={cli}; python3 $H; echo x > $_",
             f"H={cli}; V=H; cp x ${{!V}}", f"H={cli}; N=a; printf -v N %s $H; cp x $N", f"H={cli}; N=a; read N <<< $H; cp x $N",
@@ -159,7 +161,12 @@ def test_protected_paths() -> None:
             f"cat > n.md <<'EOF'\n{py}\nEOF\npython3 n.md", f"tee n.md <<'EOF' | python3 -\n{py}\nEOF", f"cat > n.md <<'EOF' && node ./n.md\n{py}\nEOF",
             f"N=n.md; cat > $N <<'EOF'\n{py}\nEOF\npython3 $N", f"cat > n.md <<'EOF'\n{py}\nEOF\ncp n.md x.py", f"cat > n.md <<'EOF'\n{py}\nEOF\npython3 *.md",
             f"cat > n.md <<'EOF'\n{py}\nEOF\nP=python3; $P n.md", f"cat > n.md <<'EOF'\n{py}\nEOF\nfind . -name n.md -exec python3 {{}} +",
-            f"cat > n.md <<'EOF'\n{py}\nEOF\nbash -c 'python3 n.md'", f"cat > n.md <<'EOF'\n{py}\nEOF\npython3 < n.md"))
+            f"cat > n.md <<'EOF'\n{py}\nEOF\nbash -c 'python3 n.md'", f"cat > n.md <<'EOF'\n{py}\nEOF\npython3 < n.md",
+            f"cat > n.md <<'EOF'\n{py}\nEOF\nOUT=$(python3 n.md)", f"cat > n.md <<'EOF'\n{py}\nEOF\necho \"$(python3 n.md)\"",
+            f"cat > n.md <<'EOF'\n{py}\nEOF\ncat <(python3 n.md)", f"cat > n.md <<'EOF'\n{py}\nEOF\nOUT=`bash n.md`",
+            f"cat > n.md <<'EOF'\n{py}\nEOF\nfind . -name '*.md' -exec python3 {{}} +", f"cat > n.md <<'EOF'\n{py}\nEOF\ngit -c alias.x='!python3 n.md' x",
+            f"cat > n.md <<'EOF'\n{py}\nEOF\nGIT_EXTERNAL_DIFF='python3 n.md' git diff", f"cat > n.md <<'EOF'\n{py}\nEOF\nmake", f"cat > n.md <<'EOF'\n{py}\nEOF\ngit bisect run python3 n.md",
+            f"cat > n.md <<'EOF'\n{py}\nEOF\nf() {{ python3 n.md; }}; f"))
         expect(e, repo, "a document that nothing runs", "routine", (
             f"mkdir -p notes && cat > notes/n.md <<'EOF'\nsee {s}\nEOF", f"cat > n.md <<'EOF'\nsee {s}\nEOF\ngit add n.md && git commit -qm x",
             f"N=n.md; cat > $N <<'EOF'\nsee {s}\nEOF\npython3 {cli} note-ref X-1 $N", f"cat > n.md <<'EOF'\nsee {s}\nEOF\ncat n.md; ls -la"))
@@ -338,6 +345,7 @@ def test_gcp_other_routes() -> None:
             "cd unreadable && terraform apply", "cd g && terraform apply saved.plan", "cd g && terragrunt apply", "terragrunt run-all apply",
             "cd g && terraform state rm x", "cd g && terraform taint x", "terraform -chdir=$D apply", "cd \"$D\" && terraform apply", "terraform apply",
             "terragrunt --working-dir g apply -auto-approve", "terragrunt --terragrunt-working-dir g apply", "cd g && terragrunt stack run apply",
+            "terragrunt --working-dir test apply -auto-approve", "terragrunt --working-dir \"$D\" apply", "terragrunt --terragrunt-config plan apply",
             "cd g && terragrunt exec -- terraform apply", "terragrunt --log-level info --working-dir g destroy", "cd g && terragrunt run -- apply",
             "git worktree prune; terraform -chdir=new apply -auto-approve", "docker stop x; terraform -chdir=new apply", "git worktree prune; git clone u new && cd new && terraform apply",
             "bash -c 'cd g && terraform apply'", "cd a && cd ../g && terraform apply", "cd g/../a && cd ../g && terraform state push f",

@@ -1013,7 +1013,7 @@ def _git_destructive(words: list[str], args: list[str]) -> str | None:
         return f"git {sub} . (discards uncommitted changes)"
     if sub in ("checkout", "switch") and any(a in ("-f", "--force", "--discard-changes") for a in args):
         return f"git {sub} --force (discards uncommitted changes)"
-    if words[:2] == ["worktree", "remove"] and any(a == "--force" or re.match(r"^-f+$", a) for a in args):
+    if words[:2] == ["worktree", "remove"] and any(re.match(r"^(?:--f|-f+$)", a) for a in args):
         return "git worktree remove --force (discards uncommitted work)"
     if sub == "filter-branch" or (sub == "update-ref" and "-d" in args) or words[:2] == ["reflog", "expire"]:
         return f"git {' '.join(words[:2]) if sub == 'reflog' else sub} (rewrites or drops history)"
@@ -1089,11 +1089,13 @@ def checked_segments(segs: list[dict], cwd: str, depth: int = 0, base: str | Non
     assignment in the same command, and scripts read in every directory a literal `cd` / `pushd` may have moved to
     (`cd scripts && ./tfa.sh`; found by independent review). Used for the typed command and for nested commands."""
     assigns = _literal_assignments(segs)
+    names = [t.split("=", 1)[0] for s in segs for t in s["argv"] if "=" in t]
+    once = {k: v for k, v in assigns.items() if names.count(k) == 1}  # one assigned twice has no single value
     dirs = [cwd]
     base = cwd if base is None else base  # the delete boundary stays the starting directory
     for s in segs:
         argv = _resolve_head(s["argv"], assigns)
-        cli = [_expand_literal(w, assigns) for w in unwrap_run(argv)]
+        cli = [_expand_literal(w, once) for w in unwrap_run(argv)]
         label = _guard_run(cli) or worst((segment_sensitive(argv, d, depth, base) for d in dirs), same_command=True)
         if label and label.paths and len(dirs) > 1:
             label = label.copy(paths=())
@@ -2493,18 +2495,15 @@ def _pure_assignment(argv: list[str]) -> bool:
         "$(" in a or "`" in a for a in argv)
 
 
-def _may_run(seg: dict, files: list[str], assigns: dict) -> bool:
-    """Whether a segment may run one of the documents that the same command writes: any interpreter or program the
-    gate cannot name, or a command that mentions the document and is not a reader, Git or the task CLI."""
-    argv = unwrap_run(seg["argv"])
-    words = [_expand_literal(w, assigns) for w in argv]
-    if not words or _task_cli(words) or (_plain_reader(words) and not words[0].startswith("python")):
+def _may_run(seg: dict, assigns: dict) -> bool:
+    """Whether a segment may run a document that the same command writes: anything but a plain assignment, a reader,
+    `git add` and the like, `cd`, `mkdir` and the task CLI."""
+    if _pure_assignment(seg["argv"]) or not seg["argv"]:
         return False
-    name = os.path.basename(words[0])
-    if "/" in words[0] or "$" in words[0] or "`" in words[0] or name in SHELLS | {"source", ".", "eval", "xargs"} or \
-            re.match(r"^(?:python|node|perl|ruby|php|lua|deno|bun|osascript|Rscript)", name):
-        return True
-    return name not in ("git", "cd", "mkdir") and any(os.path.basename(f) in w for f in files for w in words[1:])
+    words = [_expand_literal(w, assigns) for w in seg["argv"]]
+    if _task_cli(words) or words[0] in ("cd", "mkdir") or words[:2] == ["git", "add"]:
+        return False
+    return words[0].startswith("python") or not _plain_reader(words)
 
 
 def _cannot_hold(name: str, text: str, expanded: str, held: set[str], others: set[str]) -> bool:
@@ -2659,7 +2658,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         if docs and name in ("cat", "tee") and (s["literal"] or "$(" not in body and "`" not in body):
             files = [_expand_literal(f, assigns) for f in s["targets"] + (_words(argv[1:]) if name == "tee" else [])]
             if files and all(f.endswith(PROTECTED_TEXT_FILES) for f in files) and s["next"] not in ("|", "|&") and \
-                    not any(_may_run(o, files, assigns) for o in segs if o is not s):
+                    not substitutions(cmd) and not any(_may_run(o, assigns) for o in segs if o is not s):
                 docs = []  # prose written to a document
         text = os.path.expandvars(" ".join(own + s["targets"] + s["inputs"] + docs))
         named = inside or any(m in text for m in markers)
@@ -2701,7 +2700,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         reads = not s["writes"] and (_task_cli(argv) or _task_cli(resolved) or (
             _plain_reader(argv, body) and not (strip_wrappers(s["argv"])[1] and name.startswith("python"))))
         if named and not s["writes"] and _pure_assignment(s["argv"]):
-            if not deferred and not earlier:
+            if not deferred and not earlier and not piped:
                 uses, rest = [], []  # what ran before cannot hold a path that only this assignment names
             deferred = True
             held |= {a.split("=", 1)[0] for a in (s["argv"][1:2] if s["argv"][0] == "for" else s["argv"])}
@@ -2709,7 +2708,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         if named and not reads:
             return True
         # a function, loop, trap, export or sourced file started here still acts after a later assignment
-        earlier = earlier or name in EXPORTERS | {"trap", "alias", "shopt", "setopt", "coproc", "read"} or (
+        earlier = earlier or name in EXPORTERS | {"trap", "alias", "shopt", "setopt", "coproc", "read", "xargs"} or (
             s["next"] == "(" and bool(argv) and not argv[-1].endswith("$")) or bool(
             set(s["argv"]) & (RESERVED_WORDS | {"for", "select", "case", "function"}))
         if not _task_cli(resolved):
