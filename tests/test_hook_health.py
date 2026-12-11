@@ -552,7 +552,7 @@ def test_python_resolver():
         stubs.mkdir()
         old = stubs / "python3"  # stands in for a Python older than 3.10
         old.write_text("#!/bin/sh\nexit 1\n")
-        new = stubs / "python3.12"
+        new = stubs / "python3.19"  # newer than any real one beside it
         new.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
         for f in (old, new):
             f.chmod(0o755)

@@ -4023,6 +4023,8 @@ def main(argv=None) -> int:
     s.add_argument("text", nargs="+")
     sub.add_parser("routing", help="model routing profile: --json, --agent TYPE [--model M] [--fork], --record JSON",
                    add_help=False)
+    sub.add_parser("guard", help="destructive command: `guard prepare KEY -- CMD` fixes the targets and backs up, "
+                   "`guard run KEY ID` asks and runs it once", add_help=False)
     sub.add_parser("vaults", help="read-only: the configured note vaults and the vaults Obsidian has registered")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")

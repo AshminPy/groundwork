@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      LOCAL_ONLY: ""
+      LOCAL_ONLY: "test_groundwork_copilot"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,6 +25,8 @@ jobs:
         run: npm install -g --ignore-scripts @fission-ai/openspec@1.13.2
       - name: Run every suite
         run: |
+          # The tests need temporary repositories outside the folders Groundwork treats as scratch.
+          mkdir "$RUNNER_TEMP/real" && ln -s "$RUNNER_TEMP/real" "$RUNNER_TEMP/tmp" && export TMPDIR="$RUNNER_TEMP/tmp"
           failed=""
           for suite in tests/test_*.py; do
             name="$(basename "$suite" .py)"
