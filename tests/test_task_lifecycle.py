@@ -209,6 +209,11 @@ def denied(out) -> str:
     return reason if d == "deny" else ""
 
 
+def stopped(out) -> str:
+    """The reason Groundwork asks about the call or refuses it, or '' when the call goes ahead."""
+    return asked(out) or denied(out)
+
+
 def context(out) -> str:
     return ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext", "")
 
@@ -1033,16 +1038,16 @@ def test_tracking_and_boundaries() -> None:
               all(e.bash(a, c) is None for c in ("git diff -- hooks/groundwork_task_gate.py", "export CLAUDE_CONFIG_DIR=/tmp/x",
                                                  "CLAUDE_CONFIG_DIR=$(mktemp -d) python3 tests/test_x.py",
                                                  'git commit -m "fix groundwork_task_gate parsing"')))
-        check("review: the task CLI redirected into settings asks; a settings edit through the variable asks",
+        check("review: the task CLI redirected into settings asks; a settings edit through the variable is refused",
               asked(e.bash(a, f"groundwork task list >> {e.cfg}/settings.json")) != ""
               and asked(e.bash(a, f"python3 {installed} list > {e.cfg}/settings.json")) != ""
-              and asked(e.bash(a, 'sed -i s/a/b/ "$CLAUDE_CONFIG_DIR/settings.json"')) != "")
+              and "Retry" in denied(e.bash(a, 'sed -i s/a/b/ "$CLAUDE_CONFIG_DIR/settings.json"')))
         check("Grep on a credential file or directory asks", asked(e.pre(a, "Grep", {"pattern": "KEY", "path": str(a / ".env")})) != ""
               and asked(e.pre(a, "Grep", {"pattern": "KEY", "path": "/home/someone/.ssh"})) != ""
               and e.pre(a, "Grep", {"pattern": "KEY", "path": str(a)}) is None)
-        check("a cd into the config directory followed by an edit asks",
-              asked(e.bash(a, f"cd {e.cfg} && sed -i s/a/b/ settings.json")) != ""
-              and asked(e.bash(a, f"python3 - <<'EOF'\nopen('{e.cfg}/settings.json','w').write('x')\nEOF")) != "")
+        check("a cd into the config directory followed by an edit is refused",
+              "Retry" in denied(e.bash(a, f"cd {e.cfg} && sed -i s/a/b/ settings.json"))
+              and "Retry" in denied(e.bash(a, f"python3 - <<'EOF'\nopen('{e.cfg}/settings.json','w').write('x')\nEOF")))
         check("reading or changing a credential file asks; an example env file does not",
               "reads a credential file" in asked(e.pre(a, "Read", {"file_path": str(a / ".env")}))
               and asked(e.pre(a, "Write", {"file_path": str(a / "deploy.pem"), "content": "x"})) != ""
@@ -1115,11 +1120,11 @@ def test_security_scan_regressions() -> None:
                     f"bash -c 'cd {e.cfg} && rm hooks/groundwork_task_gate.py'",
                     f"eval 'cd {e.cfg} && rm hooks/groundwork_task_gate.py'",
                     f"env -C {e.cfg} rm hooks/groundwork_task_gate.py"):
-            check(f"F11: {cmd.replace(str(tmp), '<tmp>')!r} asks", "settings" in asked(e.bash(repo, cmd)),
+            check(f"F11: {cmd.replace(str(tmp), '<tmp>')!r} is stopped", "settings" in stopped(e.bash(repo, cmd)),
                   str(e.bash(repo, cmd)))
         for cmd in ("rm hooks/groundwork_task_gate.py", "sed -i s/a/b/ settings.json"):
             check(f"F11: {cmd!r} in a session started in the config directory asks",
-                  "settings" in asked(e.bash(e.cfg, cmd)), str(e.bash(e.cfg, cmd)))
+                  "settings" in stopped(e.bash(e.cfg, cmd)), str(e.bash(e.cfg, cmd)))
         # third confirmation review: the config directory itself, and `of=PATH` / `--opt=PATH` words
         for cmd in (f"rm -rf {name}", f"rm -rf ./{name}/", f"mv {name} {name}.bak", f"find {name} -delete",
                     f"dd if=/dev/null of={name}/hooks/groundwork_task_gate.py",
@@ -1127,23 +1132,23 @@ def test_security_scan_regressions() -> None:
                     # fourth confirmation review: a value glued to a short option
                     f"cp -t{name}/hooks /dev/null", f"cp -rt{name}/hooks /dev/null", f"tar -C{name}/hooks -xf x.tar",
                     f"curl -o{name}/hooks/groundwork_task_gate.py https://example.invalid/x"):
-            check(f"F11: {cmd!r} next to the config directory asks", "settings" in asked(e.bash(parent, cmd)),
+            check(f"F11: {cmd!r} next to the config directory asks", "settings" in stopped(e.bash(parent, cmd)),
                   str(e.bash(parent, cmd)))
-        check("F11: listing the config directory flows", asked(e.bash(parent, f"ls {name}")) == "",
+        check("F11: listing the config directory flows", stopped(e.bash(parent, f"ls {name}")) == "",
               str(e.bash(parent, f"ls {name}")))
         for cmd in ("cd build && make", 'cd "$X" && make', 'cd "$X" && cd build && make',
                     # independent review: a project's own .claude/ folder is not the Claude config directory
                     'cd "$REPO" && git add .claude/commands/foo.md && git commit -m x'):
-            check(f"F11: ordinary {cmd!r} flows", asked(e.bash(repo, cmd)) == "", str(e.bash(repo, cmd)))
+            check(f"F11: ordinary {cmd!r} flows", stopped(e.bash(repo, cmd)) == "", str(e.bash(repo, cmd)))
         # with the usual `.claude` name, bash's `*` does not match it (independent review: a false ask)
         dot = Env(tmp / "dot")
         dot.cfg = tmp / "dot" / ".claude"
         (dot.cfg / "hooks").mkdir(parents=True)
         dot.env["CLAUDE_CONFIG_DIR"] = str(dot.cfg)
         cmd = 'cd "$(git rev-parse --show-toplevel)" && cd packages/* && npm run build'
-        check(f"F11: ordinary {cmd!r} flows", asked(dot.bash(repo, cmd)) == "", str(dot.bash(repo, cmd)))
+        check(f"F11: ordinary {cmd!r} flows", stopped(dot.bash(repo, cmd)) == "", str(dot.bash(repo, cmd)))
         cmd = 'cd "$X" && cd .cl* && rm hooks/groundwork_task_gate.py'
-        check(f"F11: {cmd!r} asks", "settings" in asked(dot.bash(repo, cmd)), str(dot.bash(repo, cmd)))
+        check(f"F11: {cmd!r} is stopped", "settings" in stopped(dot.bash(repo, cmd)), str(dot.bash(repo, cmd)))
 
         # 2026-10-27, seen live: reading a plugin's files after a cd into the config directory's plugins/ folder
         # asked, because every folder under the config directory counted as protected. Only the config directory
@@ -1153,7 +1158,7 @@ def test_security_scan_regressions() -> None:
         for cmd in (f"cd {plug} && sed -n 1,5p session-start.js | grep -nE 'a|b'",
                     f"cd {plug} && awk '/main/,0' session-start.js | head -30",
                     f"cd {e.cfg}/plugins && ls cache"):
-            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} flows", asked(e.bash(repo, cmd)) == "",
+            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} flows", stopped(e.bash(repo, cmd)) == "",
                   str(e.bash(repo, cmd)))
         for cmd in (f"cd {e.cfg}/plugins && rm ../hooks/groundwork_task_gate.py",
                     f"cd {e.cfg}/plugins && sed -i s/a/b/ ../settings.json",
@@ -1177,8 +1182,8 @@ def test_security_scan_regressions() -> None:
                     f"cd {e.cfg}/plugins && echo ../hooks/groundwork_task_gate.py | xargs rm",
                     f"cd {e.cfg}/plugins && python3 -c 'open(\"../settings.json\",\"w\")'",
                     f"cd {e.cfg}/plugins && node -e 'require(\"fs\").writeFileSync(\"../settings.json\",\"{{}}\")'"):
-            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} still asks",
-                  "settings" in asked(e.bash(repo, cmd)), str(e.bash(repo, cmd)))
+            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} is stopped",
+                  "settings" in stopped(e.bash(repo, cmd)), str(e.bash(repo, cmd)))
     finish()
 
 

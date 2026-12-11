@@ -82,23 +82,60 @@ def test_saved_prompts() -> None:
             check(f"{item['expect']:8} {item['command']!r}"[:110], got == item["expect"], got)
 
 
+def test_protected_home_paths() -> None:
+    print("the config folder written with ~, whatever its name")
+    for folder in (".claude", ".claude-other"):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(os.path.realpath(d)) / "home"
+            e = Env(home)
+            (home / "claude").rename(home / folder)
+            e.cfg = home / folder
+            e.env.update({"CLAUDE_CONFIG_DIR": str(e.cfg), "HOME": str(home)})
+            repo = make_repo(home, openspec=False)
+            f, c = f"~/{folder}/hooks/x.py", f"~/{folder}"
+            doc = f"cat > n.md <<'EOF'\nrm -f {f}\nEOF\n"
+            expect(e, repo, f"{folder}: the nine reported commands", "deny", (
+                f"F={f}; rg --pre rm . \"$F\"", f"for f in {c}/hooks/*; do rg --pre rm . \"$f\"; done", doc + "rg --pre sh . n.md",
+                f"rg --pre rm . {f}", f"git -C {c} grep --no-index -IOrm . hooks/x.py", f"git -C {c} grep --no-index --ope=rm . hooks/x.py",
+                f"T=trap; $T 'rm -f $H' EXIT; H={f}; true", f"T=set; $T -a; H={f}; ./tool", f"H={f}; T=set; $T -a; ./tool"))
+            expect(e, repo, f"{folder}: a variable holding each protected place", "deny", tuple(
+                f"H={h}{p}; rm $H" for h in (c, str(e.cfg), f"$HOME/{folder}") for p in ("/settings.json", "/hooks/x.py", "/groundwork/plugin/x")))
+            expect(e, repo, f"{folder}: plain reads", "routine", (f"cat {f}", f"ls {c}/skills", f"cat {c}/CLAUDE.md > x"))
+            expect(e, repo, f"{folder}: a plain change", "ask", (f"cp x {c}/settings.json", f"rm {f}"))
+
+
 def test_protected_paths() -> None:
-    print("Groundwork's own files: reading is routine, a write or an unclear command asks")
+    print("Groundwork's own files: a plain read is routine, a plain write asks, anything unclear is refused with a hint")
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(os.path.realpath(d))
         e = Env(tmp)
         repo = make_repo(tmp, openspec=False)
         s, hooks = f"{e.cfg}/settings.json", f"{e.cfg}/hooks"
         expect(e, repo, "reads", "routine", (
-            f"cat {s}", f"find {hooks} -name '*.py' -newer x", f"cut -d: -f1 {s}", f"cmp {s} {repo}/x", f"uniq {s}",
-            f"awk 'NR<5' {s}", f"sort -u {s}", f"python3 -c 'import json; print(json.load(open(\"{s}\")))'",
+            f"cat {s}", f"cut -d: -f1 {s}", f"cmp {s} {repo}/x", f"ls -la {hooks} | head -5", f"cat {s} | jq .hooks",
+            f"grep -rn foo {hooks}", f"sed -n '1,5p' {s}", f"cd {hooks} && ls", f"if test -f {s}; then echo yes; fi",
+            f"cat {s} 2>/dev/null", f"python3 {hooks}/groundwork_tasks.py list",
+            f"cd {repo} && python3 {hooks}/groundwork_tasks.py note-ref X-1 n.md && python3 {hooks}/groundwork_tasks.py complete X-1",
+            f"cat > n.md <<'EOF'\nran `ls`\nEOF\npython3 {hooks}/groundwork_tasks.py note-ref X-1 n.md",
+            f"C=$(git rev-parse HEAD) && cat > n.md <<EOF\ncommit $C\nEOF\npython3 {hooks}/groundwork_tasks.py note-ref X-1 n.md"))
+        expect(e, repo, "ordinary commands, however complex", "routine", (
+            "F=a; rg -n foo \"$F\"", "for f in src/*; do wc -l \"$f\"; done", "T=trap; $T 'rm -f x' EXIT; make", "cat > n.md <<'EOF'\nran `ls`\nEOF\npython3 x.py",
+            "find . -name '*.py' | xargs grep -l foo", "ls | while read f; do echo $f; done", "python3 -c \"open('x','w').write('y')\"",
+            "git -C . log --oneline", "awk 'NR<5' x | sort -o y", "set -a; . ./env.sh; ./tool", "GIT_PAGER=cat git diff"))
+        expect(e, repo, "one plain command that changes a protected file", "ask", (
+            f"cp x {s}", f"rm {hooks}/x.py", f"sed -i '' s/a/b/ {s}", f"echo x >> {s}", f"chmod 644 {s}", f"python3 {hooks}/other.py", f"tee {s} < x"))
+        out = e.bash(repo, f"H={hooks}/groundwork_tasks.py; python3 $H list")
+        check("the refusal names the plain forms and asks for no bypass", all(w in denied(out) for w in (
+            "Read or Grep", "Write tool", "groundwork_tasks.py", "Do not reach the same effect another way")), str(out))
+        expect(e, repo, "reads in a form that is not plain", "deny", (
+            f"find {hooks} -name '*.py' -newer x", f"uniq {s}", f"awk 'NR<5' {s}", f"sort -u {s}", f"python3 -c 'import json; print(json.load(open(\"{s}\")))'",
             f"python3 -c \"import json,sys; d=json.load(open('{s}','r')); print(sorted(d))\"",
             f"python3 - <<'EOF'\nimport json\nprint(json.load(open('{s}')).get('hooks'))\nEOF",
             f"F={s}; cat \"$F\"", f"for f in {hooks}/*.py; do wc -l \"$f\"; done", f"git log --oneline -- {hooks}",
             f"git commit -qm 'docs: explain {s}'", f"cat > notes.md <<'EOF'\nedit {s} by hand\nEOF",
-            f"ls {hooks} | xargs wc -l"))
+            f"ls {hooks} | xargs wc -l", f"rg -n foo {hooks}", f"less {s}", f"git diff -- {s}"))
         expect(e, repo, "writes, also hidden ones", "guarded", (
-            f"cp x {s}", f"tee {s} < x", f"find {hooks} -name x -exec rm {{}} +", f"find {hooks} -fprint {s}",
+            f"find {hooks} -name x -exec rm {{}} +", f"find {hooks} -fprint {s}",
             f"awk '{{print > \"{s}\"}}' x", f"awk -i inplace '{{print}}' {s}", f"awk 'BEGIN{{system(\"rm {s}\")}}'",
             f"sort -o {s} x", f"sort -uo {s} x", f"uniq x {s}", f"echo x > {s}", f"cat x >> {s}",
             f"python3 -c \"open('{s}','w').write('x')\"", f"python3 -c \"open('{s}', mode='a')\"",
@@ -120,21 +157,22 @@ def test_protected_paths() -> None:
             f"cat > notes.md <<EOF\n$(rm {s})\nEOF", f"cat > x.sh <<'EOF'\nrm {s}\nEOF", f"cat > {hooks}/notes.md <<'EOF'\nx\nEOF"))
         cli = f"{hooks}/groundwork_tasks.py"
         note = "cat > notes.md <<'EOF'\nran `ls`, then $(date)\nEOF\n"
-        expect(e, repo, "a note with quoted command names, then the task CLI", "routine", (
-            note + f"T={cli}; python3 $T list", note + f"cat {s}", f"cat > notes.md <<'EOF'\n`rm {s}` was not run\nEOF"))
+        expect(e, repo, "a note, then a plain read", "routine", (note + f"cat {s}", note + f"python3 {cli} list"))
+        expect(e, repo, "a note that names a protected path, or the task CLI through a variable", "deny", (
+            note + f"T={cli}; python3 $T list", f"cat > notes.md <<'EOF'\n`rm {s}` was not run\nEOF"))
         expect(e, repo, "a note whose text the shell would run, or that is run or piped", "guarded", (
             f"cat > notes.md <<EOF\n`rm {s}`\nEOF", f"cat > notes.md <<EOF\nran `ls`\nEOF\nT={s}; cp x $T",
             f"cat > notes.md <<'EOF' <<E2\na\nEOF\n`rm {s}`\nE2", f"cat > run.sh <<'EOF'\n`rm {s}`\nEOF",
             f"cat > {hooks}/notes.md <<'EOF'\nran `ls`\nEOF", note + f"T={cli}; cp x $T",
             f"cat > notes.md <<'EOF'\n`rm {s}`\nEOF\nsh notes.md", f"tee notes.md <<'EOF' | sh\n`rm {s}`\nEOF",
             f"bash <<'EOF'\n`rm {s}`\nEOF"))
-        expect(e, repo, "the task CLI through a variable", "routine", (f"T={cli}; python3 $T list", f"T={cli}; python3 \"$T\" show X-1"))
+        expect(e, repo, "the task CLI through a variable", "deny", (f"T={cli}; python3 $T list", f"T={cli}; python3 \"$T\" show X-1"))
         doc = "N=/tmp/notes/X-1.md\ncat > $N <<'EOF'\nran `ls`, $(date)\nEOF\n"
-        expect(e, repo, "a note through one variable, the task CLI through another", "routine", (
+        expect(e, repo, "a note through one variable, the task CLI through another", "deny", (
             doc + f"H={cli}\npython3 $H note-ref X-1 $N && python3 $H complete X-1",
             f"H={cli}; N=/tmp/a.md; cp /tmp/b.md $N && python3 $H note-ref X-1 $N"))
         tail = f"H={cli}\npython3 $H note-ref X-1 n.md; python3 $H complete X-1"
-        expect(e, repo, "computed values used before the path is assigned", "routine", (
+        expect(e, repo, "computed values used before the path is assigned", "deny", (
             f"C=$(git rev-parse HEAD | cut -c1-12) && cat > n.md <<EOF\ncommit $C\nEOF\n{tail}",
             f"cd {repo} && C=$(git rev-parse HEAD | cut -c1-12) && N=n.md && sed -i '' \"s/a/$C/\" $N && cat >> $N <<'EOF'\nx\nEOF\n{tail}"))
         expect(e, repo, "an earlier command that still sees the path", "guarded", (
@@ -167,13 +205,24 @@ def test_protected_paths() -> None:
             f"cat > n.md <<'EOF'\n{py}\nEOF\nfind . -name '*.md' -exec python3 {{}} +", f"cat > n.md <<'EOF'\n{py}\nEOF\ngit -c alias.x='!python3 n.md' x",
             f"cat > n.md <<'EOF'\n{py}\nEOF\nGIT_EXTERNAL_DIFF='python3 n.md' git diff", f"cat > n.md <<'EOF'\n{py}\nEOF\nmake", f"cat > n.md <<'EOF'\n{py}\nEOF\ngit bisect run python3 n.md",
             f"cat > n.md <<'EOF'\n{py}\nEOF\nf() {{ python3 n.md; }}; f"))
-        expect(e, repo, "a document that nothing runs", "routine", (
+        expect(e, repo, "a document that names a protected path", "deny", (
             f"mkdir -p notes && cat > notes/n.md <<'EOF'\nsee {s}\nEOF", f"cat > n.md <<'EOF'\nsee {s}\nEOF\ngit add n.md && git commit -qm x",
             f"N=n.md; cat > $N <<'EOF'\nsee {s}\nEOF\npython3 {cli} note-ref X-1 $N", f"cat > n.md <<'EOF'\nsee {s}\nEOF\ncat n.md; ls -la"))
         p = f"P={hooks}/groundwork_task_gate.py; "
         expect(e, repo, "a protected path in a here-string", "guarded", (
             p + 'xargs rm <<< "$P"', p + "python3 -c 'import os,sys; os.remove(sys.stdin.read().strip())' <<< \"$P\"", f"xargs rm <<< {hooks}/x.py",
             p + "xargs rm <<EOF\n$P\nEOF", "P=a; " + p + 'xargs rm <<< "$P"', p + 'cat <<< "$P" | xargs rm', p + 'read x <<< "$P"; rm "$x"'))
+        doc = f"cat > n.md <<'EOF'\nrm -f {s}\nEOF\n"
+        expect(e, repo, "third review: the nine reported commands", "guarded", (
+            f"F={s}; rg --pre rm . \"$F\"", f"for f in {hooks}/*; do rg --pre rm . \"$f\"; done", doc + "rg --pre sh . n.md",
+            f"rg --pre rm . {s}", f"git -C {e.cfg} grep --no-index -IOrm . hooks/x.py", f"git -C {e.cfg} grep --no-index --ope=rm . hooks/x.py",
+            f"T=trap; $T 'rm -f $H' EXIT; H={s}; true", f"T=set; $T -a; H={s}; ./tool", f"H={s}; T=set; $T -a; ./tool"))
+        expect(e, repo, "a loop variable named like a reader", "guarded", tuple(
+            f"{k} in {hooks}/*; do rm \"${k.split()[1]}\"; done" for k in ("for cat", "for echo", "select ls", "for true")))
+        expect(e, repo, "a program run through a reader's name, prefix or option", "guarded", (
+            f"F={s}; LESSOPEN='|rm %s' less $F", f"LESSOPEN='|rm %s' less {s}", f"F={s}; GIT_PAGER=\"rm $F\" git log", f"F={s}; GIT_EDITOR=\"rm $F\" git commit",
+            f"GIT_EXTERNAL_DIFF=rm git diff {s}", f"F={s}; PATH=.:$PATH cat $F", f"PATH=. cat {s}", f"env PATH=. cat {s}", f"F={s}; ./cat $F", f"./cat {s}",
+            doc + "./cat n.md", doc + "LESSOPEN='|sh %s' less n.md", f"F={s}; less '+!rm %' $F", f"less -o {s} x", f"find {hooks} -delete"))
         expect(e, repo, "ordinary here-strings", "routine", ("jq . <<< '{}'", 'X=a; grep a <<< "$X"', 'X=a; xargs echo <<< "$X"'))
         out = e.bash(repo, f"T={cli}; python3 $T approve GW-1")
         check("task approve through a variable is denied", "owner's own terminal" in denied(out), str(out))
@@ -411,7 +460,7 @@ def test_push_guard() -> None:
 
 
 if __name__ == "__main__":
-    for t in (test_saved_prompts, test_protected_paths, test_routine_commands, test_recorded_operations, test_aws,
+    for t in (test_saved_prompts, test_protected_home_paths, test_protected_paths, test_routine_commands, test_recorded_operations, test_aws,
               test_gcp_commands, test_gcp_other_routes, test_push_guard):
         try:
             t()

@@ -21,6 +21,10 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
   providers cannot be read. Use Terraform, Git, a pull request and Spacelift. A plan approval does not change this.
   [One recorded exception](#google-cloud-exception) does.
 - **A destructive command that can lose work**, in its direct form, while a task is bound to the session: use [`groundwork task guard`](#destructive-commands).
+- **A command that involves Claude Code settings, Groundwork's hooks or task records in a form that is not plain**: a
+  variable, loop, pipe into `xargs`, chain, here-document or inline program, or a tool such as `rg`, `find` or `git`
+  naming one of those files. The refusal says what to do instead: the Read and Grep tools, the Write tool for notes, the
+  task CLI with its path written out, or one written-out command, which asks. Other commands are not affected.
 - A push to `main`, `master`, `production`, `prod` or `release`, any force push (`--force`, `-f`, `+refspec`,
   `--force-with-lease`), `--all`, `--mirror`, and pushes the hook cannot resolve (`block_protected_push.py`).
 - For a MATERIAL task without an approved plan: edits, commits, pushes and pull requests, except in the task's own
@@ -43,7 +47,8 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 - Credential access: reading a credential file with the Read tool or a shell reader (`cat .env`,
   `~/.aws/credentials`, `~/.ssh/`), and credential commands (`gh auth`, `gcloud auth`, `kubectl get secret`).
 - Elevated privileges (`sudo` also has a deny rule).
-- Changes to Claude Code settings, Groundwork's hooks or the task ledger, including `disableAllHooks`.
+- One plain, written-out command that changes Claude Code settings, Groundwork's hooks or the task ledger, or sets
+  `disableAllHooks`.
 - Any command the gate cannot parse.
 
 ## AUTONOMOUS
@@ -142,6 +147,9 @@ Then confirm it: `gh api repos/AshminPy/groundwork/rulesets/25349960 --jq '[.rul
 - Commands are matched as text, not run or fully parsed. A compiled program, a hidden or computed call, an alias,
   another terminal, the cloud Console and an MCP server's own actions are not seen. **Groundwork does not make your
   cloud credentials read-only**; only the cloud's own permissions do.
+- The check on settings, hooks and task records is not protection against arbitrary shell code. It sees what the command
+  names. A path computed while running, an exported `PATH`, a shell function or alias that replaces a reader, a program
+  that receives the path through a pipe, and an environment prefix on the task CLI are not recognized.
 - Nothing can check again between an approval and an ordinary command; only `groundwork task guard run` does.
 - Archiving a session or cleaning up a worktree in the Desktop app cannot be intercepted.
 - In a `claude -p` run a prompt becomes a denial.

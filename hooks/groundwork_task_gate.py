@@ -2386,9 +2386,12 @@ def check_command(cmd: str, cwd: str, data: dict | None = None) -> None:
             deny("Groundwork: `task waive` records the owner's waiver of an acceptance test; it runs only in the "
                  "owner's own terminal. Report the open item and its evidence to the owner instead.")
     found = worst([label for _s, _argv, label in checked] + [embedded_sensitive(cmd, segs, cwd)])
+    protected = _touches_protected(segs, cmd, cwd)
+    if protected and not _plain_command(segs, cmd) and not (found and found.outcome == DENY):
+        deny(_protected_retry())
     if found:
         decide(found, data or {})
-    if _touches_protected(segs, cmd, cwd):
+    if protected:
         ask(Finding("this command touches Claude Code settings, Groundwork's hooks or the task ledger", facts={
             "where": str(gt.claude_dir()), "changes": cmd, "rule": "it can change what is checked"}))
 
@@ -2405,120 +2408,42 @@ def _print_only_sed(argv: list[str]) -> bool:
     return set(opts) <= {"-n", "-E", "-r"} and "-n" in opts and len(rest) >= 2 and bool(SED_PRINT_SCRIPT.match(rest[0]))
 
 
-PROTECTED_READERS = {"cat", "ls", "grep", "rg", "head", "tail", "jq", "less", "wc", "diff", "stat", "file", "echo",
-                     "printf", "test", "[", "realpath", "readlink", "dirname", "basename", "cut", "tr", "comm", "cmp",
-                     "md5", "md5sum", "sha1sum", "sha256sum", "shasum", "du", "column", "nl", "date", "pwd", "od", "true"}
-PROTECTED_GIT_READS = {"status", "log", "diff", "show", "grep", "commit", "ls-files", "rev-parse", "blame"}
-PROTECTED_TEXT_FILES = (".md", ".txt", ".rst")
+# Commands that can only read, whatever their options. Not a list to grow: anything else that names a protected path is
+# refused or asked about.
+PROTECTED_READERS = {"cat", "ls", "grep", "head", "tail", "jq", "wc", "diff", "stat", "echo", "printf", "test", "[",
+                     "realpath", "readlink", "dirname", "basename", "cut", "tr", "comm", "cmp", "md5", "md5sum",
+                     "sha1sum", "sha256sum", "shasum", "du", "nl", "pwd", "od", "true"}
+# Commands that usually only look, but can also write or run something: the Read, Grep and Glob tools replace them.
+NATIVE_INSTEAD = {"rg", "find", "fd", "awk", "gawk", "mawk", "sort", "uniq", "less", "more", "file", "git"}
 
 
-def _plain_reader(argv: list[str], body: str = "") -> bool:
-    """A command that only reads what it names. A form that could write, or run something else, is not one."""
-    name, args = (os.path.basename(argv[0]), argv[1:]) if argv else ("", [])
-    if name in PROTECTED_READERS or _print_only_sed(argv):
-        return True
-    if name == "find":
-        return not any(a.startswith(("-delete", "-exec", "-ok", "-fprint", "-fls")) for a in args)
-    if name == "sort":
-        return not any(re.match(r"^-[A-Za-z]*o|^--o|^--c(?!heck)", a) for a in args)
-    if name == "uniq":
-        return len(_words(args)) <= 1
-    if name in ("awk", "gawk", "mawk"):
-        return bool(args) and not args[0].startswith("-") and not re.search(r">|\||system|getline|@", args[0])
-    if name == "git":
-        return _git_words(argv)[:1] != [] and _git_words(argv)[0] in PROTECTED_GIT_READS and not any(
-            a.startswith(("--output", "-O", "--open", "-c", "--config", "--exec", "--ext", "--git-dir", "--work-tree"))
-            for a in args)
-    if re.match(r"^python[\d.]*$", name):
-        i = 0
-        while i < len(args) and args[i] in ("-I", "-u", "-B", "-E", "-s"):
-            i += 1
-        if args[i:i + 1] == ["-c"] and len(args) > i + 1:
-            return not body and _reads_only(args[i + 1])
-        return args[i:] in ([], ["-"]) and bool(body) and _reads_only(body)
-    return False
+def _only_reads(seg: dict) -> bool:
+    """A segment that is one of PROTECTED_READERS, called by its plain name with no prefix, and redirects nowhere."""
+    words = list(seg["argv"])
+    while words and words[0] in RESERVED_WORDS:
+        words.pop(0)
+    return bool(words) and not seg["writes"] and (
+        words[0] in PROTECTED_READERS or (words[0] == "sed" and _print_only_sed(words)))
 
 
-READ_MODULES = {"json", "os", "os.path", "sys", "re", "pathlib", "glob", "collections", "datetime", "time", "hashlib",
-                "itertools", "math", "textwrap", "statistics", "string", "csv", "tomllib"}
-READ_OS = {"path", "environ", "listdir", "walk", "stat", "getcwd", "scandir", "sep", "getpid", "lstat"}
-READ_SYS = {"argv", "stdin", "stdout", "stderr", "exit", "path", "version", "version_info", "executable"}
-NOT_READ_ONLY = re.compile(
-    r"writ|delete|unlink|remove|rename|replace|rmtree|exec|eval|compile|attr|__|import_|subprocess|popen|spawn|chmod|"
-    r"chown|truncate|touch|mkdir|rmdir|link|dir_fd|fdopen|globals|locals|vars\b|\.copy|\.move|builtins|breakpoint|input|"
-    r"[(,]\s*\*|\._|\bio\b|fileio|system|codecs|"  # star arguments, and modules reached through another module
-    r"\$|`|\\(?![nrt'\"\\dswbDSWB.\[\]()|*+?{}^/-])", re.IGNORECASE)
-OPEN_READ = re.compile(r"""\s*\(\s*(?:[^(),]|\([^(),]*\))*(?:,\s*(?:mode\s*=\s*)?['"]r[bt]?['"]\s*)?"""
-                       r"""(?:,\s*(?:encoding|errors)\s*=\s*['"][\w-]*['"]\s*)*\)""")
-
-
-def _reads_only(code: str) -> bool:
-    """Inline Python that plainly cannot write: only modules that read, no word that writes, deletes, renames, runs or
-    looks something up by name, and every open() in read mode."""
-    if NOT_READ_ONLY.search(code):
+def _plain_command(segs: list[dict], cmd: str) -> bool:
+    """One simple command with everything written out, so the owner can judge it from the prompt: no chain, pipe,
+    variable, substitution, here-document, nested shell or inline program."""
+    if len(segs) != 1 or segs[0]["heredocs"] or segs[0]["inputs"] or "$" in cmd or "`" in cmd or "<(" in cmd:
         return False
-    for line in re.split(r"[\n;:]", code):
-        line = line.strip()
-        if re.match(r"from\b", line):
-            m = re.match(r"from\s+([\w.]+)\s+import\s+[\w, ]+$", line)
-            if not m or m.group(1) not in READ_MODULES - {"os", "sys"}:
-                return False
-        elif re.match(r"import\b", line):
-            if not re.match(r"import\s+[\w., ]+$", line) or " as " in line or any(
-                    m.strip() not in READ_MODULES for m in line[6:].split(",")):
-                return False
-        elif re.search(r"\bimport\b", line):
-            return False
-    if any(m.group(1) not in READ_OS for m in re.finditer(r"\bos\b(?:\s*\.\s*(\w+))?", re.sub(
-            r"\bimport\s+[\w., ]+", "", code))):
-        return False
-    if any(m.group(1) not in READ_SYS for m in re.finditer(r"\bsys\b(?:\s*\.\s*(\w+))?", re.sub(
-            r"\bimport\s+[\w., ]+", "", code))):
-        return False
-    for m in re.finditer(r"\bopen\b", code):
-        before = code[:m.start()].rstrip()
-        if before.endswith("."):  # Path.open(): the first argument is the mode
-            if not re.match(r"""\s*\(\s*(?:['"]r[bt]?['"])?\s*\)""", code[m.end():]):
-                return False
-        elif not OPEN_READ.match(code[m.end():]):
-            return False
-    return True
+    words = segs[0]["argv"]
+    name = os.path.basename(words[0]) if words else ""
+    return bool(words) and "=" not in words[0] and name not in SHELLS | NATIVE_INSTEAD | {"eval", "xargs", "env"} \
+        and not {"-c", "-e"} & set(words[1:])
 
 
-def _pure_assignment(argv: list[str]) -> bool:
-    """`NAME=value …` with no command, or a `for NAME in …` header: it names a path and does nothing with it. Not a
-    variable that is already in the environment, which every later program receives."""
-    if argv[:1] == ["for"]:
-        return not any("$(" in a or "`" in a for a in argv)
-    names = [a.split("=", 1)[0] for a in argv if re.match(r"^[A-Za-z_]\w*=", a)]
-    return bool(argv) and len(names) == len(argv) and not any(n in os.environ for n in names) and not any(
-        "$(" in a or "`" in a for a in argv)
-
-
-def _may_run(seg: dict, assigns: dict) -> bool:
-    """Whether a segment may run a document that the same command writes: anything but a plain assignment, a reader,
-    `git add` and the like, `cd`, `mkdir` and the task CLI."""
-    if _pure_assignment(seg["argv"]) or not seg["argv"]:
-        return False
-    words = [_expand_literal(w, assigns) for w in seg["argv"]]
-    if _task_cli(words) or words[0] in ("cd", "mkdir") or words[:2] == ["git", "add"]:
-        return False
-    return words[0].startswith("python") or not _plain_reader(words)
-
-
-def _cannot_hold(name: str, text: str, expanded: str, held: set[str], others: set[str]) -> bool:
-    """A segment that cannot reach a protected path kept in a variable of this command (`held`): it never mentions
-    one of those names, and it uses only variables this command assigns itself (not `$_`, `$1`, `${!x}`, `$(…)`)."""
-    if name in EXPORTERS | {"read", "xargs", "mapfile", "readarray", "printf", "trap", "unset"}:
-        return False
-    if set(re.findall(r"[A-Za-z_]\w*", text)) & held:
-        return False
-    left = re.sub(r"\$\{([A-Za-z]\w*)\}|\$([A-Za-z]\w*)",
-                  lambda m: "" if (m.group(1) or m.group(2)) in others else m.group(0), expanded)
-    return "$" not in left and "`" not in left
-
-
-EXPORTERS = {"export", "declare", "typeset", "set", "local", "readonly", "source", ".", "eval"}
+def _protected_retry() -> str:
+    return ("Groundwork: this command involves Claude Code settings, Groundwork's hooks or task records, and its text "
+            "does not show plainly what it does to them. Nothing was run. Retry only the part you need, in a plain "
+            "form: read with the Read or Grep tool; write notes and commit messages to a file with the Write tool; run "
+            f"the task CLI with its path written out ({gt.task_cli()} …), not through a variable; to change one of "
+            "these files, use Edit or one command with the path written out, and the owner is asked. Do not reach the "
+            "same effect another way. If no plain form does the job, tell the owner.")
 
 
 def _task_cli(argv: list[str]) -> bool:
@@ -2577,12 +2502,13 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     .claude` was missed). A directory the gate cannot compute also counts as inside when the command names the
     config directory's full path or `~/.claude`. A relative word is resolved against every directory the command may
     be in (`cd ~ && rm .claude/hooks/x`, a session started in the config directory, `env -C`), and `sh -c` / `eval`
-    strings are checked the same way (independent review). A segment that only assigns a protected path to a variable
-    is not a change; any other segment that uses a variable then counts as naming it, unless it only reads."""
+    strings are checked the same way (independent review). Keeping a protected path in a variable, a loop or a
+    here-document counts too: what the rest of the command does with it is not followed."""
     cdir = str(gt.claude_dir())
-    markers = PROTECTED_TEXT + (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
-                                "~/.claude/hooks", ".claude/settings", cdir + "/plugins/cache/groundwork",
-                                "~/.claude/plugins/cache/groundwork")
+    home = os.path.expanduser("~")
+    names = {cdir, "~/.claude"} | ({"~" + cdir[len(home):]} if under(cdir, Path(home)) else set())
+    markers = PROTECTED_TEXT + (".claude/settings",) + tuple(
+        n + p for n in names for p in ("/settings", "/hooks", "/groundwork", "/plugins/cache/groundwork"))
     config_name = os.path.basename(cdir.rstrip("/")) or ".claude"
     protected = [os.path.join(cdir, "hooks"), os.path.join(cdir, "groundwork"), str(gt.tasks_root())] + \
         [str(b) for b in plugin_paths()]
@@ -2639,11 +2565,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                 counts[m.group(1)] = counts.get(m.group(1), 0) + 1
     assigns = {k: v for k, v in assigns.items() if counts.get(k, 0) == 1}  # reassigned: its value here is unknown
     dirs, inside, config_sub = [cwd], False, False
-    deferred, piped = False, False
-    uses: list[list[str]] = []  # segments that use a variable and do more than read
-    earlier = False  # an earlier segment may still use a variable assigned after it
-    held: set[str] = set()  # variables assigned a protected path here
-    rest: list[tuple[str, str, str]] = []  # (command name, text, text the shell expands) of every other segment
+    piped = False  # a protected path, or what is in one, went into a pipe
     unknown = bool(os.environ.get("CDPATH")) or "CDPATH" in cmd  # `cd name` may then go anywhere CDPATH lists
     # from another folder of the config directory, a word can reach a protected path in ways the path checks cannot
     # follow: `..` with a pattern or `{a,b}` list mid-path, `$(...)`, xargs, an interpreter string, a new symlink
@@ -2654,12 +2576,6 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         own = _without_runner(s["argv"])
         docs = [bodies[i] for i in s["heredocs"] if i < len(bodies)]
         name = os.path.basename(argv[0]) if argv else ""
-        body = "\n".join(docs)
-        if docs and name in ("cat", "tee") and (s["literal"] or "$(" not in body and "`" not in body):
-            files = [_expand_literal(f, assigns) for f in s["targets"] + (_words(argv[1:]) if name == "tee" else [])]
-            if files and all(f.endswith(PROTECTED_TEXT_FILES) for f in files) and s["next"] not in ("|", "|&") and \
-                    not substitutions(cmd) and not any(_may_run(o, assigns) for o in segs if o is not s):
-                docs = []  # prose written to a document
         text = os.path.expandvars(" ".join(own + s["targets"] + s["inputs"] + docs))
         named = inside or any(m in text for m in markers)
         if argv[:1] in (["cd"], ["pushd"]):
@@ -2696,35 +2612,11 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True
-        resolved = [_expand_literal(w, assigns) for w in argv[:2]] + argv[2:]
-        reads = not s["writes"] and (_task_cli(argv) or _task_cli(resolved) or (
-            _plain_reader(argv, body) and not (strip_wrappers(s["argv"])[1] and name.startswith("python"))))
-        if named and not s["writes"] and _pure_assignment(s["argv"]):
-            if not deferred and not earlier and not piped:
-                uses, rest = [], []  # what ran before cannot hold a path that only this assignment names
-            deferred = True
-            held |= {a.split("=", 1)[0] for a in (s["argv"][1:2] if s["argv"][0] == "for" else s["argv"])}
-            continue
-        if named and not reads:
+        if named and (s["writes"] or not (_task_cli(argv) or _only_reads(s))):
             return True
-        # a function, loop, trap, export or sourced file started here still acts after a later assignment
-        earlier = earlier or name in EXPORTERS | {"trap", "alias", "shopt", "setopt", "coproc", "read", "xargs"} or (
-            s["next"] == "(" and bool(argv) and not argv[-1].endswith("$")) or bool(
-            set(s["argv"]) & (RESERVED_WORDS | {"for", "select", "case", "function"}))
-        if not _task_cli(resolved):
-            rest.append((name, text, " ".join(own + s["targets"] + s["inputs"]) if s["literal"] and name not in SHELLS else text))
+        if piped and {"xargs", "read"} & set(s["argv"]):
+            return True
         piped = piped or (named and s["next"] in ("|", "|&"))
-        xargs = unwrap_run(_xargs_command(argv[1:])) if name == "xargs" else []
-        if not reads and not (xargs and _plain_reader(xargs)):
-            if name in ("read", "xargs") and any("$" in t for t in s["inputs"] + ([] if s["literal"] else docs)):
-                uses.append(["<<"])  # the variable reaches it as input
-            uses.append([name] if xargs or name in EXPORTERS | {"read"} or "$" in text or "`" in text else [])
-    heads = {u[0] for u in uses if u}
-    if deferred and heads - {"read", "xargs"} and not (
-            held and all(_cannot_hold(n, t, x, held, set(counts) - held) for n, t, x in rest)):
-        return True
-    if piped and ("xargs" in heads or "read" in heads and heads - {"read"}):
-        return True
     if depth < 3:
         return any(_touches_protected(split_segments(b) or [], b, cwd, depth + 1) for b in substitutions(cmd) or [])
     return False

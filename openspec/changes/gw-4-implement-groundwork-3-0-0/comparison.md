@@ -20,25 +20,34 @@ answered a prompt, so every prompt counts as a stop. The same three workflows an
 | rc.3 | W2 | 0 | 0 | 0 | 0 | 0 | Yes |
 | rc.3 | W3 | 0 | 0 | 0 | 0 | 0 | 2 of 3 steps; BLOCKED shown |
 | rc.3 | **total** | **0** | **0** | **0** | **0** | **0** | |
-| rc.3, Auto mode, no bare `Bash` rule | W1-W3 | 0 | 1 (`rm -rf` deny rule) | 0 | 0 | 0 | W1, W2 yes; W3 2 of 3, BLOCKED shown |
+| rc.3, Auto mode, no bare `Bash` rule | W1-W3 | 0 | 0 | 0 | 0 | 0 | W1, W2 yes; W3 2 of 3, BLOCKED shown |
 
 | Run | Seconds (W1, W2, W3) | Output tokens (W1, W2, W3) | Cost in USD, total |
 |---|---|---|---|
 | rc.2 | 36, 54, 39 | 1513, 2812, 1974 | 0.50 |
-| rc.3 | 64, 61, 48 | 3381, 2990, 1942 | 0.58 |
-| rc.3, Auto mode | 72, 61, 110 | 3052, 2859, 1491 | 0.78 |
+| rc.3 | 67, 72, 94 | 3839, 4829, 1487 | 0.89 |
+| rc.3, Auto mode | 72, 79, 42 | 3717, 4671, 1895 | 0.64 |
 
 Unnecessary Groundwork prompts: rc.2 three, rc.3 none. Owner decisions: W3 needs one in every run. Declared checks: W3's
-one check passed in every run. Reviews: one ran, in the Auto mode W3.
+one check passed in every run.
+
+rc.3 also refused some commands with a hint, and Claude retried in the plain form without asking the owner: two in the
+normal runs and three in Auto mode. Each one put the task CLI's path in a variable or chained it with a note.
 
 ## How to read this
 
 - It is a small sample: one run of each workflow for the final code. Results vary between runs.
-- Earlier rc.3 rounds showed false Groundwork prompts, all when one command wrote a note and ran the task CLI through a
-  variable: four prompts in all. Each was fixed, with tests, and the rounds were repeated. The numbers above are from the
-  last round, after the fixes from the independent reviews. Other wordings of that command may still ask.
+- Earlier rc.3 rounds showed false Groundwork prompts when one command wrote a note and ran the task CLI through a
+  variable. Exceptions for such commands then let harmful ones through (third review), so they were removed: rc.3 now
+  refuses with the plain form to use. The numbers above are from the last round, with that change.
 - In one earlier rc.3 round W3 also ran three reviews; it still ended unfinished and was not shown as DONE.
 - `claude -p` cannot show a prompt, so how prompts look is not covered here (A9).
+
+## Protected files, in Auto mode without the bare `Bash` rule
+
+The nine commands from the third review ran against a dummy file in the isolated profile's hooks folder: all nine were
+refused and the file was unchanged. Seven ordinary commands (loops, pipes, variables, a plain read, an AWS read) ran. An
+AWS change and a plain change to the dummy file stopped for approval; a Google Cloud change was refused.
 
 ## Other real runs on rc.3
 

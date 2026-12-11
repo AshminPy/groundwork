@@ -4,11 +4,15 @@
 For each command Groundwork SHALL return no decision (routine), `ask` or `deny`. It SHALL NOT return `allow` or `defer`. Whether an operation makes evidence stale SHALL be decided separately from whether it needs approval.
 
 #### Scenario: Routine command
-- **WHEN** Claude runs `claude --version`, `claude plugin validate .` or reads a file under `~/.claude`
+- **WHEN** Claude runs `claude --version`, `claude plugin validate .` or reads a file under `~/.claude` with a plain reader
 - **THEN** Groundwork returns no decision and no evidence becomes stale
 
 #### Scenario: Hidden write
-- **WHEN** a nested shell, variable, here-document or inline program writes Claude Code settings
+- **WHEN** a nested shell, variable, here-document or inline program involves Claude Code settings, Groundwork's hooks or task records
+- **THEN** Groundwork refuses it and names the plain form to use
+
+#### Scenario: Plain change
+- **WHEN** one written-out command changes Claude Code settings, Groundwork's hooks or task records
 - **THEN** Groundwork asks
 
 ### Requirement: AWS is read-only by default

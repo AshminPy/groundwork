@@ -14,6 +14,7 @@ Approved 2026-12-10. They are part of the plan and take precedence over older wo
 | 3 | No bypass of a required backup; a narrow runner | Destructive operations, A4 |
 | 4 | Conservative evidence when dependencies are uncertain | Evidence and review, A5 |
 | 5 | Repository isolation cannot bypass task authorization | Approval and tasks, A12 |
+| 7 | 2026-12-11, after the third review: no exceptions for complex commands that involve protected settings, hooks or task records. Refuse them with an actionable reason; no parser growth and no list of dangerous flags | Routine corrections |
 | 6 | Measure every interruption; show unattended work and truthful tracking | tasks.md A1, A13 |
 
 Standing limit: nothing is added to the parser, authorization or architecture beyond what these need; a native limit is documented instead.
@@ -50,8 +51,8 @@ Routine corrections:
 | Today asks or refuses | Rule in rc.3 |
 |---|---|
 | any `claude` command | routine: `--version`, `--help`, `doctor`, `plugin list/validate/test`. `claude -p` and the rest still ask |
-| naming `~/.claude` paths | ask only for a write, or when a write cannot be ruled out; more plain readers; inline Python naming a protected path asks if it contains any write, delete, rename or subprocess call |
-| the task CLI through a variable | resolved, as already done for command names |
+| naming `~/.claude` paths | routine: a short list of plain readers, and the task CLI with its path written out. One written-out command that changes a protected file asks. Anything else is refused with the plain form to use instead (correction 7) |
+| the task CLI through a variable | refused with the written-out form (correction 7) |
 | `gcloud run jobs list` | the verb is read by position, not any word |
 | `gcloud auth list`, `gh auth status` | routine; commands that print a token still ask |
 | a long command whose text mentions push | here-document text given to a plain file writer is not scanned as commands; everything else stays refused |

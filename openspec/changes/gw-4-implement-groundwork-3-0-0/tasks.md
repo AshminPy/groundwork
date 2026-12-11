@@ -42,7 +42,7 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 ## 9. Validation and delivery
 - [x] 9.1 RC2 against RC3 comparison: same model, effort and inputs; total interruptions by source
 - [x] 9.1a Auto mode without the bare `Bash` rule, isolated profile; write down the live settings change for separate approval, change nothing
-- [ ] 9.2 One full independent review; fixes get a delta review
+- [x] 9.2 One full independent review; fixes get a delta review
 - [ ] 9.3 Pull request, ready; not merged
 
 ## Verification
