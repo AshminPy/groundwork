@@ -381,7 +381,7 @@ def test_authorization_classes() -> None:
         "aws iam delete-user --user-name help": "aws iam delete-user",
         # review 4: a resource named `help`, or --help after `--`, is not a help request
         "kubectl -n help delete pod x": "kubectl mutation", "gcloud --project help compute instances delete x": "gcloud mutation",
-        "aws --profile help s3 rb s3://b": "an aws", "kubectl exec pod -- psql -c 'select 1' --help": "kubectl mutation",
+        "aws --profile help s3 rb s3://b": "aws s3 rb", "kubectl exec pod -- psql -c 'select 1' --help": "kubectl mutation",
     }
     wrong = {c: sens(c) for c, label in sensitive.items() if label not in (sens(c) or "")}
     check("sensitive, destructive, credential and destructive-git commands ask", not wrong, str(wrong))
@@ -603,9 +603,12 @@ def test_material_lifecycle() -> None:
               and e.task(repo, key)["status"] == "EXECUTING")
 
         # ---- sensitive action: Claude Code's own permission prompt
-        reason = asked(e.bash(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
-        check("sensitive cloud mutation asks the owner (native prompt), with a reason", "gcloud mutation" in reason
+        reason = asked(e.bash(repo, "aws ec2 terminate-instances --instance-ids i-0"))
+        check("sensitive cloud mutation asks the owner (native prompt), with a reason", "aws ec2" in reason
               and reason.startswith("Groundwork: "), reason)
+        reason = denied(e.bash(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
+        check("a GCP infrastructure change is denied, also after plan approval", "gcloud mutation" in reason
+              and "Spacelift" in reason, reason)
 
         # ---- implement + verification evidence
         (repo / "infra" / "goldengate").mkdir(parents=True)

@@ -16,7 +16,7 @@
   {"command": "shasum -a 256 HOME/.claude/hooks/groundwork_tasks.py", "expect": "routine"},
   {"command": "cmp HOME/.claude/hooks/a.py hooks/a.py; du -sh HOME/.claude/hooks", "expect": "routine"},
   {"command": "python3 -c \"import json; print(json.load(open('HOME/.claude/settings.json')).keys())\"", "expect": "routine"},
-  {"command": "S=HOME/.claude/settings.json; jq .env \"$S\"", "expect": "routine"},
+  {"command": "S=HOME/.claude/settings.json; jq .hooks \"$S\"", "expect": "routine"},
   {"command": "cp x HOME/.claude/settings.json", "expect": "ask"},
   {"command": "find HOME/.claude/hooks -name '*.py' -delete", "expect": "ask"},
   {"command": "sed -i '' s/a/b/ HOME/.claude/settings.json", "expect": "ask"},

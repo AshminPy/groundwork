@@ -7,15 +7,15 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [ ] 1.2 Run the comparison workflows on RC2 in an isolated profile and save the numbers: every interruption by source (Groundwork, the owner's rules, Claude Code, questions, plan approvals), and where it stopped unattended
 
 ## 2. Commands and evidence invalidation
-- [ ] 2.1 `Finding` in place of the label; verify: existing gate tests keep their outcomes
-- [ ] 2.2 Routine corrections; verify: the saved prompts; negatives: `claude -p`, a write to settings, a write hidden in inline Python, `bash -c`, a variable and a here-document still ask; a real protected push in a long command is still refused
-- [ ] 2.3 Operations recorded by effect; verify: `claude --version` and a scratch delete leave evidence current, a cloud change does not
+- [x] 2.1 `Finding` in place of the label; verify: existing gate tests keep their outcomes
+- [x] 2.2 Routine corrections; verify: the saved prompts; negatives: `claude -p`, a write to settings, a write hidden in inline Python, `bash -c`, a variable and a here-document still ask; a real protected push in a long command is still refused
+- [x] 2.3 Operations recorded by effect; verify: `claude --version` and a scratch delete leave evidence current, a cloud change does not
 
 ## 3. Cloud and destructive policy
-- [ ] 3.1 AWS data file and generator; verify: read, write, unknown, secret-returning, state-changing read, profile and region flags before the service, wrapped forms
-- [ ] 3.2 GCP table and the recorded exception; verify: Claude cannot record one; used once; a different command is refused; plan approval does not grant one
-- [ ] 3.3 GCP API, SDK and Terraform routes; AWS SDK match; Git-hosting MCP writes; verify: POST and GET, changing and reading SDK text, Google, AWS-only, mixed and unreadable Terraform folders, `-chdir`, a saved plan file, after plan approval, with one exception
-- [ ] 3.4 `task guard`; verify with throwaway repositories: target changed, added and removed after prepare; backup failure; no way to skip a required backup; unsupported or non-literal form refused; ignored and untracked files; reused ID; `worktree prune` with two dead records; unsaved work; scenarios U1-U5 and S1-S4
+- [x] 3.1 AWS data file and generator; verify: read, write, unknown, secret-returning, state-changing read, profile and region flags before the service, wrapped forms
+- [x] 3.2 GCP table and the recorded exception; verify: Claude cannot record one; used once; a different command is refused; plan approval does not grant one
+- [x] 3.3 GCP API, SDK and Terraform routes; AWS SDK match; Git-hosting MCP writes; verify: POST and GET, changing and reading SDK text, Google, AWS-only, mixed and unreadable Terraform folders, `-chdir`, a saved plan file, after plan approval, with one exception
+- [x] 3.4 `task guard`; verify with throwaway repositories: target changed, added and removed after prepare; backup failure; no way to skip a required backup; unsupported or non-literal form refused; ignored and untracked files; reused ID; `worktree prune` with two dead records; unsaved work; scenarios U1-U5 and S1-S4
 
 ## 4. Prompts and approval continuity
 - [ ] 4.1 Explained prompts; verify: UNKNOWN fields, redaction, length

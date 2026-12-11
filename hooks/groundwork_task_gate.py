@@ -37,7 +37,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # A missing or broken sibling module is an exception here, so the hook fails: Claude Code blocks the PreToolUse call
 # (its entry has onFailure "block") and reports the failure on the other events.
+import groundwork_destructive as destructive  # noqa: E402
+import groundwork_operations as ops_policy  # noqa: E402
 import groundwork_tasks as gt  # noqa: E402
+from groundwork_operations import DENY, EXTERNAL, LOCAL, NO_EFFECT, Finding, worst  # noqa: E402
 from require_material_review import parse_review_result  # noqa: E402
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -56,11 +59,6 @@ ALWAYS_RO = {"ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", 
              "dirname", "realpath", "readlink", "sort", "uniq", "cut", "tr", "diff", "cmp", "md5sum", "sha1sum",
              "sha256sum", "shasum", "jq", "test", "[", "true", "false", "printenv", "column", "nl", "ps", "uptime",
              "nproc", "free", "cd", "comm", "fold", "fmt", "rev", "seq"}
-GCLOUD_WRITE = {"create", "delete", "update", "patch", "set", "deploy", "start", "stop", "reset", "resize", "ssh",
-                "scp", "import", "export", "move", "apply", "enable", "disable", "attach-disk", "detach-disk",
-                "rollback", "undelete", "suspend", "resume", "replace", "submit", "run", "execute", "cancel",
-                "set-iam-policy", "add-iam-policy-binding", "remove-iam-policy-binding", "print-access-token",
-                "activate-service-account", "login", "revoke"}
 KUBECTL_WRITE = {"apply", "create", "delete", "replace", "patch", "scale", "rollout", "drain", "cordon", "uncordon",
                  "edit", "set", "label", "annotate", "taint", "expose", "run", "exec", "cp", "autoscale",
                  "attach", "port-forward", "debug"}
@@ -274,7 +272,7 @@ def _command_position(prefix: str) -> bool:
 
 
 def _prepare_command(cmd: str) -> tuple[str, list[str], list[str]] | None:
-    """Quote-aware pass before shlex, matching bash where it matters to the gate. Returns (text, here-doc bodies,
+    r"""Quote-aware pass before shlex, matching bash where it matters to the gate. Returns (text, here-doc bodies,
     command-substitution bodies); the substitutions are what bash would run (see substitutions()).
     - quoted or escaped operator characters are literal (encoded, see _ENCODED); `\⏎` is a line continuation;
     - a `#` that starts a word begins a comment, removed up to (not including) the newline; elsewhere (`a#b`,
@@ -644,24 +642,164 @@ ELEVATORS = {"sudo", "doas", "su", "pkexec"}
 HELP_CLIS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "docker", "oc"}
 
 
-def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | None = None) -> str | None:
-    """A label when the command needs the user's authorization: it changes cloud, cluster, production or data
-    systems, deletes outside the working tree, discards Git history or work, handles credentials, runs with elevated
-    privileges, or runs commands Groundwork cannot see; else None."""
+def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | None = None) -> Finding | None:
+    """A Finding when the command needs the user's authorization or is refused: it changes cloud, cluster, production
+    or data systems, deletes outside the working tree, discards Git history or work, handles credentials, runs with
+    elevated privileges, or runs commands Groundwork cannot see; else None (routine)."""
+    found = _segment_label(argv, cwd, depth, base)
+    if found is not None and not isinstance(found, Finding):
+        found = _finding(found, argv, cwd, base)
+    if (found is None or found.outcome != DENY) and _guarded(argv, cwd, found):
+        found = (found or Finding("a destructive command", None, NO_EFFECT)).copy(guard=True)
+    return found
+
+
+def _guarded(argv: list[str], cwd: str, found: Finding | None) -> bool:
+    """Whether `groundwork task guard` handles this command. A recursive delete: one that asks today, or one inside
+    a repository that removes files Git does not have."""
+    u = unwrap_run(argv)
+    form = destructive.form(u)
+    if form is None:
+        return False
+    if form[0] != "rm":
+        return True
+    if found is not None:
+        return found.startswith("a recursive delete")
+    paths = [os.path.normpath(os.path.join(cwd, w)) for w in form[2]]
+    return not all(p.startswith(TEMP_DIRS) for p in paths) and any(destructive.unsaved_in(p) for p in paths)
+
+
+def _finding(label: str, argv: list[str], cwd: str, base: str | None) -> Finding:
+    """The Finding for a plain label: which evidence the operation can affect, and where."""
+    if _credential_read(label):
+        return Finding(label, effect=NO_EFFECT)
+    u = unwrap_run(argv)
+    args = u[1:]
+    found = _placed(label, u, args, cwd, base)
+    found.facts = {"action": " ".join(u), "where": cwd, "rule": "Groundwork confirms this kind of command",
+                   **_cluster(os.path.basename(u[0]) if u else "", args)}
+    return found
+
+
+def _cluster(name: str, args: list[str]) -> dict:
+    """Where a cluster command acts: the context and namespace it names."""
+    if name not in ("kubectl", "helm", "oc"):
+        return {}
+    named = {n: next((a.split("=", 1)[1] if "=" in a else (args[i + 1] if i + 1 < len(args) else "")
+                      for i, a in enumerate(args) if a.split("=", 1)[0] in flags), "") or ops_policy.UNKNOWN
+             for n, flags in (("context", ("--context", "--kube-context")), ("namespace", ("-n", "--namespace")))}
+    return {"where": f"cluster context {named['context']}, namespace {named['namespace']}", "changes": " ".join(args)}
+
+
+def _placed(label: str, u: list[str], args: list[str], cwd: str, base: str | None) -> Finding:
+    if label.startswith("git "):
+        argv = u
+        target = _git_dir_flag(argv, cwd)
+        known = base != "" and not ops_policy.computed(target) and not any(
+            a.startswith(("--git-dir", "--work-tree")) for a in args)
+        return Finding(label, effect=LOCAL, paths=(target,) if known else ())
+    if label.startswith("a recursive delete") and u and os.path.basename(u[0]) == "rm":
+        words = [os.path.expanduser(w) for w in _words(args)]
+        known = base != "" and not any(ops_policy.computed(w) for w in words)
+        return Finding(label, effect=LOCAL, paths=tuple(os.path.normpath(os.path.join(cwd, w)) for w in words)
+                       if known else ())
+    if label.startswith("a recursive delete"):
+        return Finding(label, effect=LOCAL)
+    return Finding(label)
+
+
+def _guard_run(argv: list[str]) -> Finding | None:
+    """`groundwork task guard run KEY ID`, however the CLI is named: the one prompt of a guarded command."""
+    for i in range(len(argv) - 3):
+        if argv[i:i + 2] == ["guard", "run"]:
+            rec = destructive.load(gt.tasks_root(), argv[i + 3])
+            if rec is None:
+                return Finding("a guarded destructive command that is not prepared", effect=LOCAL)
+            return Finding("a guarded destructive command", effect=EXTERNAL if rec.get("external") else LOCAL,
+                           paths=(rec["where"],) if rec["kind"] != "rm" else tuple(rec["targets"]),
+                           facts={**destructive.shown(rec), "guard": rec["id"]})
+    return None
+
+
+CLAUDE_INFO = (["--version"], ["-v"], ["--help"], ["-h"], ["doctor"])
+
+
+def _claude_routine(args: list[str]) -> bool:
+    """`claude` commands that only report, or check a plugin's files; every other form starts a session or changes
+    the installation."""
+    if args in CLAUDE_INFO or (args[:1] in (["plugin"], ["plugins"]) and args[1:2] in (["list"], ["validate"], ["test"])):
+        return True
+    return len(args) > 1 and args[-1] in ("--help", "-h") and all(re.match(r"^[a-z-]*[a-z]$", a) for a in args[:-1])
+
+
+INTERPRETER_RE = re.compile(r"^(?:python[\d.]*|node|nodejs)$")
+
+
+def _program(argv: list[str], cwd: str) -> Finding | None:
+    """The cloud policy for a Python or Node program given inline (`-c`, `-e`) or as a file that can be read."""
+    name, args = os.path.basename(argv[0]), argv[1:]
+    script = argv[0] if "/" in argv[0] else ""
+    if INTERPRETER_RE.match(name):
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            flag = args[i]
+            if flag in ("-c", "-e", "-p", "--eval", "--print"):
+                return ops_policy.program(args[i + 1] if i + 1 < len(args) else "")
+            inline = re.match(r"^-[A-Za-z]*c(.*)$", flag, re.DOTALL) if name.startswith("python") else None
+            if inline:
+                return ops_policy.program(inline.group(1) or (args[i + 1] if i + 1 < len(args) else ""))
+            i += 2 if flag in ("-W", "-X", "-r", "--require", "--import", "--loader") else 1
+            if flag == "-m":
+                return None
+        script = args[i] if i < len(args) else ""
+    if not script:
+        return None
+    path = os.path.join(cwd, os.path.expanduser(script))
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > 500_000:
+            return None
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return None
+    if script == argv[0] and not re.match(r"#!.*\b(?:python|node)", text):
+        return None
+    found = ops_policy.program(text)
+    return found.within(f" ({script})") if found else None
+
+
+CLOUD_PROGRAMS = {"aws", "gcloud", "gsutil", "bq", "spacectl"} | ops_policy.HTTP_CLIENTS | ops_policy.TERRAFORM
+
+
+def _segment_label(argv: list[str], cwd: str, depth: int, base: str | None) -> Finding | str | None:
     if argv and os.path.basename(argv[0]) == "command" and argv[1:2] in (["-v"], ["-V"]):
         return None  # `command -v sudo` only looks the command up (found by review)
     unwrapped = unwrap_run(argv)
     for w in argv[:len(argv) - len(unwrapped) + 1] if argv else []:  # the wrapper chain and the command itself
         if os.path.basename(w) in ELEVATORS:
             return f"a command run with elevated privileges ({os.path.basename(w)})"
+    lead = argv[:len(argv) - len(unwrapped)]
     argv = unwrapped
     if not argv:
         return None
+    pending = _guard_run(argv)
+    if pending:
+        return pending
     name, args = os.path.basename(argv[0]), argv[1:]
     words = _words(args)
+    own = args[:args.index("--")] if "--" in args else args  # after `--` the words belong to another program
+    helps = name in HELP_CLIS and (any(a in ("--help", "-help") for a in own) or own[:1] == ["help"] or (
+        name == "aws" and len(own) >= 2 and own[-1] == "help" and not own[-2].startswith("-")))
+    cloud = None
+    if name in CLOUD_PROGRAMS and not helps:
+        before = dict(a.split("=", 1) for a in lead if re.match(r"^[A-Za-z_]\w*=", a))
+        cloud = ops_policy.command(name, args, cwd, base, before)
+        if cloud and cloud.outcome == DENY:
+            return cloud
     found = _credential_access(name, words, args)
     if found:
         return found
+    if cloud:
+        return cloud
     if "`" in argv[0]:
         return "a command whose name comes from a command substitution (it cannot be checked)"
     if name == "eval":
@@ -684,7 +822,10 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
             return "commands piped into a shell (they cannot be checked)"
         return _script_sensitive(words[0], cwd, depth, sourced=True, base=base)
     if name == "claude":
-        return "a nested Claude Code session"
+        return None if _claude_routine(args) else "a nested Claude Code session"
+    found = _program(argv, cwd)
+    if found:
+        return found
     if name == "find" and depth < MAX_DEPTH:
         k0 = 0
         while k0 < len(args) and (args[k0] in ("-H", "-L", "-P") or re.match(r"^-O\d$", args[k0]) or args[k0] == "-D"):
@@ -702,7 +843,7 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
                     found = segment_sensitive([w for w in rest[:end] if w != "{}"] + [os.path.join(r, "{}") for r in roots],
                                               cwd, depth + 1, base)
                 if found:
-                    return f"{found} (run by find {flag})"
+                    return found.within(f" (run by find {flag})")
     if "/" in argv[0] or argv[0].endswith(".sh"):
         found = _script_sensitive(argv[0], cwd, depth, base=base)
         if found:
@@ -713,36 +854,15 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
         if rest and os.path.basename(rest[0]) in SHELLS | {"eval"}:
             return "commands built by xargs for a shell (they cannot be checked)"
         return segment_sensitive(raw, cwd, depth + 1, base) if rest and depth < MAX_DEPTH else None
-    own = args[:args.index("--")] if "--" in args else args  # after `--` the words belong to another program
-    if name in HELP_CLIS and (any(a in ("--help", "-help") for a in own) or own[:1] == ["help"]
-                              or (name == "aws" and len(own) >= 2 and own[-1] == "help" and not own[-2].startswith("-"))):
+    if helps:
         return None  # these CLIs print help and change nothing (`gcloud compute instances create --help`; live run)
-    if name == "gcloud" and any(w in GCLOUD_WRITE or w.startswith(("add-", "remove-", "set-")) for w in words):
-        return "a gcloud mutation"
     if name == "kubectl" and any(w in KUBECTL_WRITE for w in words):
         return "a kubectl mutation"
-    if name == "terraform":
-        sub = words[0] if words else ""
-        if sub in ("apply", "destroy", "import", "taint", "untaint", "force-unlock") or \
-                (sub == "state" and words[1:2] and words[1] in ("rm", "mv", "push", "replace-provider")) or \
-                (sub == "workspace" and words[1:2] and words[1] in ("delete", "new")):
-            return f"terraform {sub}"
     if name == "helm" and words and words[0] in ("install", "upgrade", "uninstall", "delete", "rollback"):
         return f"helm {words[0]}"
-    if name == "aws" and len(words) >= 2:
-        if words[0] == "s3":
-            if words[1] in ("cp", "mv", "rm", "sync", "mb", "rb"):
-                return f"aws s3 {words[1]}"
-        elif not words[1].startswith(("describe", "list", "get", "wait", "help")):
-            return f"an aws {words[0]} {words[1]} call"
     if name == "az" and any(w in ("create", "delete", "update", "set", "start", "stop", "restart", "deploy", "purge",
                                   "assign", "remove", "add") for w in words):
         return "an az mutation"
-    if name == "gsutil" and words and words[0] in ("rm", "rb", "mb", "cp", "mv", "rsync", "setmeta", "acl", "iam",
-                                                   "defacl", "lifecycle"):
-        return f"gsutil {words[0]}"
-    if name == "bq" and words and words[0] in ("rm", "mk", "load", "insert", "update", "cp", "query"):
-        return f"bq {words[0]}"
     if name == "docker" and words and (words[0] in ("push", "rm", "rmi", "prune", "kill", "stop") or
                                        (words[0] == "system" and "prune" in words)):
         return f"docker {words[0]}"
@@ -801,6 +921,11 @@ CREDENTIAL_COMMANDS = {  # name -> subcommand word sequences that read, print, s
 def _credential_access(name: str, words: list[str], args: list[str]) -> str | None:
     """Reading, printing, storing or changing credentials (found as a requirement: credential-related actions need
     explicit authorization)."""
+    if (name == "gcloud" and words[:2] == ["auth", "list"]) or (
+            name == "gh" and words == ["auth", "status"] and not any(
+                a.startswith(("--show", "-t")) or re.match(r"^-[a-zA-Z]*t", a) for a in args)) or (
+            name == "aws" and args[:2] in (["configure", "list"], ["configure", "list-profiles"])):
+        return None  # account names and sign-in state, no token
     for seq in CREDENTIAL_COMMANDS.get(name, ()):
         n = len(seq)
         # A one-word sequence is the subcommand; a longer one may follow global options' values
@@ -856,7 +981,8 @@ def _git_destructive(words: list[str], args: list[str]) -> str | None:
         return "a forced or deleting git push"
     if sub == "reset" and "--hard" in args:
         return "git reset --hard (discards uncommitted work)"
-    if sub == "clean" and any(re.match(r"^-[a-zA-Z]*f", a) or a == "--force" for a in args):
+    if sub == "clean" and any(re.match(r"^-[a-zA-Z]*f", a) or a == "--force" for a in args) and not any(
+            re.match(r"^-[a-zA-Z]*n", a) or a == "--dry-run" for a in args):
         return "git clean (deletes untracked files)"
     if sub == "branch" and (any(re.match(r"^-[a-zA-Z]*D", a) for a in args) or (
             any(a == "--delete" or re.match(r"^-[a-zA-Z]*d", a) for a in args)
@@ -875,7 +1001,8 @@ def _git_destructive(words: list[str], args: list[str]) -> str | None:
     return None
 
 
-def _script_sensitive(script: str, cwd: str, depth: int, sourced: bool = False, base: str | None = None) -> str | None:
+def _script_sensitive(script: str, cwd: str, depth: int, sourced: bool = False,
+                      base: str | None = None) -> Finding | str | None:
     path = script if os.path.isabs(script) else os.path.join(cwd, script)
     try:
         if not os.path.isfile(path) or os.path.getsize(path) > 200_000:
@@ -888,7 +1015,7 @@ def _script_sensitive(script: str, cwd: str, depth: int, sourced: bool = False, 
     if depth >= MAX_DEPTH:
         return f"a deeply nested script ({script})"
     found = command_sensitive(text, cwd, depth + 1, base)
-    return f"{found} inside {script}" if found else None
+    return found.within(f" inside {script}") if found else None
 
 
 VAR_REF_RE = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
@@ -947,11 +1074,9 @@ def checked_segments(segs: list[dict], cwd: str, depth: int = 0, base: str | Non
     base = cwd if base is None else base  # the delete boundary stays the starting directory
     for s in segs:
         argv = _resolve_head(s["argv"], assigns)
-        label = None
-        for d in dirs:
-            label = segment_sensitive(argv, d, depth, base)
-            if label:
-                break
+        label = worst(segment_sensitive(argv, d, depth, base) for d in dirs)
+        if label and label.paths and len(dirs) > 1:
+            label = label.copy(paths=())
         yield s, argv, label
         target = _cd_target(argv)
         if target == "":
@@ -965,14 +1090,12 @@ def checked_segments(segs: list[dict], cwd: str, depth: int = 0, base: str | Non
                 dirs = [cwd] + dirs[-31:]  # keep the start and the newest directories
 
 
-def command_sensitive(cmd: str, cwd: str, depth: int = 0, base: str | None = None) -> str | None:
+def command_sensitive(cmd: str, cwd: str, depth: int = 0, base: str | None = None) -> Finding | None:
     segs = split_segments(cmd)
     if segs is None:
-        return "a command Groundwork could not parse"
-    for _s, _argv, label in checked_segments(segs, cwd, depth, base):
-        if label:
-            return label
-    return embedded_sensitive(cmd, segs, cwd, depth)
+        return Finding("a command Groundwork could not parse")
+    return worst([label for _s, _argv, label in checked_segments(segs, cwd, depth, base)]
+                 + [embedded_sensitive(cmd, segs, cwd, depth)])
 
 
 # Programs that can create or replace a file other than through a shell redirect.
@@ -1028,27 +1151,30 @@ HEREDOC_DATA_READERS = ALWAYS_RO | {"git", "gh", "openspec", "tee", "base64", "x
 CONTAINER_RUNNERS = {"docker", "podman", "kubectl", "oc", "nerdctl"}  # read stdin as data unless they exec/run
 
 
-def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> str | None:
+def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> Finding | None:
     """Sensitive work that is not a command word of `cmd` itself: a script written and run in the same command, or
     a sensitive command in a here-document fed to something that may run it (`bash /dev/stdin <<EOF`,
     `sudo -s <<EOF`, `while read c; do eval "$c"; done <<EOF`; found by independent review). A body that does not
     parse as commands is treated as text."""
     if _written_and_run(segs):
-        return "a script written and run in the same command (it cannot be checked before it runs; write it first, " \
-               "then run it in a separate command)"
+        return Finding("a script written and run in the same command (it cannot be checked before it runs; write it "
+                       "first, then run it in a separate command)")
     subs = substitutions(cmd)
     if subs is None:
-        return "an unclosed command substitution"
+        return Finding("an unclosed command substitution")
     if depth >= MAX_DEPTH and (subs or any(s.get("heredocs") for s in segs)):
-        return "deeply nested commands"  # only when something nested is left unchecked (found by independent review)
+        return Finding("deeply nested commands")  # only when something nested is left unchecked (found by independent review)
+    hits = []
     for body in subs:
         found = command_sensitive(body, cwd, depth + 1)
         if found:
-            return f"{found} (in a command substitution)"
+            hits.append(found.within(" (in a command substitution)"))
     bodies = heredoc_bodies(cmd)
     for s in segs:
         receiver = unwrap_run(s["argv"])
         rname = os.path.basename(receiver[0]) if receiver else ""
+        if INTERPRETER_RE.match(rname):
+            hits += [ops_policy.program(bodies[k]) for k in s.get("heredocs") or [] if k < len(bodies)]
         if not s.get("heredocs") or rname in HEREDOC_DATA_READERS or (
                 rname in CONTAINER_RUNNERS and not set(_words(receiver[1:])) & {"exec", "run", "attach", "debug"}):
             continue
@@ -1059,8 +1185,8 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
                 if split_segments(part) is not None:
                     found = command_sensitive(part, cwd, depth + 1)
                     if found:
-                        return f"{found} (in a here-document)"
-    return None
+                        hits.append(found.within(" (in a here-document)"))
+    return worst(hits)
 
 
 def _norm_tokens(cmd: str) -> list[str] | None:
@@ -1108,11 +1234,41 @@ def emit(obj) -> None:
     sys.exit(0)
 
 
+CALL: dict = {}  # the PreToolUse payload being decided, for the prompt's purpose and place
+
+
+def explained(reason: str) -> str:
+    """The prompt: what would happen, for which task, where, what changes, whether it can be undone, and which rule
+    asked. Anything the command does not say reads UNKNOWN. About 400 characters."""
+    facts = getattr(reason, "facts", {})
+    label = str(reason).rstrip(".")
+    title = ops_policy.UNKNOWN
+    try:
+        here = _bound(CALL) if CALL else None
+        title = f"{here[1]['key']} {here[1].get('title') or ''}" if here else title
+    except Exception:
+        pass
+    action = str(facts.get("action") or "")
+    if action and action not in label:
+        label = f"{label}: {action}"
+    home = os.path.expanduser("~")
+    fields = [label, title] + [str(facts.get(f) or ops_policy.UNKNOWN) for f in ("where", "changes", "undo")] + [
+        str(facts.get("rule") or "it needs your OK")]
+    fields = [" ".join(f.replace(home + "/", "~/").split()) for f in fields]
+    safe = gt.redact("\n".join(fields)).split("\n")
+    if len(safe) != len(fields):  # the redaction patterns could not be loaded: show only the kind of command
+        safe = [str(reason).split(":")[0].split("(")[0]] + [ops_policy.UNKNOWN] * 4 + ["it needs your OK"]
+    label, title, where, changes, undo, rule = (
+        gt.clip(f, n) or ops_policy.UNKNOWN for f, n in zip(safe, (170, 50, 70, 90, 110, 60)))
+    return (f"Groundwork: {label}. Purpose: {title}\nWhere: {where} | Changes: {changes}\n"
+            f"Undo: {undo} | Why asked: {rule}")
+
+
 def ask(reason: str) -> None:
     """Claude Code's own permission prompt: the user authorizes or declines (in a -p run with no one to answer, the
-    call is denied and Claude reads the reason)."""
+    call is denied and Claude reads the reason). `reason` may be a Finding."""
     emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                                 "permissionDecisionReason": "Groundwork: " + reason}})
+                                 "permissionDecisionReason": explained(reason)}})
 
 
 def deny(reason: str) -> None:
@@ -2085,9 +2241,13 @@ def check_file(tool: str, path: str, cwd: str) -> None:
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
                                or any(under(path, b) for b in plugin_paths())
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
-        ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).")
+        ask(Finding("this edits Claude Code settings or Groundwork's hooks", facts={
+            "where": path, "changes": f"the file, with {tool}", "rule": "it can change what is checked"}))
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
-        ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).")
+        reads = tool in READ_TOOLS
+        ask(Finding(f"this {'reads' if reads else 'changes'} a credential file ({os.path.basename(path)})", facts={
+            "where": path, "changes": "nothing" if reads else f"the file, with {tool}",
+            "undo": "what is read stays in the transcript" if reads else "", "rule": "credentials are confirmed"}))
 
 
 PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "groundwork/tasks")
@@ -2098,26 +2258,54 @@ GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title
                   "-T", "--template", "--recover"}
 
 
-def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
+def _bound(data: dict) -> tuple[str, dict] | None:
+    root = gt.repo_root(data.get("cwd") or os.getcwd())
+    task = gt.bound_task(root, str(data.get("session_id") or ""), str(data.get("agent_id") or "")) if root else None
+    return (root, task) if task else None
+
+
+def decide(found: Finding, data: dict) -> None:
+    """Ask or refuse, as the Finding says."""
+    if found.outcome == DENY:
+        if found.hint == ops_policy.TERRAFORM_ROUTE and data.get("tool_name") in COMMAND_TOOLS:
+            here = _bound(data)
+            command = str((data.get("tool_input") or {}).get("command") or "")
+            if here and gt.take_exception(here[0], here[1]["key"], command, data.get("cwd") or os.getcwd()):
+                ask(found.copy(f"GCP EXCEPTION recorded by the owner, used once: {found}"))
+        deny(f"Groundwork: {found}. {found.hint}".rstrip())
+    if found.guard:
+        here = _bound(data)
+        if here:
+            deny(f"Groundwork: {found} runs through the guard, which fixes the targets, backs up anything that exists "
+                 f"only here and asks once. Prepare it (no prompt): {gt.task_cli()} guard prepare {here[1]['key']} -- "
+                 "<the command, on its own>; then run the `guard run` command it prints.")
+    if found.outcome is None:
+        return
+    if found.facts.get("guard"):
+        destructive.mark_asked(gt.tasks_root(), found.facts["guard"])
+    ask(found)
+
+
+def check_command(cmd: str, cwd: str, data: dict | None = None) -> None:
     segs = split_segments(cmd)
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
-    for s in segs:
-        inner = unwrap_run(s["argv"])
-        if any(_task_cli(a) and "approve" in a[1:4] for a in (s["argv"], inner)):
+    assigns = _literal_assignments(segs)
+    checked = list(checked_segments(segs, cwd))
+    for s, argv, _label in checked:
+        forms = [s["argv"], unwrap_run(s["argv"]), [_expand_literal(w, assigns) for w in unwrap_run(argv)]]
+        if any(_task_cli(a) and "approve" in a[1:4] for a in forms):
             deny("Groundwork: `task approve` records the owner's approval; it runs only in the owner's own terminal. "
                  "Present the plan with ExitPlanMode and wait for the owner's answer.")
-        if any(_task_cli(a) and "waive" in a[1:4] for a in (s["argv"], inner)):
+        if any(_task_cli(a) and "waive" in a[1:4] for a in forms):
             deny("Groundwork: `task waive` records the owner's waiver of an acceptance test; it runs only in the "
                  "owner's own terminal. Report the open item and its evidence to the owner instead.")
-    for _s, _argv, label in checked_segments(segs, cwd):
-        if label:
-            ask(f"{label}.")
-    label = embedded_sensitive(cmd, segs, cwd)
-    if label:
-        ask(f"{label}.")
+    found = worst([label for _s, _argv, label in checked] + [embedded_sensitive(cmd, segs, cwd)])
+    if found:
+        decide(found, data or {})
     if _touches_protected(segs, cmd, cwd):
-        ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.")
+        ask(Finding("this command touches Claude Code settings, Groundwork's hooks or the task ledger", facts={
+            "where": str(gt.claude_dir()), "changes": cmd, "rule": "it can change what is checked"}))
 
 
 SED_PRINT_SCRIPT = re.compile(r"^(?:\d+|\$)(?:,(?:\d+|\$))?p$|^/[^/;{}]*/p$")
@@ -2133,7 +2321,95 @@ def _print_only_sed(argv: list[str]) -> bool:
 
 
 PROTECTED_READERS = {"cat", "ls", "grep", "rg", "head", "tail", "jq", "less", "wc", "diff", "stat", "file", "echo",
-                     "printf", "test", "[", "realpath", "readlink", "dirname", "basename"}
+                     "printf", "test", "[", "realpath", "readlink", "dirname", "basename", "cut", "tr", "comm", "cmp",
+                     "md5", "md5sum", "sha1sum", "sha256sum", "shasum", "du", "column", "nl", "date", "pwd", "od", "true"}
+PROTECTED_GIT_READS = {"status", "log", "diff", "show", "grep", "commit", "ls-files", "rev-parse", "blame"}
+PROTECTED_TEXT_FILES = (".md", ".txt", ".rst")
+
+
+def _plain_reader(argv: list[str], body: str = "") -> bool:
+    """A command that only reads what it names. A form that could write, or run something else, is not one."""
+    name, args = (os.path.basename(argv[0]), argv[1:]) if argv else ("", [])
+    if name in PROTECTED_READERS or _print_only_sed(argv):
+        return True
+    if name == "find":
+        return not any(a.startswith(("-delete", "-exec", "-ok", "-fprint", "-fls")) for a in args)
+    if name == "sort":
+        return not any(re.match(r"^-[A-Za-z]*o|^--o|^--c(?!heck)", a) for a in args)
+    if name == "uniq":
+        return len(_words(args)) <= 1
+    if name in ("awk", "gawk", "mawk"):
+        return bool(args) and not args[0].startswith("-") and not re.search(r">|\||system|getline|@", args[0])
+    if name == "git":
+        return _git_words(argv)[:1] != [] and _git_words(argv)[0] in PROTECTED_GIT_READS and not any(
+            a.startswith(("--output", "-O", "--open", "-c", "--config", "--exec", "--ext", "--git-dir", "--work-tree"))
+            for a in args)
+    if re.match(r"^python[\d.]*$", name):
+        i = 0
+        while i < len(args) and args[i] in ("-I", "-u", "-B", "-E", "-s"):
+            i += 1
+        if args[i:i + 1] == ["-c"] and len(args) > i + 1:
+            return not body and _reads_only(args[i + 1])
+        return args[i:] in ([], ["-"]) and bool(body) and _reads_only(body)
+    return False
+
+
+READ_MODULES = {"json", "os", "os.path", "sys", "re", "pathlib", "glob", "collections", "datetime", "time", "hashlib",
+                "itertools", "math", "textwrap", "statistics", "string", "csv", "tomllib"}
+READ_OS = {"path", "environ", "listdir", "walk", "stat", "getcwd", "scandir", "sep", "getpid", "lstat"}
+READ_SYS = {"argv", "stdin", "stdout", "stderr", "exit", "path", "version", "version_info", "executable"}
+NOT_READ_ONLY = re.compile(
+    r"writ|delete|unlink|remove|rename|replace|rmtree|exec|eval|compile|attr|__|import_|subprocess|popen|spawn|chmod|"
+    r"chown|truncate|touch|mkdir|rmdir|link|dir_fd|fdopen|globals|locals|vars\b|\.copy|\.move|builtins|breakpoint|input|"
+    r"\$|`|\\(?![nrt'\"\\dswbDSWB.\[\]()|*+?{}^/-])", re.IGNORECASE)
+OPEN_READ = re.compile(r"""\s*\(\s*(?:[^(),]|\([^(),]*\))*(?:,\s*(?:mode\s*=\s*)?['"]r[bt]?['"]\s*)?"""
+                       r"""(?:,\s*(?:encoding|errors)\s*=\s*['"][\w-]*['"]\s*)*\)""")
+
+
+def _reads_only(code: str) -> bool:
+    """Inline Python that plainly cannot write: only modules that read, no word that writes, deletes, renames, runs or
+    looks something up by name, and every open() in read mode."""
+    if NOT_READ_ONLY.search(code):
+        return False
+    for line in re.split(r"[\n;:]", code):
+        line = line.strip()
+        if re.match(r"from\b", line):
+            m = re.match(r"from\s+([\w.]+)\s+import\s+[\w, ]+$", line)
+            if not m or m.group(1) not in READ_MODULES - {"os", "sys"}:
+                return False
+        elif re.match(r"import\b", line):
+            if not re.match(r"import\s+[\w., ]+$", line) or " as " in line or any(
+                    m.strip() not in READ_MODULES for m in line[6:].split(",")):
+                return False
+        elif re.search(r"\bimport\b", line):
+            return False
+    if any(m.group(1) not in READ_OS for m in re.finditer(r"\bos\b(?:\s*\.\s*(\w+))?", re.sub(
+            r"\bimport\s+[\w., ]+", "", code))):
+        return False
+    if any(m.group(1) not in READ_SYS for m in re.finditer(r"\bsys\b(?:\s*\.\s*(\w+))?", re.sub(
+            r"\bimport\s+[\w., ]+", "", code))):
+        return False
+    for m in re.finditer(r"\bopen\b", code):
+        before = code[:m.start()].rstrip()
+        if before.endswith("."):  # Path.open(): the first argument is the mode
+            if not re.match(r"""\s*\(\s*(?:['"]r[bt]?['"])?\s*\)""", code[m.end():]):
+                return False
+        elif not OPEN_READ.match(code[m.end():]):
+            return False
+    return True
+
+
+def _pure_assignment(argv: list[str]) -> bool:
+    """`NAME=value …` with no command, or a `for NAME in …` header: it names a path and does nothing with it. Not a
+    variable that is already in the environment, which every later program receives."""
+    if argv[:1] == ["for"]:
+        return not any("$(" in a or "`" in a for a in argv)
+    names = [a.split("=", 1)[0] for a in argv if re.match(r"^[A-Za-z_]\w*=", a)]
+    return bool(argv) and len(names) == len(argv) and not any(n in os.environ for n in names) and not any(
+        "$(" in a or "`" in a for a in argv)
+
+
+EXPORTERS = {"export", "declare", "typeset", "set", "local", "readonly", "source", ".", "eval"}
 
 
 def _task_cli(argv: list[str]) -> bool:
@@ -2192,7 +2468,8 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     .claude` was missed). A directory the gate cannot compute also counts as inside when the command names the
     config directory's full path or `~/.claude`. A relative word is resolved against every directory the command may
     be in (`cd ~ && rm .claude/hooks/x`, a session started in the config directory, `env -C`), and `sh -c` / `eval`
-    strings are checked the same way (independent review)."""
+    strings are checked the same way (independent review). A segment that only assigns a protected path to a variable
+    is not a change; any other segment that uses a variable then counts as naming it, unless it only reads."""
     cdir = str(gt.claude_dir())
     markers = PROTECTED_TEXT + (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
                                 "~/.claude/hooks", ".claude/settings", cdir + "/plugins/cache/groundwork",
@@ -2245,7 +2522,16 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
 
     bodies = heredoc_bodies(cmd)
     assigns = _literal_assignments(segs)
+    counts: dict[str, int] = {}
+    for s in segs:
+        for tok in s["argv"]:
+            m = re.match(r"^([A-Za-z_]\w*)=", tok)
+            if m:
+                counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+    assigns = {k: v for k, v in assigns.items() if counts.get(k, 0) == 1}  # reassigned: its value here is unknown
     dirs, inside, config_sub = [cwd], False, False
+    deferred, piped = False, False
+    uses: list[list[str]] = []  # segments that use a variable and do more than read
     unknown = bool(os.environ.get("CDPATH")) or "CDPATH" in cmd  # `cd name` may then go anywhere CDPATH lists
     # from another folder of the config directory, a word can reach a protected path in ways the path checks cannot
     # follow: `..` with a pattern or `{a,b}` list mid-path, `$(...)`, xargs, an interpreter string, a new symlink
@@ -2254,7 +2540,14 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     for s in segs:
         argv = unwrap_run(s["argv"]) or s["argv"]
         own = _without_runner(s["argv"])
-        text = os.path.expandvars(" ".join(own + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
+        docs = [bodies[i] for i in s["heredocs"] if i < len(bodies)]
+        name = os.path.basename(argv[0]) if argv else ""
+        body = "\n".join(docs)
+        if docs and name in ("cat", "tee") and "$(" not in body and "`" not in body:
+            files = s["targets"] + (_words(argv[1:]) if name == "tee" else [])
+            if files and all(f.endswith(PROTECTED_TEXT_FILES) for f in files):
+                docs = []  # prose written to a document
+        text = os.path.expandvars(" ".join(own + s["targets"] + docs))
         named = inside or any(m in text for m in markers)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])
@@ -2281,7 +2574,6 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         words = argv[1:] + s["targets"]
         named = (named or any(resolves_protected(w, where) for w in words)
                  or (unknown and any(names_protected(w) for w in words)) or (config_sub and reaches))
-        name = os.path.basename(argv[0]) if argv else ""
         if depth < 3 and (name in SHELLS or name == "eval"):
             inner = " ".join(argv[1:]) if name == "eval" else _shell_command_arg(argv[1:])
             if inner:
@@ -2291,13 +2583,31 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True
-        if named and (s["writes"] or (name not in PROTECTED_READERS and not _task_cli(argv)
-                                      and not _print_only_sed(argv))):
+        resolved = [_expand_literal(w, assigns) for w in argv[:2]] + argv[2:]
+        reads = not s["writes"] and (_task_cli(argv) or _task_cli(resolved) or (
+            _plain_reader(argv, body) and not (strip_wrappers(s["argv"])[1] and name.startswith("python"))))
+        if named and not s["writes"] and _pure_assignment(s["argv"]):
+            deferred = True
+            continue
+        if named and not reads:
             return True
+        piped = piped or (named and s["next"] in ("|", "|&"))
+        xargs = unwrap_run(_xargs_command(argv[1:])) if name == "xargs" else []
+        if not reads and not (xargs and _plain_reader(xargs)):
+            uses.append([name] if xargs or name in EXPORTERS | {"read"} or "$" in text or "`" in text else [])
+    heads = {u[0] for u in uses if u}
+    if deferred and heads - {"read", "xargs"}:
+        return True
+    if piped and ("xargs" in heads or "read" in heads and heads - {"read"}):
+        return True
+    if depth < 3:
+        return any(_touches_protected(split_segments(b) or [], b, cwd, depth + 1) for b in substitutions(cmd) or [])
     return False
 
 
 def on_pre(data: dict) -> None:
+    CALL.clear()
+    CALL.update(data)
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
@@ -2346,10 +2656,13 @@ def on_pre(data: dict) -> None:
             except Exception as exc:
                 pr_check_failed(exc)
             approval_check(data, ops)
+        found = ops_policy.mcp_tool(tool)
+        if found and not MCP_PR_RE.match(tool):
+            decide(found, data)
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
         elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
-            check_command(ti["command"], cwd, str(data.get("transcript_path") or ""))
+            check_command(ti["command"], cwd, data)
         elif tool == "PowerShell" and isinstance(ti.get("command"), str):
             ask("PowerShell commands are not parsed, so Groundwork cannot tell what this one does.")
         if agent_note:
@@ -2380,6 +2693,12 @@ def _credential_read(label: str) -> bool:
     secret, an access key, logging in) are (found by review)."""
     m = re.match(r"credential access \(a credential file, via (\S+)\)$", label)
     return bool(m and m.group(1) in CREDENTIAL_FILE_READERS)
+
+
+def _affects_evidence(found: Finding, root: str) -> bool:
+    """An external operation, or a local one that reaches this repository or an unknown place."""
+    return found.effect == EXTERNAL or (found.effect == LOCAL and (
+        not found.paths or any(under(p, Path(root)) or under(root, Path(p)) for p in found.paths)))
 
 
 def on_post(data: dict) -> None:
@@ -2453,7 +2772,7 @@ def on_post(data: dict) -> None:
                     notes.append(f"{t['key']}: `{v}` ran with extra arguments, piped or chained, so it does not count "
                                  "as the declared verification. Run it exactly as declared, on its own.")
         for k, (seg, argv, label) in enumerate(checked_segments(segs, cwd)):
-            if label and not _credential_read(label) and _without_runner(seg["argv"]) not in declared:
+            if label and _affects_evidence(label, root) and _without_runner(seg["argv"]) not in declared:
                 events.append((k, 0, None, " ".join(argv)))
         ops = 0
         touched = set()

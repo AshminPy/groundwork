@@ -94,7 +94,7 @@ python3 "$HERE/scripts/migrate_legacy_rules.py" "$CLAUDE_DIR"
 mkdir -p "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/groundwork"
 # One auto-loaded rule file; the task procedures are plugin skills loaded on demand.
 cp "$HERE/rules/core.md" "$CLAUDE_DIR/rules/groundwork/core.md"
-cp "$HERE"/hooks/*.py "$CLAUDE_DIR/hooks/"
+cp "$HERE"/hooks/*.py "$HERE/hooks/aws_read_operations.json" "$CLAUDE_DIR/hooks/"
 chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/require_material_review.py \
          "$CLAUDE_DIR"/hooks/groundwork_session_snapshot.py \

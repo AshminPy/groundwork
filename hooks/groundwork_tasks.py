@@ -1832,6 +1832,37 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
     return res if isinstance(res, tuple) else (False, f"no task {key} in this repository's ledger")
 
 
+def add_exception(root: str, key: str, command: str, cwd: str) -> tuple[bool, str]:
+    """Owner only (the CLI refuses inside Claude Code): let this exact command run once in this folder although the
+    GCP policy refuses it. Kept on the current approval, so it ends with it."""
+    command = command.strip()
+
+    def apply(t):
+        a = current_approval(t)
+        if not a:
+            return (False, f"{key} has no current approval to add an exception to")
+        if not command:
+            return (False, "give the exact command")
+        a.setdefault("exceptions", []).append({"command": command, "cwd": os.path.realpath(cwd), "ts": now(),
+                                               "used": None})
+        add_history(t, "exception", command)
+        return (True, f"{key}: one exception recorded for this exact command in {os.path.realpath(cwd)}: {clip(command, 200)}")
+    res = update_task(root, key, apply)
+    return res if isinstance(res, tuple) else (False, f"no task {key} in this repository's ledger")
+
+
+def take_exception(root: str, key: str, command: str, cwd: str) -> bool:
+    """Use up an unused exception for exactly this command in this folder."""
+    def apply(t):
+        for e in (current_approval(t) or {}).get("exceptions", []):
+            if not e.get("used") and e.get("command") == command.strip() and e.get("cwd") == os.path.realpath(cwd):
+                e["used"] = now()
+                add_history(t, "exception-used", command)
+                return True
+        return False
+    return update_task(root, key, apply) is True
+
+
 def revoke_approval(root: str, key: str, source: str) -> tuple[bool, str]:
     def apply(t):
         if not current_approval(t):
@@ -3672,6 +3703,38 @@ def _all_roots() -> list[str]:
     return roots
 
 
+def guard_main(argv: list[str]) -> int:
+    """`groundwork task guard prepare KEY -- CMD` and `guard run KEY ID` (groundwork_destructive)."""
+    import groundwork_destructive as destructive
+    usage = "usage: groundwork task guard prepare KEY -- COMMAND | groundwork task guard run KEY ID"
+    root = repo_root(os.getcwd())
+    key = argv[1].upper() if len(argv) > 1 else ""
+    ok = argv[:1] == ["prepare"] and argv[2:3] == ["--"] and len(argv) > 3 or argv[:1] == ["run"] and len(argv) == 3
+    if not ok or not KEY_SAFE.match(key):
+        print(usage, file=sys.stderr)
+        return 2
+    task = load_task(root, key) if root else None
+    if not task or not is_open(task):
+        print(f"no open task {key} in this repository's ledger", file=sys.stderr)
+        return 2
+    try:
+        if argv[0] == "run":
+            rc = destructive.run(tasks_root(), key, argv[2], bool(os.environ.get("CLAUDECODE")))
+            update_task(root, key, lambda t: add_history(t, "guard-run", f"{argv[2]} exit {rc}"))
+            return rc
+        rec = destructive.prepare(tasks_root(), claude_dir(), key, argv[3:], os.getcwd())
+    except destructive.Refused as exc:
+        print(f"groundwork: refused: {exc}.", file=sys.stderr)
+        return 2
+    update_task(root, key, lambda t: add_history(t, "guard-prepared", f"{rec['id']}: {' '.join(rec['argv'])}"))
+    print(f"Prepared {rec['id']}: {' '.join(rec['argv'])}")
+    for name in rec["targets"]:
+        print(f"  target: {name}")
+    print(f"  backup: {rec['backup']['path']} (checked)" if rec["backup"] else "  backup: not needed, nothing exists only here")
+    print(f"Nothing has run yet. To ask the owner and run it: {task_cli()} guard run {key} {rec['id']}")
+    return 0
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["routing"]:
@@ -3683,6 +3746,8 @@ def main(argv=None) -> int:
             print("usage: groundwork task check KEY -- COMMAND (inside the task's repository)", file=sys.stderr)
             return 2
         return run_check(root, head[1].upper(), cmd)
+    if argv[:1] == ["guard"]:
+        return guard_main(argv[1:])
     p = argparse.ArgumentParser(prog="groundwork task", description="Groundwork task tracking around native "
                                 "OpenSpec: intake, status, evidence and evidence-based completion.")
     sub = p.add_subparsers(dest="cmd")
@@ -3736,6 +3801,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("approve", help="owner only, from the owner's own terminal: approve the task's current plan")
     s.add_argument("key")
     s.add_argument("--revoke", action="store_true")
+    s.add_argument("--exception", metavar="COMMAND", help="instead of approving the plan: let this exact command, "
+                   "which the GCP policy refuses, run once in this folder (Claude Code still asks)")
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
@@ -3888,7 +3955,10 @@ def main(argv=None) -> int:
         if os.environ.get("CLAUDECODE"):
             print("approve runs only in the owner's own terminal, not inside a Claude Code session", file=sys.stderr)
             return 2
-        ok, msg = revoke_approval(root, key, "owner-cli") if a.revoke else record_approval(root, key, "owner-cli")
+        if a.exception is not None and not a.revoke:
+            ok, msg = add_exception(root, key, a.exception, os.getcwd())
+        else:
+            ok, msg = revoke_approval(root, key, "owner-cli") if a.revoke else record_approval(root, key, "owner-cli")
     else:
         if not a.clear and not a.reason:
             print("give a reason, or --clear", file=sys.stderr)

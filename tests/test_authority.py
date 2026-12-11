@@ -353,8 +353,10 @@ def test_approval_gate() -> None:
         bad = [k for k, v in allowed.items() if v is not None]
         check("after approval: edit, shell edit, commit and feature push -> no Groundwork prompt or denial", not bad,
               str({k: allowed[k] for k in bad}))
-        check("after approval: the M0 sensitive ask is unchanged (terraform apply)",
-              asked(e.bash(repo, "terraform apply")) != "")
+        check("after approval: the M0 sensitive ask is unchanged (kubectl apply)",
+              asked(e.bash(repo, "kubectl apply -f x.yaml")) != "")
+        check("after approval: a direct Terraform change with no readable provider stays denied",
+              "Spacelift" in denied(e.bash(repo, "terraform apply")))
         check("after approval: the M0 git guard is unchanged (force push still refused or asked)",
               (denied(e.bash(repo, "git push --force origin HEAD:main")) or asked(e.bash(repo, "git push --force origin HEAD:main"))) != "")
         out = e.bash(repo, "kubectl apply -f x.yaml --context prod")
@@ -452,8 +454,10 @@ def test_standard_and_worktrees() -> None:
         base = {"cwd": str(b), "session_id": "s1"}
         e.hook({"hook_event_name": "SubagentStart", **base, "agent_id": "impl1", "agent_type": "general-purpose"})
         check("a subagent bound to the approved task edits without a prompt", write(e, b, agent_id="impl1") is None)
-        out = e.pre(b, "Bash", {"command": "gcloud compute instances delete vm --project prod-x"}, agent_id="impl1")
+        out = e.pre(b, "Bash", {"command": "kubectl delete deployment web"}, agent_id="impl1")
         check("the subagent's sensitive operation keeps the M0 ask", asked(out) != "", str(out))
+        out = e.pre(b, "Bash", {"command": "gcloud compute instances delete vm --project prod-x"}, agent_id="impl1")
+        check("a subagent's GCP change is denied", "Spacelift" in denied(out), str(out))
         agent_wt = b / ".claude" / "worktrees" / "agent-impl1"
         git(b, "worktree", "add", "-q", str(agent_wt), "-b", "agent-impl1")
         check("a worktree first entered by the task's own subagent is allowed",
