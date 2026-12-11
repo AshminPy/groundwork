@@ -1,6 +1,6 @@
 # Routines (Groundwork 2.1)
 
-> **Current for 3.0.0-rc.2, optional.** Mentions of playbooks, personas and rule files other than `rules/core.md` refer to 2.x, which 3.0 replaced.
+> **Current for 3.0.0-rc.3, optional.** Mentions of playbooks, personas and rule files other than `rules/core.md` refer to 2.x, which 3.0 replaced.
 
 A Routine is recurring, scheduled automation that runs **without an active interactive session** — the fifth of Groundwork's five distinct concepts (`rules/task-routing.md` §4): a Playbook is how Groundwork handles a request *now*, in this session; a Role is a dynamic builder persona; a Skill is specialized invoked knowledge; a Tool is an execution/access mechanism; a Routine is a schedule instead of a user message as the trigger, and a headless, non-interactive `claude -p` session instead of your interactive one as the execution mode. A Routine's own scheduled run still goes through the same router and `rules/engineering-workflow.md` internally — it is not a second rule system.
 

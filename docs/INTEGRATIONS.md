@@ -1,6 +1,6 @@
 # Integration strategy (Groundwork 2.1)
 
-> **Current for 3.0.0-rc.2, optional.** Mentions of playbooks, personas and rule files other than `rules/core.md` refer to 2.x, which 3.0 replaced.
+> **Current for 3.0.0-rc.3, optional.** Mentions of playbooks, personas and rule files other than `rules/core.md` refer to 2.x, which 3.0 replaced.
 
 Groundwork does not install, configure, or store credentials for any external system — that ownership belongs to the task's own environment (`docs/ARCHITECTURE.md`'s capability-ownership matrix, unchanged in 2.1). This document is the evidence Groundwork's capability-resolution model (`engineering-workflow.md` §6a) and the setup-time capability configurator point at: what's actually trustworthy, official, and safe to reach for, researched live (2026-09-28), not assumed. Wire any of these yourself, at whatever scope (`local`/`project`/`user`) and permission level fits your environment.
 

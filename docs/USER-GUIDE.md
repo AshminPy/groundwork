@@ -1,6 +1,6 @@
 # User guide
 
-Every Core capability in Groundwork `3.0.0-rc.2`: how it works, an example, its commands, why it helps and where it stops. New here? Do the [Quickstart](QUICKSTART.md) first.
+Every Core capability in Groundwork `3.0.0-rc.3`: how it works, an example, its commands, why it helps and where it stops. New here? Do the [Quickstart](QUICKSTART.md) first.
 
 **Status words.** *Enforced*: a hook blocks the action. *Implemented*: works, but blocks nothing. *Advisory*: guidance Claude is asked to follow. *Experimental*: off by default. *Unverified* and *future* items are [listed at the end](#unverified-and-future).
 
@@ -29,7 +29,7 @@ Two terms used throughout:
 - **Example:** after a Claude Code update something feels off. `groundwork doctor` shows a `FAIL` row naming the missing file.
 - **Commands:** `./setup.sh`, `./setup.sh --verify`, `./setup.sh --doctor`, `groundwork doctor`, `groundwork version`.
 - **Benefit:** safe to re-run, and a broken install is visible.
-- **Limits:** does not install Claude Code. Does not set up the [notes folder](QUICKSTART.md#4-set-up-the-notes-folder). `groundwork update` must not be used on RC2.
+- **Limits:** does not install Claude Code. `groundwork update` installs stable releases only and refuses to go back to an older one; release candidates are installed from their tag.
 
 ## 2. Core rule and task sizing
 
@@ -65,7 +65,7 @@ Two terms used throughout:
 
 **Status:** Implemented.
 
-- **How it works:** a hook reads each prompt. Engineering work with a ticket key, or material work without one, becomes a task stored outside your repository in `~/.claude/groundwork/tasks/`.
+- **How it works:** a hook reads each prompt. Engineering work with a ticket key, or material work without one, becomes a task stored outside your repository in `~/.claude/groundwork/tasks/`. Material work without a key is recorded when the first change is made.
 
 | You type | Result |
 |---|---|
@@ -112,7 +112,7 @@ pr: merged
 - **Example:** Claude shows a plan naming `COR-13`. You approve it in Plan mode. Work starts.
 - **Commands:** Shift+Tab switches to Plan mode. Fallback, in your own terminal inside the repository: `groundwork task approve COR-13`; undo with `groundwork task approve COR-13 --revoke`.
 - **Benefit:** nothing risky starts before you have seen the plan.
-- **Limits:** lasts until you cancel, revoke or re-approve, so re-read the plan if the scope changes. Programs Claude runs are not inspected for hidden edits.
+- **Limits:** lasts until you cancel, revoke or re-approve, and covers only the repositories the plan lists. Programs Claude runs are not inspected for hidden edits.
 
 ## 7. One task per session
 
@@ -128,9 +128,9 @@ pr: merged
 
 **Status:** Enforced, in every repository, with or without a task.
 
-- **How it works:** before sensitive actions, Claude Code's normal permission prompt appears: cloud and cluster changes, deletes outside the working folder, history-destroying git, credentials, and changes to Claude's own settings.
-- **Example:** Claude runs `terraform apply`. You see a prompt. Refuse, and Claude must find another way.
-- **Commands:** none; answer the prompt.
+- **How it works:** routine work runs. Before sensitive actions, Claude Code's normal permission prompt appears and says what, where, whether it can be undone and why: cloud and cluster changes, credentials, and changes to Claude's own settings. Google Cloud changes are refused. Deletes that can lose work go through a guarded command that backs up first.
+- **Example:** Claude runs `terraform apply` on an AWS folder. You see a prompt. Refuse, and Claude must find another way.
+- **Commands:** none; answer the prompt. While one waits, the tracker shows it.
 - **Benefit:** ordinary work flows; risky work stops for you.
 - **Limits:** not a sandbox. A script can call an API the hook cannot see. With nobody to answer (`claude -p`), the action is denied. Full list: [Permissions](PERMISSIONS.md).
 
@@ -158,7 +158,7 @@ pr: merged
 
 **Status:** Enforced, for tasks whose plan declares checks.
 
-- **How it works:** the plan lists commands under `## Verification`. Results are tied to a **fingerprint** of the code. Change a file and earlier results become stale.
+- **How it works:** the plan lists commands under `## Verification`. Results are tied to a **fingerprint** of the code. Change a file and earlier results become stale; a check that names its files (`(paths: api/)`) goes stale only for those and for files no check covers.
 - **Example:** `groundwork task check COR-13 -- pytest -q` runs the check and records pass or fail.
 - **Commands:** `groundwork task check KEY -- <command>`, `groundwork task fingerprint`.
 - **Benefit:** "tests pass" refers to this code, not an older version.
@@ -169,7 +169,7 @@ pr: merged
 **Status:** Enforced, for material tasks.
 
 - **How it works:** the read-only `groundwork:reviewer` agent, which did not write the code, checks it against the requirements. It must report `Must-fix: 0` for the current fingerprint.
-- **Example:** the review finds a missing error case. Claude fixes it, re-runs the checks and asks a fresh reviewer.
+- **Example:** the review finds a missing error case. Claude fixes it, re-runs the checks and asks a fresh reviewer, who looks only at the fix unless it touches hooks, permissions, gates or installation.
 - **Commands:** ask Claude to "run the groundwork reviewer".
 - **Benefit:** a second pair of eyes before your own.
 - **Limits:** it is also an AI model and can miss things. Each round costs tokens. It cannot run commands.
@@ -373,10 +373,9 @@ Optional extras, off unless you use them:
 - several Claude Code Desktop flows;
 - permission prompts under `bypassPermissions` mode: do not use that mode with Groundwork.
 
-**Future.** Not available in RC2:
+**Future.** Not available in RC3:
 
-- a safe `groundwork update` for release candidates;
-- notes-folder setup inside `setup.sh`;
+- installing release candidates with `groundwork update`;
 - wider plans: [3.0 blueprint](GW-3.0.md) and [Future scope](FUTURE-SCOPE.md).
 
 ## Turning things off

@@ -1,6 +1,6 @@
 # New-machine checks
 
-About 10 minutes, after the [Quickstart](QUICKSTART.md). These confirm that Groundwork `3.0.0-rc.2` really runs on *this* machine, which matters most on a company-managed laptop. Use a scratch repository.
+About 10 minutes, after the [Quickstart](QUICKSTART.md). These confirm that Groundwork `3.0.0-rc.3` really runs on *this* machine, which matters most on a company-managed laptop. Use a scratch repository.
 
 | # | Check | Pass when |
 |---|---|---|
@@ -32,7 +32,7 @@ From the `groundwork` folder:
 ./setup.sh --verify
 ```
 
-Pass: version `3.0.0-rc.2`, `Hook health PASS`, `Overall PASS`. Then, in a new terminal, `groundwork version` prints `3.0.0-rc.2`.
+Pass: version `3.0.0-rc.3`, `Hook health PASS`, `Overall PASS`. Then, in a new terminal, `groundwork version` prints `3.0.0-rc.3`.
 
 ## 2. Push guard works
 

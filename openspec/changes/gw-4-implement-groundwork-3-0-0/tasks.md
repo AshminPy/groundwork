@@ -37,7 +37,7 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 7.4 PR #58 decision: the two snapshot timing tests passed 20 of 20 runs, so their limits stay
 
 ## 8. Documentation
-- [ ] 8.1 PERMISSIONS, TASK-LIFECYCLE, TROUBLESHOOTING, UPGRADE-ROLLBACK, USER-GUIDE, CHANGELOG; limits stated
+- [x] 8.1 PERMISSIONS, TASK-LIFECYCLE, TROUBLESHOOTING, UPGRADE-ROLLBACK, USER-GUIDE, CHANGELOG; limits stated
 
 ## 9. Validation and delivery
 - [ ] 9.1 RC2 against RC3 comparison: same model, effort and inputs; total interruptions by source

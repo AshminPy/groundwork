@@ -1,6 +1,6 @@
 {
   "name": "groundwork",
-  "version": "3.0.0-rc.2",
+  "version": "3.0.0-rc.3",
   "description": "Evidence-driven engineering guidance and controls for Claude Code: routing, requirements clarification, planning with OpenSpec, reasoning, validation, debugging and a read-only reviewer, with fail-closed safety hooks.",
   "author": {
     "name": "Ashmin",

@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.0.0-rc.3 — 2026-12-10
+
+Release candidate. Fewer permission prompts, safer cloud and destructive work, and evidence that stays valid until something it covers changes (OpenSpec change `gw-4-implement-groundwork-3-0-0`). Task records stay at schema 5. Rollback: `scripts/rollback_kit.sh` (`docs/UPGRADE-ROLLBACK.md`).
+
+- Permission decisions: one decision per command says whether it needs approval and what evidence it can affect. Routine commands that rc.2 asked about no longer ask (`claude --version`, reading Claude's own files, `gcloud … list`, `gh auth status`, long commands that only mention a push). Hooks return nothing, `ask` or `deny`.
+- AWS: read-only operations run without a prompt, from a committed list generated from AWS's Service Reference (`scripts/refresh_aws_operations.py`). Everything else, and anything that returns a secret, asks.
+- Google Cloud: infrastructure changes are refused through the CLI, the API, the SDK and direct Terraform, whatever plan was approved. The owner can record one command as a one-use exception (`groundwork task approve KEY --exception`).
+- Destructive commands: `groundwork task guard prepare` and `guard run` fix the targets, back up what would be lost, ask, check again and run once. The direct forms are refused. A required backup cannot be skipped.
+- Prompts say what, where, what changes, whether it can be undone and why. A waiting prompt shows in the tracker under Needs you.
+- Tasks: keyless material work is recorded at its first change, not at the prompt. The approval stores the repositories the plan lists; a new one needs a new approval. A task blocks other sessions only in those repositories, and its own session cannot leave it by changing repository. `task waive` refuses the placeholder text. A helper's hand-back message is read when its report has no handover block.
+- Evidence: `(paths: …)` and `(local)` on a `## Verification` line limit what makes that check stale. Reading the cloud or deleting scratch files makes nothing stale.
+- Review: after one full review a small fix gets a review of the fix, unless it touches hooks, permissions, gates or installation. Cosmetic findings are never must-fix.
+- CI: `tests.yml` runs the test suites on each pull request.
+- Install: setup asks once for the notes folder; doctor reports the notes folder, the permission mode, Auto mode being switched off and a bare `Bash` rule, and changes none of them. `groundwork update` understands release candidates and refuses an older target or an unreadable installed version. `scripts/rollback_kit.sh` goes back to rc.2 or rc.1 without touching sessions, records or settings.
+- Limits: Groundwork matches command text. It does not make cloud credentials read-only, and does not see compiled programs, other terminals, the Console or an MCP server's own actions (`docs/PERMISSIONS.md`).
+
 ## 3.0.0-rc.2 — 2026-12-09
 
 Release candidate for the controlled pilot; not a stable release. Fixes the PR-gate refusals found on a cross-repository pilot task and adds acceptance tests, one task per session, a workflow tracker, subagent handover, an opt-in model routing profile and usage telemetry (OpenSpec change `gw-2-groundwork-3-0-0-rc`). Rollback: the configuration-only procedure restores rc.1's Groundwork files and keeps task records, telemetry and session history (`docs/UPGRADE-ROLLBACK.md`); rc.1 then cannot enforce the rc.2 acceptance controls. The `v3.0.0-rc.1` tag is unchanged.

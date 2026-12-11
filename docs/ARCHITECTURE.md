@@ -1,6 +1,6 @@
 # Architecture
 
-How Groundwork `3.0.0-rc.2` is built. For how to use it, see the [User guide](USER-GUIDE.md).
+How Groundwork `3.0.0-rc.3` is built. For how to use it, see the [User guide](USER-GUIDE.md).
 
 - [Parts](#parts)
 - [Life of a request](#life-of-a-request)
