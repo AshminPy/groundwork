@@ -975,6 +975,99 @@ def test_approved_repositories() -> None:
     finish()
 
 
+def test_first_work() -> None:
+    print("rc.3 5.1: MATERIAL work without a key is recorded, and refused, at its first change")
+    request = "Deploy a Redis cache to the production GCP project"
+    sub = {"agent_id": "w1", "agent_type": "general-purpose"}
+    forms = {
+        "a first edit": lambda e, r: write(e, r),
+        "a shell write": lambda e, r: e.bash(r, "echo x > main.tf"),
+        "a commit": lambda e, r: e.bash(r, "git commit -m x"),
+        "a push": lambda e, r: e.bash(r, "git push origin HEAD"),
+        "a pull request": lambda e, r: e.bash(r, "gh pr create --title x --body y"),
+        "an MCP pull request": lambda e, r: e.pre(r, "mcp__github__create_pull_request", {"title": "x"}),
+        "an MCP file write": lambda e, r: e.pre(r, "mcp__github__push_files", {"branch": "x"}),
+        "a subagent's write": lambda e, r: write(e, r, **sub),
+        "a write through git -C in another folder": lambda e, r: e.bash(r.parent, f"git -C {r} commit -m x"),
+    }
+    for name, do in forms.items():
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            e, repo = Env(tmp), make_repo(tmp)
+            e.prompt(repo, request)
+            check(f"{name}: nothing is recorded before it", not e.ledgers("GW-*.json"))
+            out = do(e, repo)
+            check(f"{name}: denied", denied(out), str(out))
+            if name != "an MCP file write":  # refused for its own reason, whatever the task
+                check(f"{name}: recorded", len(e.ledgers("GW-1.json")) == 1, denied(out))
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo, other = Env(tmp), make_repo(tmp), make_repo(tmp, "other")
+        e.prompt(repo, request)
+        before = git(repo, "status", "--porcelain")
+        for cmd in ("git status", "cat README.md", "ls"):
+            e.bash(repo, cmd)
+        e.prompt(repo, "what would that cost?")
+        check("reading and questions leave no task and no OpenSpec folder",
+              not e.ledgers("GW-*.json") and git(repo, "status", "--porcelain") == before)
+        add_origin(tmp, other)
+        check("starting in another repository records it there", "GW-1" in denied(write(e, other))
+              and e.task(other, "GW-1") is not None and e.task(repo, "GW-1") is None)
+        check("and it still holds in the first one", denied(write(e, repo)))
+        e.session = "plain"
+        e.prompt(repo, "fix the typo in the docs")
+        check("small work without a key stays untracked", write(e, repo) is None and not e.ledgers("GW-2.json"))
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        e.prompt(repo, request)
+        e.approve(repo, "GW-1", plan="# Plan\n\nDeploy it.")
+        t = e.task(repo, "GW-1") or {}
+        check("presenting a plan records the task, and its approval binds", t.get("status") == gt.APPROVED, str(t)[:300])
+        check("the approved work goes on", write(e, repo) is None)
+        e.session = "s-old"
+        e.prompt(repo, "How do I deploy a Redis cache to production?")
+        e.cli(repo, "cancel", "GW-1")
+        e.session = "s-late"
+        e.prompt(repo, request)
+        for f in (e.cfg / "groundwork" / "tasks" / "_pending").iterdir():
+            p = json.loads(f.read_text())
+            f.write_text(json.dumps({**p, "ts": time.time() - 8 * 86400}))
+        check("an unused classification expires after 7 days", write(e, repo) is None)
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        mine = make_repo(tmp, "mine")
+        add_origin(tmp, mine)
+        material(e, mine, "COR-395")
+        e.new_session()
+        e.prompt(repo, request)
+        check("another session's approved task does not cover it", denied(write(e, mine)), str(write(e, mine)))
+    finish()
+
+
+def test_waiver_text() -> None:
+    print("rc.3 5.2: a waiver needs real words; a hand-back is a handover")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        plan = material(e, repo, "COR-396")
+        tasks = plan / "tasks.md"
+        tasks.write_text(tasks.read_text() + "\n## Acceptance\n- A1 seen\n  - req: R1\n  - observe: the log\n")
+        r = e.cli(repo, "waive", "COR-396", "A1", "<reason>")
+        check("the printed placeholder is refused", r.returncode != 0 and "placeholder" in r.stdout + r.stderr,
+              r.stdout + r.stderr)
+        r = e.cli(repo, "waive", "COR-396", "A1", "no staging this week")
+        check("a real reason is accepted", r.returncode == 0, r.stdout + r.stderr)
+        base = {"cwd": str(repo), "session_id": e.session, "agent_id": "h1", "agent_type": "general-purpose"}
+        e.hook({"hook_event_name": "SubagentStart", **base})
+        e.pre(repo, "SubagentHandback", {"message": "HANDOVER RESULT\nStatus: completed\nDeliverables: x"}, agent_id="h1")
+        e.hook({"hook_event_name": "SubagentStop", **base, "last_assistant_message": "Handed back."})
+        h = e.task(repo, "COR-396").get("handovers") or [{}]
+        check("a handover given through the hand-back tool is recorded", h[-1].get("status") == "completed", str(h))
+    finish()
+
+
 def test_routing_and_checkpoints() -> None:
     print("routing directive, routing record, checkpoints and the TaskCompleted guard")
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1025,7 +1118,7 @@ def test_routing_and_checkpoints() -> None:
 TESTS = (test_state_and_ledger, test_genuine_approval, test_approval_gate, test_plan_check,
          test_standard_and_worktrees, test_reviews,
          test_pr_stop_completion, test_pr_gate_chained_commit, test_pr_gate_target_revision,
-         test_explained_prompts, test_waiting_prompts, test_approved_repositories,
+         test_explained_prompts, test_waiting_prompts, test_approved_repositories, test_first_work, test_waiver_text,
          test_routing_and_checkpoints)
 
 if __name__ == "__main__":

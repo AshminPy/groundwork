@@ -908,6 +908,7 @@ def test_closed_task_identity() -> None:
         repo = make_repo(tmp)
         keyless = "Deploy a Redis cache to the production GCP project"
         e.prompt(repo, keyless)
+        e.pre(repo, "Write", {"file_path": str(repo / "x"), "content": ""})  # the first change records it
         change = (e.task(repo, "GW-1") or {}).get("change", "")
         tick_all(write_plan(repo, change, "redis-cache"))
         e.approve(repo, "GW-1")
@@ -924,6 +925,7 @@ def test_closed_task_identity() -> None:
                   not e.ledgers("GW-2.json") and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
         e.new_session()  # independent work starts in a fresh session (one task per session)
         ctx = context(e.prompt(repo, "Deploy a Memcached cluster to the production GCP project"))
+        e.pre(repo, "Write", {"file_path": str(repo / "x"), "content": ""})
         check("new keyless MATERIAL work after DONE is still recorded as a new task",
               len(e.ledgers("GW-2.json")) == 1 and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
         ctx = context(e.prompt(repo, "Continue: deploy the Memcached cluster to production and open the PR."))
@@ -964,7 +966,9 @@ def test_tracking_and_boundaries() -> None:
         e.cli(a, "cancel", "COR-201")
         e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(a, "Deploy a Redis cache to the production GCP project")
-        check("keyless MATERIAL work gets a GW key", len(e.ledgers("GW-1.json")) == 1)
+        check("keyless MATERIAL work is not recorded by the prompt alone", not e.ledgers("GW-1.json"))
+        e.pre(a, "Write", {"file_path": str(a / "x"), "content": ""})
+        check("its first change gets a GW key", len(e.ledgers("GW-1.json")) == 1)
         e.cli(a, "cancel", "GW-1")
 
         # ---- cancel and reopen

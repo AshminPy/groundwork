@@ -1454,6 +1454,34 @@ def _in_change(path: str, root: str, task: dict) -> bool:
     return False
 
 
+def register_first_work(data: dict, ops: list) -> None:
+    """The first change of a session whose MATERIAL request is not recorded yet: record the task in the repository
+    being changed and refuse the change, since no plan is approved."""
+    sid = str(data.get("session_id") or "")
+    pending = gt.pending_intake(sid) if ops else None
+    if pending is None:
+        return
+    for _cls, path, _targets, _rev in ops:
+        root = gt.repo_root(path)
+        if not root and ("$" in path or "`" in path):
+            root = gt.repo_root(data.get("cwd") or os.getcwd()) or pending.get("root")
+        if not root or (root != pending.get("root") and _throwaway(root)):
+            continue
+        res = gt.register_pending(root, sid)
+        if res and res.get("tasks"):
+            deny(registered_note(root, res) + " This change was refused; it can be made once the owner approves the "
+                 "plan.")
+        return
+
+
+def registered_note(root: str, res: dict) -> str:
+    t = res["tasks"][0]
+    return (f"Groundwork approval gate: this is MATERIAL work, now recorded as {t['key']}; its OpenSpec change is "
+            f"{gt.plan_rel(root, t)}/ ({res.get('openspec') or 'exists'}). {t['key']} has no plan approval yet: plan "
+            f"it in Plan mode and present the plan with ExitPlanMode, naming {t['key']} and including a "
+            "## Verification section with the exact commands that prove the change.")
+
+
 def approval_check(data: dict, ops: list) -> None:
     """Covered writes and operations of the bound task (design revision 3, R3-2): a MATERIAL task waits for the
     owner's plan approval; a STANDARD task reaching a MATERIAL operation class is escalated. Denies with a reason;
@@ -1954,6 +1982,8 @@ def on_subagent_stop(data: dict) -> None:
     task = gt.bound_task(root, "", agent_id) if root and agent_id else None
     if task and not note and gt.agent_record(task, agent_id) and agent_type not in gt.reviewer_types() \
             and not parse_review_result(text):
+        if "HANDOVER RESULT" not in text:
+            text = str((gt.agent_record(task, agent_id) or {}).get("handback") or text)
         h = gt.record_handover(root, task["key"], agent_id, agent_type, text)
         note = gt.handover_note(task["key"], h)
     if not note:
@@ -1994,7 +2024,7 @@ def capture_approval(data: dict) -> str:
     root = gt.repo_root(data.get("cwd") or os.getcwd())
     if not plan.strip() or not root:
         return ""
-    task, tasks = plan_task(root, plan)
+    task, tasks = plan_task(root, plan, str(data.get("session_id") or ""))
     if task is None:
         return ("[Groundwork] plan approved in Plan mode, but it does not name exactly one open MATERIAL task "
                 f"({', '.join(t['key'] for t in tasks) or 'none open'}); no approval was recorded. Name the task "
@@ -2011,13 +2041,17 @@ def capture_approval(data: dict) -> str:
     return "[Groundwork] " + msg
 
 
-def plan_task(root: str, plan: str) -> tuple[dict | None, list[dict]]:
-    """The one open MATERIAL task a plan is for: the task it names, or the only open one."""
+def plan_task(root: str, plan: str, sid: str = "") -> tuple[dict | None, list[dict]]:
+    """The one open MATERIAL task a plan is for: the task it names, or the only open one, or a task the session has
+    just had recorded for this plan."""
     tasks = [t for t in gt.open_tasks(root) if t.get("tier") == gt.MATERIAL]
     named = [t for t in tasks if re.search(r"(?<![A-Za-z0-9-])" + re.escape(t["key"]) + r"(?![0-9])", plan)
              or (t.get("change") and t["change"] in plan)]
     if len(named) == 1:
         return named[0], tasks
+    if not named and len(tasks) > 1:
+        mine = [t for t in tasks if sid and sid in t.get("sessions", []) and not t.get("approvals")]
+        return (mine[0] if len(mine) == 1 else None), tasks
     return (tasks[0] if len(tasks) == 1 and not named else None), tasks
 
 
@@ -2031,7 +2065,9 @@ def plan_gate(data: dict) -> None:
     root = gt.repo_root(data.get("cwd") or os.getcwd())
     if not plan.strip() or not root:
         return
-    task, tasks = plan_task(root, plan)
+    sid = str(data.get("session_id") or "")
+    gt.register_pending(root, sid)  # presenting a plan is the session's first work
+    task, tasks = plan_task(root, plan, sid)
     if task is None:
         if tasks:
             deny("Groundwork plan check (before the owner is asked): the plan must name exactly one open MATERIAL "
@@ -2182,7 +2218,7 @@ def on_prompt(data: dict) -> None:
     prompt = str(data.get("prompt") or "")
     sid = str(data.get("session_id") or "")
     directive = route_directive(prompt)
-    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, sid)
+    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, sid, defer=True)
     if not res:
         if directive:
             add_context("UserPromptSubmit", "[Groundwork] " + directive)
@@ -2199,6 +2235,11 @@ def on_prompt(data: dict) -> None:
     if sid and not owner and len(resumed) == 1 and sid not in resumed[0].get("sessions", []):
         gt.bind_session(root, resumed[0]["key"], sid)
     lead_line = f"[Groundwork] {directive}\n" if directive else ""
+    if res["action"] == "pending":
+        add_context("UserPromptSubmit", lead_line + (
+            "[Groundwork] this reads as MATERIAL work. Nothing is recorded yet: reading and answering need nothing. "
+            "Before the first change (an edit, commit, push or pull request), plan it in Plan mode and present the "
+            "plan with ExitPlanMode, with a ## Verification section of exact commands; the task is recorded then."))
     if res["action"] == "created":
         t = res["tasks"][0]
         if t.get("tier") == gt.MATERIAL:
@@ -2635,7 +2676,12 @@ def on_pre(data: dict) -> None:
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
     if tool == "SubagentHandback":
-        capture_review(data, str(ti.get("message") or ""), "SubagentHandback")  # captured even if delivery fails
+        message = str(ti.get("message") or "")
+        capture_review(data, message, "SubagentHandback")  # captured even if delivery fails
+        agent, root = str(data.get("agent_id") or ""), gt.repo_root(cwd)
+        task = gt.bound_task(root, "", agent) if root and agent else None
+        if task:
+            gt.note_handback(root, task["key"], agent, message)
         return
     if tool == "SendMessage":
         root = gt.repo_root(cwd)
@@ -2671,6 +2717,7 @@ def on_pre(data: dict) -> None:
     try:
         if tool not in READ_TOOLS:
             ops = covered_operations(tool, ti, cwd)
+            register_first_work(data, ops)
             try:
                 pr_check(data, ops)
                 push_check(data, ops)

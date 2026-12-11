@@ -575,7 +575,7 @@ def openspec_cmd(root: str, *args: str) -> str:
     return " ".join(["openspec", *args] + (["--store", store] if store else []))
 
 
-def ensure_openspec_change(root: str, change: str) -> str:
+def ensure_openspec_change(root: str, change: str, timeout: float = OPENSPEC_TIMEOUT) -> str:
     """Create the task's OpenSpec change with the OpenSpec CLI (never by hand). Returns a short status.
     In store mode the change is created in the store and the repository is never written (no `openspec init`)."""
     base, store, _prefix = openspec_location(root)
@@ -590,9 +590,9 @@ def ensure_openspec_change(root: str, change: str) -> str:
     try:
         if not store and not (Path(root) / "openspec").is_dir():
             subprocess.run([exe, "init", "--tools", "none"], cwd=root, capture_output=True, text=True,
-                           timeout=OPENSPEC_TIMEOUT, stdin=subprocess.DEVNULL)
+                           timeout=timeout, stdin=subprocess.DEVNULL)
         r = subprocess.run([exe, "new", "change", change] + (["--store", store] if store else []), cwd=root,
-                           capture_output=True, text=True, timeout=OPENSPEC_TIMEOUT, stdin=subprocess.DEVNULL)
+                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except Exception as exc:
         return f"not created: {clip(exc, 160)}"
     if target.is_dir():
@@ -627,10 +627,74 @@ def new_session_reason(root: str, owner: dict, text: str) -> str:
             "files and task records only, never credentials or cloud resources.")
 
 
-def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
-    """Classify a prompt and record a task when it is engineering work. Never blocks anything.
+PENDING_MAX = 7 * 86400  # an unused classification is forgotten after this
 
-    Returns {"action": "created"|"existing", "tasks": [...], "root": root, "openspec": status} or None."""
+
+def _pending_file(session_id: str) -> Path:
+    return tasks_root() / "_pending" / f"{_digest(session_id)}.json"
+
+
+def pending_intake(session_id: str) -> dict | None:
+    """The MATERIAL request of this session that has changed nothing yet."""
+    if not session_id:
+        return None
+    try:
+        p = json.loads(_pending_file(session_id).read_text())
+        return p if now() - float(p["ts"]) < PENDING_MAX else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_pending(root: str, session_id: str, text: str) -> None:
+    path = _pending_file(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for old in path.parent.iterdir():
+        with contextlib.suppress(OSError):
+            if now() - old.stat().st_mtime > PENDING_MAX:
+                old.unlink()
+    earlier = pending_intake(session_id)
+    mission = clip((earlier["text"] + "\n" if earlier else "") + text, MAX_MISSION)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps({"text": mission, "first": (earlier or {}).get("first") or clip(text, MAX_MISSION),
+                               "root": os.path.abspath(root), "ts": now()}))
+    os.replace(tmp, path)
+
+
+def drop_pending(session_id: str) -> None:
+    with contextlib.suppress(OSError):
+        _pending_file(session_id).unlink()
+
+
+def session_task(root: str, session_id: str) -> dict | None:
+    """The open task this session itself is bound to, here or in another repository."""
+    return next((t for t in open_tasks(root) if session_id in t.get("sessions", [])), None) if session_id else None
+
+
+def register_pending(root: str, session_id: str) -> dict | None:
+    """The session's first change: record its MATERIAL request as a task of the repository being changed. Returns the
+    intake result, or None when there is nothing to record. The OpenSpec change is created within a hook's time."""
+    p = pending_intake(session_id)
+    if p is None:
+        return None
+    if session_task(root, session_id) or session_task_elsewhere(root, session_id):
+        drop_pending(session_id)  # the session's work is recorded already
+        return None
+    cls = classify(p["first"])
+    if not cls or cls.get("tier") != MATERIAL:
+        cls = {"tier": MATERIAL, "level": "medium", "categories": ["operation"], "signals": [], "checklist": []}
+    with locked(root):
+        key = next_gw_key(root)
+        with task_locked(root, key):
+            res = _create(root, key, cls, p["text"], session_id, openspec_timeout=2.5)
+    drop_pending(session_id)
+    return res
+
+
+def intake(cwd: str, text: str, session_id: str = "", defer: bool = False) -> dict | None:
+    """Classify a prompt and record a task when it is engineering work. Never blocks anything. With `defer`, MATERIAL
+    work without a ticket key is remembered for the session and recorded at its first change (register_pending).
+
+    Returns {"action": "created"|"existing"|"pending", "tasks": [...], "root": root, "openspec": status} or None."""
     root = repo_root(cwd)
     if not root:
         return None
@@ -698,6 +762,9 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if owner:
         return {"action": "refused", "owner": owner, "root": root, "tasks": [],
                 "reason": new_session_reason(root, owner, text)}
+    if defer and session_id and not cls["keys"]:
+        save_pending(root, session_id, text)
+        return {"action": "pending", "tasks": [], "root": root}
     with locked(root):
         follows = current if current and reopen else None
         key = next_gw_key(root) if follows or not primary else primary
@@ -705,7 +772,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             return _create(root, key, cls, text, session_id, follows)
 
 
-def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows: dict | None = None) -> dict:
+def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows: dict | None = None,
+            openspec_timeout: float = OPENSPEC_TIMEOUT) -> dict:
     current = load_task(root, key)
     if current:  # created concurrently
         return {"action": "existing", "tasks": [current], "root": root}
@@ -732,7 +800,7 @@ def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows:
     status = None
     if cls["tier"] == MATERIAL:
         task["change"] = _new_change_name(root, task.get("follows") or key, title)
-        status = ensure_openspec_change(root, task["change"])
+        status = ensure_openspec_change(root, task["change"], openspec_timeout)
         task["openspec_intake"] = status
     head = (git(root, "rev-parse", "HEAD") or "").strip()
     task["base_commit"] = head or EMPTY_TREE
@@ -1725,8 +1793,8 @@ def waive(root: str, key: str, ident: str, reason: str) -> tuple[bool, str]:
     if not items:
         return False, f"{ident} is not an acceptance item of {key}"
     reason = clip(reason, 300)
-    if len(reason) < 5:
-        return False, "a waiver needs a reason"
+    if len(reason) < 5 or re.fullmatch(r"<.*>", reason):
+        return False, "a waiver needs a reason: replace the placeholder with why this is not proven"
     tty = ""
     with contextlib.suppress(OSError):
         tty = os.ttyname(0) if os.isatty(0) else ""
@@ -3433,6 +3501,17 @@ def assignment_frame(task: dict) -> str:
             "Status: completed|partial|blocked|failed; Step: N.M (the tasks.md step, if the assignment names one); "
             "Deliverables; Files; Verification (commands run and their results); Risks; Next. Your verification is "
             "a report: the task's declared checks decide.")
+
+
+def note_handback(root: str, key: str, agent_id: str, text: str) -> None:
+    """What an agent handed back through the hand-back tool, for its handover record."""
+    i = text.rfind("HANDOVER RESULT")
+
+    def apply(t):
+        a = agent_record(t, agent_id)
+        if a is not None and i >= 0:
+            a["handback"] = clip(redact(text[i:]), 3000)
+    update_task(root, key, apply)
 
 
 def record_handover(root: str, key: str, agent_id: str, agent_type: str, text: str) -> dict:

@@ -23,8 +23,8 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 4.3 Repositories stored in the approval; verify: an added repository is refused, older approvals unchanged, fixes and new sessions need none
 
 ## 5. Tasks and isolation
-- [ ] 5.1 Record at first work; verify: first edit, shell write, commit, push, PR, MCP write and subagent write are each denied; a summary prompt leaves nothing
-- [ ] 5.2 Repository isolation, waiver text, hand-back record; verify the bound session is still denied through `cd`, `git -C`, `--repo`, another worktree, an absolute path and a subagent, and that another session is not blocked
+- [x] 5.1 Record at first work; verify: first edit, shell write, commit, push, PR, MCP write and subagent write are each denied; a summary prompt leaves nothing
+- [x] 5.2 Repository isolation, waiver text, hand-back record; verify the bound session is still denied through `cd`, `git -C`, `--repo`, another worktree, an absolute path and a subagent, and that another session is not blocked
 
 ## 6. Checks and review
 - [ ] 6.1 `paths:`; verify: add, rename, delete, uncovered file, shared configuration, no paths, paths matching nothing, changed declaration, external operation with and without `(local)`
