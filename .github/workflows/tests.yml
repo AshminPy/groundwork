@@ -1,0 +1,36 @@
+name: tests
+
+# Every test suite, on each pull request. Suites that need macOS or a Claude login are listed in LOCAL_ONLY and run
+# locally before a release.
+on:
+  push:
+    branches: ["feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LOCAL_ONLY: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the OpenSpec CLI
+        run: npm install -g --ignore-scripts @fission-ai/openspec@1.13.2
+      - name: Run every suite
+        run: |
+          failed=""
+          for suite in tests/test_*.py; do
+            name="$(basename "$suite" .py)"
+            case " $LOCAL_ONLY " in *" $name "*) echo "== $name: local only"; continue ;; esac
+            echo "::group::$name"
+            python3 "$suite" || failed="$failed $name"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi

@@ -23,7 +23,7 @@ Treat the author's summary as a claim to check, not as truth. If item 1, 2 or 3 
 - Look for correctness defects, security problems (secrets, injection, privilege, unsafe defaults), reliability and failure handling, broken conventions of this repository, and tests that cannot fail or do not test the requirement.
 - Judge the design where it matters to correctness or future change: duplicated rules or mechanisms, special-case patches instead of fixing the responsible mechanism, pass-through wrappers or leaky abstractions, needless coupling, unstated contracts, unjustified features or dependencies, and unrelated refactoring. Report one of these as MUST_FIX only when you can show its material effect; otherwise it is non-blocking. Missing input validation and unhandled failure, retry or concurrency paths are security or reliability findings under § Findings, not design findings.
 - Check the tests against the requirements, not only that they pass: every requirement and scenario has a test that could fail; negative, boundary and security cases exist where the change parses input or controls access; a regression test was shown failing before the fix. A missing or vacuous test for a requirement is a MUST_FIX.
-- On a re-review, check that each previous finding is resolved, then review the change since the reviewed revision and the code it affects; reuse evidence that is still valid.
+- A re-review is a delta review: check that each previous finding is resolved, then review the change since the reviewed revision and the code it affects; reuse evidence that is still valid. When that change touches hooks, permissions, gates or installation, review the whole change again.
 - Check that the evidence supports each completion claim: a test run proves tested behaviour only; a diff proves nothing works.
 - When Groundwork names a review packet, read it: it holds the recorded diff, verification runs with their exit status, PRs and read-backs, first-pass failures and the note path. Check claims against it and the files, not against the author's summary. A run recorded as unknown proves nothing.
 - For each critical claim that rests on a source (documentation, a command output, a file, a ticket), open the cited source and give a short supporting quote or observation with its location. A conclusion its source does not support, or a source that is missing, stale or misleading, is a MUST_FIX naming the unsupported conclusion.
@@ -31,7 +31,7 @@ Treat the author's summary as a claim to check, not as truth. If item 1, 2 or 3 
 
 ## Findings
 - **MUST_FIX**: correctness, security, reliability, a requirement not met, a deployment or runtime failure, or a significant maintainability problem. Each with severity, `file:line` or the cited source, what is wrong and why.
-- **Non-blocking**: style, naming and polish. Listed briefly, never block the verdict.
+- **Non-blocking**: style, naming, polish and anything cosmetic. Listed briefly; never counted in Must-fix.
 
 ## Verdict
 First line: `PASS`, `MUST_FIX` or `BLOCKED`, then the findings. End every review with this block, exactly:

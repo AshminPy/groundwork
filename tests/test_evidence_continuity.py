@@ -767,7 +767,80 @@ def context_of(out) -> str:
     return ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext", "")
 
 
-TESTS = (test_runner_cannot_bypass, test_runner_sensitive_declared_check, test_runner_records, test_unknown_compound_runs, test_review_quality,
+def test_scoped_checks() -> None:
+    print("rc.3 6.1: a check goes stale by what it covers")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        for f in ("a/one.py", "a/two.py", "b/one.py", "shared.cfg"):
+            (repo / f).parent.mkdir(exist_ok=True)
+            (repo / f).write_text("x\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "files")
+        A, B, C, D = "python3 a.py", "python3 b.py", "python3 all.py", "python3 nothing.py"
+        plan = material(e, repo, "COR-610", approve=False)
+        text = (f"\n## Verification\n- `{A}` (paths: a/) (local)\n- `{B}` (paths: b/*.py)\n- `{C}`\n- `{D}` "
+                "(paths: gone/)\n")
+        (plan / "design.md").write_text("# Design\n" + text)
+
+        def approve(body: str = text):
+            e.approve(repo, "COR-610", plan="# Plan for COR-610\n" + body)
+
+        def run_all():
+            for c in (A, B, C, D):
+                e.ran(repo, c)
+
+        def state(fp=None) -> tuple:
+            v = e._with_cfg(lambda: gt.evidence_state(str(repo), gt.load_task(str(repo), "COR-610"), fp=fp))["verify"]
+            return tuple(v.get(c) for c in (A, B, C, D))
+        p, s = "passed", "stale"
+        approve()
+        run_all()
+        check("all pass", state() == (p, p, p, p), str(state()))
+
+        def change(name: str, do, undo, want: tuple):
+            do()
+            check(f"{name}: {want}", state() == want, str(state()))
+            undo()
+            check(f"{name}, undone: current again", state() == (p, p, p, p), str(state()))
+        one, new = repo / "a" / "one.py", repo / "a" / "new.py"
+        change("an edit in a/", lambda: one.write_text("y\n"), lambda: one.write_text("x\n"), (s, p, s, s))
+        change("a file added in a/", lambda: new.write_text("y\n"), new.unlink, (s, p, s, s))
+        change("a file deleted from a/", one.unlink, lambda: one.write_text("x\n"), (s, p, s, s))
+        change("a file renamed in a/", lambda: one.rename(new), lambda: new.rename(one), (s, p, s, s))
+        change("a file moved from a/ to b/", lambda: one.rename(repo / "b" / "m.py"),
+               lambda: (repo / "b" / "m.py").rename(one), (s, s, s, s))
+        shared = repo / "shared.cfg"
+        change("shared configuration", lambda: shared.write_text("y\n"), lambda: shared.write_text("x\n"), (s, s, s, s))
+        top = repo / "top.txt"
+        change("an uncovered new file", lambda: top.write_text("y\n"), top.unlink, (s, s, s, s))
+        one.write_text("y\n")
+        git(repo, "commit", "-qam", "a")
+        fp = e._with_cfg(lambda: gt.commit_fingerprint(str(repo)))
+        check("a commit is judged the same way", state(fp) == (s, p, s, s), str(state(fp)))
+        check("a fingerprint whose files are unknown counts as everything", state("0" * 16) == (s, s, s, s))
+        run_all()
+        e.ran(repo, "kubectl delete pod x")
+        check("an external operation spares only the `(local)` check", state() == (p, s, s, s), str(state()))
+        run_all()
+        (repo / "junk").mkdir()
+        e.ran(repo, "git checkout -- .")
+        check("a local operation in the repository spares none", state() == (s, s, s, s), str(state()))
+        run_all()
+        (plan / "design.md").write_text("# Design\n" + text.replace("(paths: b/*.py)", "(paths: a/)"))
+        one.write_text("z\n")
+        check("paths edited in the files after approval are not used", state() == (s, p, s, s), str(state()))
+        approve(text.replace("(paths: b/*.py)", "(paths: a/)"))
+        check("a changed declaration makes its checks stale", state() == (s, s, s, s), str(state()))
+        e.cli(repo, "revoke", "COR-610")
+        check("no approval, no paths", e._with_cfg(lambda: gt.check_scopes({"approvals": []}, {})) == {})
+        e._with_cfg(lambda: gt.update_task(str(repo), "COR-610", lambda t: t["evidence"].pop("last_local_op_ts", None)))
+        check("an operation recorded by rc.2 counts for `(local)` too", state()[0] == s)
+    finish()
+
+
+TESTS = (test_scoped_checks, test_runner_cannot_bypass, test_runner_sensitive_declared_check, test_runner_records, test_unknown_compound_runs, test_review_quality,
          test_external_outcomes, test_note_readback, test_resume_continuity, test_status_and_metrics,
          test_migration_and_rollback)
 

@@ -27,8 +27,8 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 5.2 Repository isolation, waiver text, hand-back record; verify the bound session is still denied through `cd`, `git -C`, `--repo`, another worktree, an absolute path and a subagent, and that another session is not blocked
 
 ## 6. Checks and review
-- [ ] 6.1 `paths:`; verify: add, rename, delete, uncovered file, shared configuration, no paths, paths matching nothing, changed declaration, external operation with and without `(local)`
-- [ ] 6.2 CI workflow; reviewer and validate guidance
+- [x] 6.1 `paths:`; verify: add, rename, delete, uncovered file, shared configuration, no paths, paths matching nothing, changed declaration, external operation with and without `(local)`
+- [x] 6.2 CI workflow; reviewer and validate guidance
 
 ## 7. Install, update, rollback
 - [ ] 7.1 Notes folder and permissions in setup and doctor

@@ -2861,11 +2861,11 @@ def on_post(data: dict) -> None:
                                  "as the declared verification. Run it exactly as declared, on its own.")
         for k, (seg, argv, label) in enumerate(checked_segments(segs, cwd)):
             if label and _affects_evidence(label, root) and _without_runner(seg["argv"]) not in declared:
-                events.append((k, 0, None, " ".join(argv)))
+                events.append((k, 0, None, " ".join(argv), label.effect == EXTERNAL))
         ops = 0
         touched = set()
         for _k, _order, t, what, *unknown in sorted(events, key=lambda e: (e[0], e[1])):
-            if t is not None and unknown:
+            if t is not None and unknown:  # for an operation, `unknown` holds whether it is external only
                 gt.record_verification(root, t["key"], what, None, "compound command")
                 notes.append(f"{t['key']}: `{what}` ran inside a compound command, so its own result is unknown and "
                              f"it does not count. Run it as `{gt.task_cli()} check {t['key']} -- {what}` (any pipe "
@@ -2884,7 +2884,7 @@ def on_post(data: dict) -> None:
                 continue
             for task in tasks:  # every operation is recorded; only the first three are reported
                 if task.get("tier") == gt.MATERIAL:
-                    gt.record_operation(root, task["key"], what)
+                    gt.record_operation(root, task["key"], what, bool(unknown and unknown[0]))
             ops += 1
             if ops <= 3:
                 notes.append(f"sensitive operation recorded (`{gt.clip(what, 80)}`); verification counts only after it.")

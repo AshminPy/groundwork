@@ -892,6 +892,27 @@ def verification_entries(text: str) -> list[str]:
 REPO_TAG = re.compile(r"\(repo:[ \t]*([^)\s]+)[ \t]*\)", re.IGNORECASE)
 
 
+# `- `cmd` (paths: a/, b.py) (local)`: the files the command checks, and that it reads only repository files. Read from
+# the plan the owner approves, never from a later edit (check_scopes).
+PATHS_TAG = re.compile(r"\(paths:[ \t]*([^)]*)\)", re.IGNORECASE)
+LOCAL_TAG = re.compile(r"\(local\)", re.IGNORECASE)
+
+
+def verification_scopes(text: str) -> dict[str, dict]:
+    """{command: {"paths": [...], "local": bool}} for the `## Verification` lines that declare either."""
+    found: dict[str, dict] = {}
+    for m in VERIFY_HEADING.finditer(text):
+        nxt = ANY_HEADING.search(text, m.end())
+        for line in COMMAND_LINE.finditer(text[m.end():nxt.start() if nxt else len(text)]):
+            rest = line.group(0)[line.end(1) - line.start(0):]
+            paths = PATHS_TAG.search(rest)
+            scope = {"paths": [p.strip().strip("`") for p in (paths.group(1) if paths else "").split(",") if p.strip()],
+                     "local": bool(LOCAL_TAG.search(rest))}
+            if scope["paths"] or scope["local"]:
+                found.setdefault(" ".join(line.group(1).split()), scope)
+    return found
+
+
 def verification_items(text: str) -> list[tuple[str, str]]:
     """(command, repository tag or "") for each command under `## Verification` headings in one artifact."""
     found = []
@@ -1307,6 +1328,7 @@ def phase(root: str, task: dict, plan: dict | None = None) -> str:
 
 # Generated caches that running the verification itself creates; never part of the fingerprint.
 GENERATED_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+_LISTINGS: dict[str, dict[str, str]] = {}  # fingerprint -> {path: "mode object"}, for fingerprints computed in this run
 FINGERPRINT_TIMEOUT = 8  # per git call; keeps a slow tree from stalling a hook in most cases
 LARGE_UNTRACKED = 5_000_000  # untracked files above this are fingerprinted by size and mtime, not hashed
 
@@ -1361,9 +1383,45 @@ def fingerprint(root: str, task: dict) -> str:
                 _git_in(root, env, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", "openspec",
                         *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is not None:
             tree = (_git_in(root, env, "write-tree") or "").strip()
+            listing = _git_in(root, env, "ls-files", "-s", "-z")
     if not tree:
         return "unavailable-" + os.urandom(8).hex()
-    return hashlib.sha256("\0".join([tree, *sorted(big)]).encode()).hexdigest()[:16] if big else tree[:16]
+    fp = hashlib.sha256("\0".join([tree, *sorted(big)]).encode()).hexdigest()[:16] if big else tree[:16]
+    _keep_listing(fp, listing, big)
+    return fp
+
+
+def _keep_listing(fp: str, listing: str | None, big: list[str] = ()) -> None:
+    if listing is None:
+        return
+    files = {}
+    for line in listing.split("\0"):
+        meta, tab, path = line.partition("\t")
+        if tab:
+            files[path] = meta
+    files.update(b.split("\0", 1) for b in big)
+    _LISTINGS[fp] = files
+
+
+def check_scopes(task: dict, plan: dict) -> dict[str, dict]:
+    """What each declared verification covers, from the approval that is current (the home plan's when inherited)."""
+    a = (plan.get("inherited") or {}).get("approval") or current_approval(task) or {}
+    scopes = a.get("scopes")
+    return scopes if isinstance(scopes, dict) else {}
+
+
+def scoped_prints(fp: str, scopes: dict[str, dict]) -> dict[str, str]:
+    """For each check with usable paths, a hash of the files it covers and of every file no check covers, at `fp`.
+    A check is left out, so it covers the whole repository, when its paths match no file or the files are unknown."""
+    files = _LISTINGS.get(fp)
+    if files is None:
+        return {}
+    covered = {cmd: {p for p in files if _touches(s["paths"], [p])} for cmd, s in scopes.items() if s.get("paths")}
+    covered = {cmd: paths for cmd, paths in covered.items() if paths}
+    shared = set(files).difference(*covered.values()) if covered else set()
+    declared = json.dumps(sorted((cmd, sorted(scopes[cmd]["paths"])) for cmd in covered))
+    return {cmd: hashlib.sha256("\0".join([declared] + [f"{p} {files[p]}" for p in sorted(paths | shared)]).encode(
+            "utf-8", "surrogateescape")).hexdigest()[:16] for cmd, paths in covered.items()}
 
 
 def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
@@ -1384,6 +1442,9 @@ def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
                 *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is None:
             return None
         tree = (_git_in(root, env, "write-tree") or "").strip()
+        listing = _git_in(root, env, "ls-files", "-s", "-z")
+    if tree:
+        _keep_listing(tree[:16], listing)
     return tree[:16] or None
 
 
@@ -1402,6 +1463,9 @@ def record_verification(root: str, key: str, cmd: str, ok: bool | None, detail: 
                  "detail": clip(detail, 200), "source": source, "attributed": ok is not None}
         if exit_code is not None:
             entry["exit"] = exit_code
+        scoped = scoped_prints(fp, check_scopes(t, read_plan(root, t) if t.get("change") else {})).get(cmd)
+        if scoped:
+            entry["scope_fp"] = scoped
         if ok is None:
             ev["unattributed"] = (ev.get("unattributed", []) + [entry])[-MAX_EVIDENCE:]
             add_history(t, "verification", f"unknown (compound command): {cmd}")
@@ -1452,11 +1516,15 @@ def redact(text: str) -> str:
     return text
 
 
-def record_operation(root: str, key: str, cmd: str) -> None:
-    """A sensitive operation ran after the user authorized it: verification must run again after it."""
+def record_operation(root: str, key: str, cmd: str, external: bool = False) -> None:
+    """A sensitive operation ran after the user authorized it: verification must run again after it. One on an external
+    system only does not change what a `(local)` check reads."""
     def apply(t):
         ev = t.setdefault("evidence", {})
+        ev.setdefault("last_local_op_ts", float(ev.get("last_op_ts") or 0))
         ev["last_op_ts"] = now()
+        if not external:
+            ev["last_local_op_ts"] = ev["last_op_ts"]
         ev["operations"] = (ev.get("operations", []) + [{"cmd": clip(cmd, 200), "ts": now()}])[-MAX_EVIDENCE:]
         add_history(t, "operation", cmd)
     update_task(root, key, apply)
@@ -1470,12 +1538,17 @@ def evidence_state(root: str, task: dict, plan: dict | None = None, fp: str | No
     plan = plan or read_plan(root, task)
     ev = task.get("evidence") or {}
     fp = fp or fingerprint(root, task)
-    last_op = float(ev.get("last_op_ts") or 0)
+    scopes = check_scopes(task, plan)
+    prints = scoped_prints(fp, scopes) if any(s.get("paths") for s in scopes.values()) else {}
     verify = {}
     for cmd in scoped_verify(plan, scope_repo(root) if repo is None else repo):
         runs = [r for r in ev.get("verifications", []) if r.get("cmd") == cmd]
-        # The latest run on the current code (after the last sensitive operation) decides.
-        current = [r for r in runs if r.get("fp") == fp and float(r.get("ts", 0)) >= last_op]
+        # The latest run on the current code it covers (after the last operation that can affect it) decides.
+        last_op = float(ev.get("last_op_ts") or 0)
+        if (scopes.get(cmd) or {}).get("local"):
+            last_op = float(ev.get("last_local_op_ts", last_op) or 0)
+        current = [r for r in runs if float(r.get("ts", 0)) >= last_op and (
+            r.get("fp") == fp or (cmd in prints and r.get("scope_fp") == prints[cmd]))]
         if current:
             verify[cmd] = "passed" if current[-1].get("ok") else "failed"
         else:
@@ -1904,6 +1977,9 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
             return (False, f"{key} is {t.get('status')}; nothing to approve")
         repos = plan_repos(plan_text) if plan_text else (
             _read_own_plan(root, t)["outcomes"]["pr_repos"] if t.get("change") else [])
+        scopes = verification_scopes(plan_text) if plan_text else {
+            c: s for n in ("tasks.md", "design.md", "proposal.md") if t.get("change")
+            for c, s in verification_scopes(_md(change_dir(root, t) / n)).items()}
         if t.get("tier") != MATERIAL:
             return (False, f"{key} is a STANDARD task: the request authorizes it; no plan approval is recorded")
         ts = now()
@@ -1913,7 +1989,7 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
                                "revision": _digest(f"{source}|{ts}|{digest}"), "plan_digest": digest,
                                "worktree": os.path.abspath(root), "branch": current_branch(root),
                                "repo": repo_identity(root), "permission_mode": permission_mode, "schema": SCHEMA,
-                               "repos": repos})
+                               "repos": repos, "scopes": scopes})
         t.pop("plan_presented", None)
         _bind_session(t, session_id)
         if t.get("status") in (PLANNING, APPROVED):
