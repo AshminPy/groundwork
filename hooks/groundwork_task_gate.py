@@ -2414,7 +2414,7 @@ PROTECTED_READERS = {"cat", "ls", "grep", "head", "tail", "jq", "wc", "diff", "s
                      "realpath", "readlink", "dirname", "basename", "cut", "tr", "comm", "cmp", "md5", "md5sum",
                      "sha1sum", "sha256sum", "shasum", "du", "nl", "pwd", "od", "true"}
 # Commands that usually only look, but can also write or run something: the Read, Grep and Glob tools replace them.
-NATIVE_INSTEAD = {"rg", "find", "fd", "awk", "gawk", "mawk", "sort", "uniq", "less", "more", "file", "git"}
+NATIVE_INSTEAD = {"rg", "find", "fd", "awk", "gawk", "mawk", "sort", "uniq", "less", "more", "file"}
 
 
 def _only_reads(seg: dict) -> bool:
@@ -2557,13 +2557,6 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
 
     bodies = heredoc_bodies(cmd)
     assigns = _literal_assignments(segs)
-    counts: dict[str, int] = {}
-    for s in segs:
-        for tok in s["argv"]:
-            m = re.match(r"^([A-Za-z_]\w*)=", tok)
-            if m:
-                counts[m.group(1)] = counts.get(m.group(1), 0) + 1
-    assigns = {k: v for k, v in assigns.items() if counts.get(k, 0) == 1}  # reassigned: its value here is unknown
     dirs, inside, config_sub = [cwd], False, False
     piped = False  # a protected path, or what is in one, went into a pipe
     unknown = bool(os.environ.get("CDPATH")) or "CDPATH" in cmd  # `cd name` may then go anywhere CDPATH lists

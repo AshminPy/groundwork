@@ -14,8 +14,8 @@ Approved 2026-12-10. They are part of the plan and take precedence over older wo
 | 3 | No bypass of a required backup; a narrow runner | Destructive operations, A4 |
 | 4 | Conservative evidence when dependencies are uncertain | Evidence and review, A5 |
 | 5 | Repository isolation cannot bypass task authorization | Approval and tasks, A12 |
-| 7 | 2026-12-11, after the third review: no exceptions for complex commands that involve protected settings, hooks or task records. Refuse them with an actionable reason; no parser growth and no list of dangerous flags | Routine corrections |
 | 6 | Measure every interruption; show unattended work and truthful tracking | tasks.md A1, A13 |
+| 7 | 2026-12-11, after the third review: no exceptions for complex commands that involve protected settings, hooks or task records. Refuse them with an actionable reason; no parser growth and no list of dangerous flags | Routine corrections |
 
 Standing limit: nothing is added to the parser, authorization or architecture beyond what these need; a native limit is documented instead.
 

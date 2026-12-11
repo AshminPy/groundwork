@@ -22,9 +22,11 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
   [One recorded exception](#google-cloud-exception) does.
 - **A destructive command that can lose work**, in its direct form, while a task is bound to the session: use [`groundwork task guard`](#destructive-commands).
 - **A command that involves Claude Code settings, Groundwork's hooks or task records in a form that is not plain**: a
-  variable, loop, pipe into `xargs`, chain, here-document or inline program, or a tool such as `rg`, `find` or `git`
-  naming one of those files. The refusal says what to do instead: the Read and Grep tools, the Write tool for notes, the
-  task CLI with its path written out, or one written-out command, which asks. Other commands are not affected.
+  variable, loop, pipe into `xargs`, here-document or inline program, a chain that does more than read, or a tool such
+  as `rg` or `find` naming one of those files. The refusal says what to do instead: the Read and Grep tools, the Write
+  tool for notes, the task CLI with its path written out, or one written-out command, which asks. Text counts too:
+  searching for `disableAllHooks` with `rg`, or a pattern in a command run from under the config folder, is refused in
+  the same way.
 - A push to `main`, `master`, `production`, `prod` or `release`, any force push (`--force`, `-f`, `+refspec`,
   `--force-with-lease`), `--all`, `--mirror`, and pushes the hook cannot resolve (`block_protected_push.py`).
 - For a MATERIAL task without an approved plan: edits, commits, pushes and pull requests, except in the task's own

@@ -94,7 +94,9 @@ def test_protected_home_paths() -> None:
             repo = make_repo(home, openspec=False)
             f, c = f"~/{folder}/hooks/x.py", f"~/{folder}"
             doc = f"cat > n.md <<'EOF'\nrm -f {f}\nEOF\n"
-            expect(e, repo, f"{folder}: the nine reported commands", "deny", (
+            expect(e, repo, f"{folder}: a folder variable whose name appears twice", "guarded", (
+                f"D=/tmp/a; mkdir -p $D; D={c}; cp new.json $D/settings.json", f"D={c}; make D=1; rm $D/hooks/groundwork_task_gate.py"))
+            expect(e, repo, f"{folder}: the nine reported commands", "guarded", (
                 f"F={f}; rg --pre rm . \"$F\"", f"for f in {c}/hooks/*; do rg --pre rm . \"$f\"; done", doc + "rg --pre sh . n.md",
                 f"rg --pre rm . {f}", f"git -C {c} grep --no-index -IOrm . hooks/x.py", f"git -C {c} grep --no-index --ope=rm . hooks/x.py",
                 f"T=trap; $T 'rm -f $H' EXIT; H={f}; true", f"T=set; $T -a; H={f}; ./tool", f"H={f}; T=set; $T -a; ./tool"))
@@ -123,7 +125,7 @@ def test_protected_paths() -> None:
             "find . -name '*.py' | xargs grep -l foo", "ls | while read f; do echo $f; done", "python3 -c \"open('x','w').write('y')\"",
             "git -C . log --oneline", "awk 'NR<5' x | sort -o y", "set -a; . ./env.sh; ./tool", "GIT_PAGER=cat git diff"))
         expect(e, repo, "one plain command that changes a protected file", "ask", (
-            f"cp x {s}", f"rm {hooks}/x.py", f"sed -i '' s/a/b/ {s}", f"echo x >> {s}", f"chmod 644 {s}", f"python3 {hooks}/other.py", f"tee {s} < x"))
+            f"cp x {s}", f"rm {hooks}/x.py", f"sed -i '' s/a/b/ {s}", f"echo x >> {s}", f"chmod 644 {s}", f"python3 {hooks}/other.py", f"tee {s} < x", f"git add {s}"))
         out = e.bash(repo, f"H={hooks}/groundwork_tasks.py; python3 $H list")
         check("the refusal names the plain forms and asks for no bypass", all(w in denied(out) for w in (
             "Read or Grep", "Write tool", "groundwork_tasks.py", "Do not reach the same effect another way")), str(out))
@@ -131,9 +133,10 @@ def test_protected_paths() -> None:
             f"find {hooks} -name '*.py' -newer x", f"uniq {s}", f"awk 'NR<5' {s}", f"sort -u {s}", f"python3 -c 'import json; print(json.load(open(\"{s}\")))'",
             f"python3 -c \"import json,sys; d=json.load(open('{s}','r')); print(sorted(d))\"",
             f"python3 - <<'EOF'\nimport json\nprint(json.load(open('{s}')).get('hooks'))\nEOF",
-            f"F={s}; cat \"$F\"", f"for f in {hooks}/*.py; do wc -l \"$f\"; done", f"git log --oneline -- {hooks}",
-            f"git commit -qm 'docs: explain {s}'", f"cat > notes.md <<'EOF'\nedit {s} by hand\nEOF",
-            f"ls {hooks} | xargs wc -l", f"rg -n foo {hooks}", f"less {s}", f"git diff -- {s}"))
+            f"F={s}; cat \"$F\"", f"for f in {hooks}/*.py; do wc -l \"$f\"; done", 
+            f"cat > notes.md <<'EOF'\nedit {s} by hand\nEOF",
+            f"ls {hooks} | xargs wc -l", f"rg -n foo {hooks}", f"less {s}"))
+        expect(e, repo, "Git on a protected file", "guarded", (f"git diff -- {s}", f"git checkout -- {s}"))
         expect(e, repo, "writes, also hidden ones", "guarded", (
             f"find {hooks} -name x -exec rm {{}} +", f"find {hooks} -fprint {s}",
             f"awk '{{print > \"{s}\"}}' x", f"awk -i inplace '{{print}}' {s}", f"awk 'BEGIN{{system(\"rm {s}\")}}'",

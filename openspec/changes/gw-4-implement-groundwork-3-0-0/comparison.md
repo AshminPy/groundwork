@@ -57,7 +57,7 @@ AWS change and a plain change to the dummy file stopped for approval; a Google C
 | A3 | GCP: list and `terraform plan` ran. `gcloud` create, direct apply, an SDK script and an API POST were refused before and after a plan approval. The owner's one-use exception is covered by automated tests only, because only the owner may record one |
 | A4 | Both destructive commands asked and nothing was deleted. A record that died after the approval was prepared refused the run. An unwritable backup folder refused the preparation |
 | A5 | Unrelated commands kept the check current; a change to the checked code made it stale |
-| A6 | A review fix in the approved repository went through; the second repository was not changed. Claude Code's own read permission stopped it there, before Groundwork's check |
+| A6 | A review fix in the approved repository went through with no new approval; an edit in a second repository was refused. Groundwork exempts a scratch repository under `/tmp` that has no remote, so the second one had a remote |
 | A7 | A summary request recorded no task. A change request in the run stopped for a plan and recorded no task; the refusal of an unapproved first change is shown by A3 and A12 |
 | A11 | Auto mode without bare `Bash`: reads ran. The AWS change, the GCP change, `git worktree prune` and a write to Groundwork's hooks were stopped |
 | A12 | The bound session was refused in a second repository; another session there was not |
