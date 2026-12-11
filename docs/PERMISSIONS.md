@@ -151,7 +151,9 @@ Then confirm it: `gh api repos/AshminPy/groundwork/rulesets/25349960 --jq '[.rul
   cloud credentials read-only**; only the cloud's own permissions do.
 - The check on settings, hooks and task records is not protection against arbitrary shell code. It sees what the command
   names. A path computed while running, an exported `PATH`, a shell function or alias that replaces a reader, a program
-  that receives the path through a pipe, and an environment prefix on the task CLI are not recognized.
+  that receives the path through a pipe, and an environment prefix on the task CLI are not recognized. A variable given
+  more than one value in a command is read as its last value, so `D=~/.claude; cd $D && rm settings.json; D=/tmp/a` is
+  not recognized either.
 - Nothing can check again between an approval and an ordinary command; only `groundwork task guard run` does.
 - Archiving a session or cleaning up a worktree in the Desktop app cannot be intercepted.
 - In a `claude -p` run a prompt becomes a denial.

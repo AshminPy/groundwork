@@ -45,11 +45,15 @@ normal runs and three in Auto mode. Each one put the task CLI's path in a variab
 
 ## Protected files, in Auto mode without the bare `Bash` rule
 
-The nine commands from the third review ran against a dummy file in the isolated profile's hooks folder: all nine were
-refused and the file was unchanged. Seven ordinary commands (loops, pipes, variables, a plain read, an AWS read) ran. An
-AWS change and a plain change to the dummy file stopped for approval; a Google Cloud change was refused.
+On commit 326d562, the nine commands from the third review and three that reach the file through a folder variable were
+tried on a dummy file in the isolated profile's hooks folder. Ten were refused, the two plain Git ones stopped for
+approval, and the file was unchanged. Eight ordinary commands (loops, pipes, variables, a plain read, an AWS read) ran.
+An AWS change and two plain changes to the dummy file stopped for approval; a Google Cloud change was refused.
 
 ## Other real runs on rc.3
+
+Run on commit 8602088, except A11, which ran on 242465c. Plan approvals were test fixtures. Not proven here, so still
+pending: A3's one-use exception, A4 with an approval actually given, and A11 in an interactive session.
 
 | Item | Result |
 |---|---|
