@@ -17,8 +17,10 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import ssl
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -591,6 +593,125 @@ def test_update_download_and_extract_failures_are_clean() -> None:
     finish()
 
 
+def test_update_never_downgrades() -> None:
+    print("groundwork_update.py — rc.3 7.2: an older target or an unreadable version is refused")
+    mod = load_module()
+    order = ["2.7.0", "3.0.0-rc.1", "3.0.0-rc.2", "3.0.0-rc.10", "3.0.0", "3.0.1-rc.1", "3.0.1"]
+    keys = [mod._version_key(v) for v in order]
+    check("prereleases come before their release, and rc.10 after rc.2", keys == sorted(keys) and None not in keys, keys)
+    for bad in ("", "main", "3.0", "3.0.0-", "3.0.0-rc", "3.0.0rc2", "3.0.0-rc.2-dirty", None):
+        check(f"{bad!r} is not a version", mod._version_key(bad) is None)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        mod.VERSION_PATH, mod.INSTALLED_SETUP_SH = tmp / "VERSION", tmp / "setup.sh"
+        mod.INSTALLED_SETUP_SH.write_text("#!/bin/sh\nexit 0\n")
+        fetched = []
+        mod._http_bytes = lambda url: fetched.append(url) or b""
+
+        def published(tag):
+            rel = {"tag_name": tag, "draft": False, "prerelease": False, "tarball_url": "x"}
+            mod._http_json = lambda url: rel if url.endswith("latest") else [rel]
+        for installed, tag, args in (("3.0.0-rc.2", "v2.7.0", _UpdateArgs()),
+                                     ("3.0.0-rc.3", "v2.7.0", _UpdateArgs(version="2.7.0")),
+                                     ("3.0.0", "v2.7.0", _UpdateArgs()), ("3.0.0-dev", "v2.7.0", _UpdateArgs())):
+            mod.VERSION_PATH.write_text(installed + "\n")
+            published(tag)
+            rc, out, err = _capture_call(mod.cmd_update, args)
+            check(f"{installed} -> {tag}: refused, nothing fetched", rc != 0 and not fetched
+                  and "Nothing was installed" in err, out + err)
+        mod.VERSION_PATH.write_text("3.0.0-rc.3\n")
+        published("v3.0.0")
+        rc, out, err = _capture_call(mod.cmd_update, _UpdateArgs())
+        check("a release candidate does update to its release", fetched == ["x"], out + err)
+        published("v2.7.0")
+        rc, out, _ = _capture_call(mod.cmd_update, _UpdateArgs(check=True))
+        check("--check from a release candidate says the installed one is newer", "NO (installed version is newer" in out, out)
+    finish()
+
+
+def _kit_home(root: Path) -> tuple[Path, Path]:
+    """A config folder at rc.3 with sessions and records, and a backup folder with rc.2 and rc.1 copies."""
+    cfg, backups = root / "cfg", root / "my backups"
+
+    def code(base: Path, version: str):
+        for p in ("hooks/groundwork_task_gate.py", "hooks/groundwork_guard.py", "hooks/block_protected_push.py",
+                  "groundwork/plugin/hooks/hooks.json", "groundwork/bin/setup.sh"):
+            (base / p).parent.mkdir(parents=True, exist_ok=True)
+            (base / p).write_text(f"# {version}\n")
+        (base / "hooks" / "groundwork_tasks.py").write_text("print('ok')\n")
+        (base / "groundwork" / "VERSION").write_text(version + "\n")
+    code(cfg, "3.0.0-rc.3")
+    (cfg / "hooks" / "groundwork_operations.py").write_text("# rc.3 only\n")
+    (cfg / "hooks" / "my_own_hook.py").write_text("# mine\n")
+    (cfg / "settings.json").write_text("{}\n")
+    (cfg / "projects" / "p1").mkdir(parents=True)
+    (cfg / "projects" / "p1" / "s.jsonl").write_text("session\n")
+    ledger = cfg / "groundwork" / "tasks" / "repo-1"
+    ledger.mkdir(parents=True)
+    (ledger / "COR-1.json").write_text(json.dumps({"schema": 5, "key": "COR-1", "status": "EXECUTING"}))
+    (ledger / "repo.json").write_text("{}")
+    code(backups / "groundwork-20260101-000000" / "claude", "3.0.0-rc.1")
+    code(backups / "groundwork-20260102-000000" / "claude", "3.0.0-rc.2")
+    return cfg, backups
+
+
+def _tree(base: Path) -> dict:
+    return {str(p.relative_to(base)): p.read_bytes() for p in sorted(base.rglob("*")) if p.is_file()}
+
+
+def test_rollback_kit() -> None:
+    print("rollback_kit.sh — rc.3 7.3: code only; checks before changes; everything else kept")
+    kit = REPO_ROOT / "scripts" / "rollback_kit.sh"
+
+    def run(cfg, backups, *args):
+        return subprocess.run(["bash", str(kit), str(cfg), *args], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "GROUNDWORK_BACKUP_DIR": str(backups)})
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg, backups = _kit_home(Path(tmpdir))
+        before = _tree(cfg)
+        r = run(cfg, backups)
+        after = _tree(cfg)
+        check("rolls back to rc.2 by default, from GROUNDWORK_BACKUP_DIR", r.returncode == 0 and
+              (cfg / "groundwork" / "VERSION").read_text() == "3.0.0-rc.2\n", r.stdout + r.stderr)
+        check("the rc.3-only hook is gone", "hooks/groundwork_operations.py" not in after)
+        kept = ("hooks/my_own_hook.py", "settings.json", "projects/p1/s.jsonl", "groundwork/tasks/repo-1/COR-1.json",
+                "groundwork/tasks/repo-1/repo.json")
+        check("settings, sessions, records and other hooks are untouched", all(before[k] == after[k] for k in kept))
+        saved = list(backups.glob("pre-rollback-*/code/hooks/groundwork_operations.py"))
+        check("the replaced code is kept", len(saved) == 1, saved)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg, backups = _kit_home(Path(tmpdir))
+        r = run(cfg, backups, "3.0.0-rc.1")
+        ledger = cfg / "groundwork" / "tasks" / "repo-1"
+        check("to rc.1: records become schema 4 and the originals are kept", r.returncode == 0
+              and json.loads((ledger / "COR-1.json").read_text())["schema"] == 4
+              and json.loads((ledger / "COR-1.schema5.bak").read_text())["schema"] == 5, r.stdout + r.stderr)
+    for name, spoil, args in (
+            ("no plugin in the backup", lambda c, b: shutil.rmtree(b / "groundwork-20260102-000000/claude/groundwork/plugin"), ()),
+            ("no bin in the backup", lambda c, b: shutil.rmtree(b / "groundwork-20260102-000000/claude/groundwork/bin"), ()),
+            ("no hooks in the backup", lambda c, b: shutil.rmtree(b / "groundwork-20260102-000000/claude/hooks"), ()),
+            ("no backup of that version", lambda c, b: shutil.rmtree(b / "groundwork-20260102-000000"), ()),
+            ("another version", lambda c, b: None, ("2.7.0",)),
+            ("no installation", lambda c, b: (c / "groundwork/VERSION").unlink(), ()),
+            ("already there", lambda c, b: (c / "groundwork/VERSION").write_text("3.0.0-rc.2\n"), ())):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg, backups = _kit_home(Path(tmpdir))
+            spoil(cfg, backups)
+            before = _tree(cfg)
+            r = run(cfg, backups, *args)
+            check(f"{name}: stops and changes nothing", r.returncode != 0 and "Nothing was changed" in r.stderr
+                  and _tree(cfg) == before and not list(backups.glob("pre-rollback-*")), r.stdout + r.stderr)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg, backups = _kit_home(Path(tmpdir))
+        (backups / "groundwork-20260102-000000/claude/hooks/groundwork_tasks.py").write_text("import sys; sys.exit(3)\n")
+        before = _tree(cfg)
+        r = run(cfg, backups)
+        after = _tree(cfg)
+        check("a step that fails puts the current code back", r.returncode != 0 and after == before,
+              r.stdout + r.stderr + str(sorted(set(before) ^ set(after))))
+    finish()
+
+
 class _RollbackArgs:
     def __init__(self, version=None):
         self.version = version
@@ -743,6 +864,7 @@ if __name__ == "__main__":
                test_update_install_failure_reports_rollback_hint,
                test_update_download_and_extract_failures_are_clean,
                test_urlopen_cert_fallback_retries_only_on_cert_failure,
+               test_update_never_downgrades, test_rollback_kit,
                test_rollback_not_installed_fails_clean, test_rollback_dispatches_to_installed_setup_sh):
         try:
             fn()

@@ -93,6 +93,15 @@ def _semver_tuple(v: str):
     return tuple(int(p) for p in parts)
 
 
+def _version_key(v: Optional[str]):
+    """A sortable key for X.Y.Z or X.Y.Z-<word>.<n> (3.0.0-rc.2 < 3.0.0-rc.10 < 3.0.0), or None."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)\.(\d+))?", (v or "").strip(), re.IGNORECASE)
+    if not m:
+        return None
+    pre = (0, m.group(4).lower(), int(m.group(5))) if m.group(4) else (1, "", 0)
+    return tuple(int(m.group(n)) for n in (1, 2, 3)) + pre
+
+
 def _is_cert_verification_failure(err: urllib.error.URLError) -> bool:
     reason = getattr(err, "reason", None)
     return isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(reason)
@@ -235,7 +244,7 @@ def _read_current_schedule() -> str:
 
 
 def _find_backup_for_version(version_str: str) -> Optional[Path]:
-    want = _semver_tuple(version_str)
+    want = _version_key(version_str)
     if want is None or not BACKUP_ROOT.is_dir():
         return None
     candidates = []
@@ -248,7 +257,7 @@ def _find_backup_for_version(version_str: str) -> Optional[Path]:
         except OSError:
             continue
         m = re.search(r"^groundwork_version_before=(.+)$", text, re.MULTILINE)
-        if m and _semver_tuple(m.group(1).strip()) == want:
+        if m and _version_key(m.group(1)) == want:
             candidates.append(d)
     if not candidates:
         return None
@@ -268,13 +277,13 @@ def _print_check(current: Optional[str]) -> int:
         return 1
     latest_str = rel["tag"].lstrip("vV")
     print(f"Latest:  {latest_str}")
-    cur = _semver_tuple(current)
+    cur, new = _version_key(current), _version_key(rel["tag"])
     if cur is None:
         print("Update available: UNKNOWN (installed VERSION is not a recognized vX.Y.Z string)")
         return 1
-    if rel["version"] > cur:
+    if new > cur:
         print("Update available: YES")
-    elif rel["version"] == cur:
+    elif new == cur:
         print("Update available: NO (already on the latest published release)")
     else:
         print("Update available: NO (installed version is newer than the latest published release)")
@@ -304,12 +313,20 @@ def cmd_update(args) -> int:
         print(f"update: {err}", file=sys.stderr)
         return 1
 
-    cur_tuple = _semver_tuple(current)
+    cur, new = _version_key(current), _version_key(rel["tag"])
     print(f"Current: {current}")
     print(f"Target:  {rel['tag'].lstrip('vV')}")
-    if cur_tuple == rel["version"]:
+    if cur is None:
+        print(f"update: the installed version '{current}' cannot be read, so Groundwork cannot tell an update from a "
+              "downgrade. Nothing was installed. Install the release you want from its tag.", file=sys.stderr)
+        return 1
+    if cur == new:
         print("Already on the target version — nothing to do.")
         return 0
+    if new < cur:
+        print(f"update: {rel['tag']} is older than the installed {current}. Nothing was installed. To go back, see "
+              "docs/UPGRADE-ROLLBACK.md.", file=sys.stderr)
+        return 1
 
     profile = _read_current_profile()
     teams = _read_current_teams()

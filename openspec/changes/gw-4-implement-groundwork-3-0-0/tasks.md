@@ -31,10 +31,10 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 6.2 CI workflow; reviewer and validate guidance
 
 ## 7. Install, update, rollback
-- [ ] 7.1 Notes folder and permissions in setup and doctor
-- [ ] 7.2 Version comparison and downgrade refusal
+- [x] 7.1 Notes folder and permissions in setup and doctor
+- [x] 7.2 Version comparison and downgrade refusal
 - [ ] 7.3 Rollback kit; verify on an isolated copy: install, upgrade from rc.2, roll back, records and sessions unchanged
-- [ ] 7.4 PR #58 decision
+- [x] 7.4 PR #58 decision: the two snapshot timing tests passed 20 of 20 runs, so their limits stay
 
 ## 8. Documentation
 - [ ] 8.1 PERMISSIONS, TASK-LIFECYCLE, TROUBLESHOOTING, UPGRADE-ROLLBACK, USER-GUIDE, CHANGELOG; limits stated

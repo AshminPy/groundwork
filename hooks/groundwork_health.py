@@ -252,6 +252,36 @@ def default_config_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
 
 
+def advisories(config_dir: Path) -> list[tuple[str, str, str]]:
+    """(label, state, detail) rows about the owner's own settings: where task notes go, and how permissions are set.
+    Reported only; Groundwork changes none of them."""
+    try:
+        settings = json.loads((config_dir / "settings.json").read_text())
+    except (OSError, ValueError):
+        return []
+    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    values = {k: str(os.environ.get(k) or env.get(k) or "") for k in ("GROUNDWORK_NOTE_VAULTS",
+                                                                     "GROUNDWORK_NOTE_VAULT_MAP")}
+    fix = "run ./setup.sh, or see docs/QUICKSTART.md"
+    if not any(values.values()):
+        rows = [("Notes folder", "NOT CONFIGURED", f"tasks cannot be completed without one; {fix}")]
+    else:
+        os.environ.update(values)
+        import groundwork_tasks as gt
+        vaults, _mapping, problems = gt.note_vaults()
+        rows = [("Notes folder", "INVALID", "; ".join(problems) + f"; {fix}") if problems else
+                ("Notes folder", "PASS", ", ".join(f"{n}: {p}" for n, p in vaults.items()))]
+    perms = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
+    rows.append(("Permission mode", "INFO", f"default: {perms.get('defaultMode') or 'default'}"))
+    if "disable" in (perms.get("disableAutoMode"), settings.get("disableAutoMode")):
+        rows.append(("Auto mode", "INFO", "switched off by disableAutoMode in settings.json"))
+    allow = perms.get("allow") if isinstance(perms.get("allow"), list) else []
+    if any(rule in ("Bash", "Bash(*)", "Bash(:*)") for rule in allow):
+        rows.append(("Bash rule", "ADVISORY", "permissions.allow has a bare Bash rule: outside Auto mode, a command "
+                     "Groundwork does not question runs without any prompt"))
+    return rows
+
+
 def session_start() -> None:
     try:
         json.load(sys.stdin)
@@ -283,6 +313,10 @@ def main(argv: list[str]) -> int:
             print("--config-dir needs a directory", file=sys.stderr)
             return 2
         config_dir = Path(os.path.expanduser(argv[i + 1]))
+    if "--advisories" in argv:
+        for label, state, detail in advisories(config_dir):
+            print(f"  {label:<19} {state:<15} {detail}")
+        return 0
     report = check(config_dir)
     if "--json" in argv:
         print(json.dumps(report, indent=2))

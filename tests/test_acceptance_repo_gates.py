@@ -561,6 +561,41 @@ def test_schema5_rollback_to_rc1() -> None:
         check("rc.1 read compatibility: marking the record schema 4 keeps every rc.2 field",
               {k: v for k, v in json.loads(path.read_text()).items() if k != "schema"}
               == {k: v for k, v in rec5.items() if k != "schema"})
+        path.write_text(json.dumps(rec5))
+    finish()
+
+
+def test_rc2_reads_rc3_records() -> None:
+    print("rc.2 reads what rc.3 writes: same schema, the added fields and folders are ignored")
+    import io
+    import tarfile
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        r = subprocess.run(["git", "-C", str(Path(gt.__file__).resolve().parent.parent), "archive", "v3.0.0-rc.2", "hooks"],
+                           capture_output=True)
+        check("v3.0.0-rc.2 is available for the rollback test", r.returncode == 0, r.stderr.decode(errors="replace"))
+        if r.returncode != 0:
+            finish()
+            return
+        tarfile.open(fileobj=io.BytesIO(r.stdout)).extractall(tmp / "rc2", filter="data")
+        rc2 = tmp / "rc2" / "hooks" / "groundwork_tasks.py"
+        ready_task(e, tmp, repo, "COR-796", marker=tmp / "rc2-ready")
+        path = e._with_cfg(lambda: gt.task_file(gt.repo_root(repo), "COR-796"))
+        before = path.read_bytes()
+        rec = json.loads(before)
+        check("the record holds rc.3 fields", "scopes" in json.dumps(rec) and "\"repos\"" in json.dumps(rec), str(sorted(rec)))
+        for folder in ("_waiting", "_pending"):
+            extra = e.cfg / "groundwork" / "tasks" / folder
+            extra.mkdir(parents=True, exist_ok=True)
+            (extra / "s1.json").write_text('{"ts": 1}')
+        for cmd in (("show", "COR-796"), ("list", "--all")):
+            r = subprocess.run([sys.executable, str(rc2), *cmd], cwd=repo, capture_output=True, text=True, timeout=60,
+                               env=e.env)
+            check(f"rc.2 `{cmd[0]}` reads the record", r.returncode == 0 and "COR-796" in r.stdout
+                  and "not known" not in r.stdout + r.stderr, r.stdout + r.stderr)
+        check("rc.2 reading changes nothing", path.read_bytes() == before)
     finish()
 
 
@@ -616,7 +651,7 @@ def test_req_and_needs() -> None:
 
 TESTS = (test_cross_repo_scoping, test_placeholder_items_and_runtime_pre, test_untracked_only_refusal,
          test_evidence_invalidation, test_completion_gate, test_pending_events, test_runner_and_waiver_bypass,
-         test_reporting, test_schema5_rollback_to_rc1, test_req_and_needs)
+         test_reporting, test_schema5_rollback_to_rc1, test_rc2_reads_rc3_records, test_req_and_needs)
 
 if __name__ == "__main__":
     started = time.time()
