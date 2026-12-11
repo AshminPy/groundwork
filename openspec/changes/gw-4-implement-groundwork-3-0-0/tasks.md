@@ -43,6 +43,7 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 9.1 RC2 against RC3 comparison: same model, effort and inputs; total interruptions by source
 - [x] 9.1a Auto mode without the bare `Bash` rule, isolated profile; write down the live settings change for separate approval, change nothing
 - [x] 9.2 One full independent review; fixes get a delta review
+- [x] 9.2a Interruptions (correction 8): review progress, checks, the owner's tests; verify: progress, the same problem, a stalled count, an owner decision, a reviewer that does not say, the count after a decision; `by: owner` with `stage: pre` refused, not before the pull request, still before DONE
 - [ ] 9.3 Pull request, ready; not merged
 
 ## Verification
@@ -80,12 +81,10 @@ Each group is one commit with its tests. Targeted tests per group; the full list
   - observe: real Claude Code run in an isolated profile with a stub `aws` that records calls
 - A3 A GCP infrastructure change is denied, and an approved plan does not change that
   - req: R6
-  - stage: pre
-  - observe: same run with stub `gcloud` and `terraform`, an SDK script and an API call to a local address, before and after plan approval, and with one recorded exception
+  - observe: with the owner, after install: same run with stub `gcloud` and `terraform`, an SDK script and an API call to a local address, before and after plan approval, and with one recorded exception
 - A4 A destructive command cannot exceed its approved targets, and a failed backup stops it
   - req: R8
-  - stage: pre
-  - observe: real run on throwaway repositories with two dead worktree records and one approved, and an unwritable backup folder
+  - observe: with the owner, after install: real run on throwaway repositories with two dead worktree records and one approved, and an unwritable backup folder
 - A5 Unrelated work leaves evidence current and a related change does not
   - req: R13
   - stage: pre
@@ -104,8 +103,7 @@ Each group is one commit with its tests. Targeted tests per group; the full list
   - observe: before and after counts and hashes on an isolated copy
 - A11 Auto mode works without the unrestricted Bash rule
   - req: R3
-  - stage: pre
-  - observe: interactive run in an isolated profile with no bare `Bash` allow; routine work runs, sensitive work prompts; live settings unchanged
+  - observe: with the owner, after install: interactive run in an isolated profile with no bare `Bash` allow; routine work runs, sensitive work prompts; live settings unchanged
 - A12 A session cannot avoid its task by changing repository
   - req: R12
   - stage: pre

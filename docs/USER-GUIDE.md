@@ -169,7 +169,7 @@ pr: merged
 **Status:** Enforced, for material tasks.
 
 - **How it works:** the read-only `groundwork:reviewer` agent, which did not write the code, checks it against the requirements. It must report `Must-fix: 0` for the current fingerprint.
-- **Example:** the review finds a missing error case. Claude fixes it, re-runs the checks and asks a fresh reviewer, who looks only at the fix unless it touches hooks, permissions, gates or installation.
+- **Example:** the review finds a missing error case. Claude fixes it, re-runs the affected checks and asks a fresh reviewer, who looks only at the fix unless it touches hooks, permissions, gates or installation. This goes on without you while each round makes progress; [when it does not](TASK-LIFECYCLE.md#limits), the task is blocked for your decision.
 - **Commands:** ask Claude to "run the groundwork reviewer".
 - **Benefit:** a second pair of eyes before your own.
 - **Limits:** it is also an AI model and can miss things. Each round costs tokens. It cannot run commands.
@@ -209,7 +209,7 @@ pr: my-org/infra
 
 **Status:** Enforced, for material tasks approved on RC2. The gate is built and tested; it is still [being proven in the pilot](#unverified-and-future).
 
-- **How it works:** the plan's `## Acceptance` section lists what must be true in the real environment. Every item must pass, be observed, or be waived by you.
+- **How it works:** the plan's `## Acceptance` section lists what must be true in the real environment. Every item must pass, be observed, or be waived by you. Items only you can do are marked `by: owner` in the plan and done in one session after the merge.
 - **Example:**
 
 ```markdown

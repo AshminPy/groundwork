@@ -17,6 +17,8 @@ Approved 2026-12-10. They are part of the plan and take precedence over older wo
 | 6 | Measure every interruption; show unattended work and truthful tracking | tasks.md A1, A13 |
 | 7 | 2026-12-11, after the third review: no exceptions for complex commands that involve protected settings, hooks or task records. Refuse them with an actionable reason; no parser growth and no list of dangerous flags | Routine corrections |
 
+| 8 | 2026-12-11: fix what keeps interrupting the work. Review findings are fixed without the owner while there is progress; checks go stale only for a reason; the owner's tests are found in planning and done in one session; refused commands stay correctable by Claude | Evidence and review, A3, A4, A11 |
+
 Standing limit: nothing is added to the parser, authorization or architecture beyond what these need; a native limit is documented instead.
 
 ## Baseline
@@ -140,6 +142,17 @@ While a prompt waits, a `PermissionRequest` hook records it on the task, the tra
 - CI: `tests.yml` runs the full suite on each pull request. Making it required is an owner setting. Suites that cannot run on Linux or need a login stay local and are listed.
 - Review: one full review. A later difference gets a delta review, unless it touches hooks, permissions, gates or installation. The gate still needs a valid review at the delivered commit. Cosmetic findings never count as must-fix (`agents/reviewer.md`).
 - `skills/validate` states when a real run is required.
+
+Interruptions (correction 8). What caused them on this task, and what changed:
+
+| Interruption | Cause | Change |
+|---|---|---|
+| The task blocked after each later review | A fixed cap of two reviews with findings, which also counted findings that were fixed, and counted the same reviews again after the owner's decision | `review_stop`: the same problem after two fix attempts, a count that two more reviews do not lower, or an owner decision the reviewer names. It ends by itself: the count must fall at least every second round. A reviewer that does not say what is unresolved gets the old cap. A clean review is still required before a pull request |
+| All 19 checks stale after a document or scratch script | The approved plan did not say what any check covers, so every change counted | No change to the gate, which stays conservative: the plan skill now requires `(paths: …)` and `(local)` where they are known, and stale checks wait for the final change |
+| Acceptance tests that only the owner can do stopped the pull request | Nothing marked them, and three were `stage: pre` | `by: owner`, refused as `stage: pre`, listed as one session. A3, A4 and A11 of this plan move after the merge (RC2, which runs this task, cannot read the new field) |
+| Harmless refused commands | Corrected by Claude already (correction 7) | Unchanged; the tests for it stay |
+
+Also documented: a variable given more than one value is read as its last value, as in rc.2, so `D=~/.claude; cd $D && rm settings.json; D=/tmp/a` is not recognized. Following it would grow the parser.
 
 ## Install
 - Setup asks once for the notes folder, only when unset; non-interactive prints how. Doctor reports configured, missing, invalid or not found, with the fix.

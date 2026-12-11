@@ -112,6 +112,13 @@ def parse_review_result(text: str) -> dict:
     reviewed = re.search(r"\b[0-9a-f]{16}\b", fields.get("reviewed", "").lower())
     if reviewed:
         result["reviewed"] = reviewed.group()
+    unresolved = re.match(r"(\d+)|none\b", fields.get("unresolved", "").lower())
+    if unresolved:
+        result["unresolved"] = int(unresolved.group(1) or 0)
+    if fields.get("findings"):
+        result["findings"] = fields["findings"]
+    if not re.match(r"none\b|n/a\b|(?:no|-)?\W*$", fields.get("owner decision", "").lower()):
+        result["owner_decision"] = fields["owner decision"]
     return result
 
 

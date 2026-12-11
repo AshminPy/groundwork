@@ -575,12 +575,62 @@ def test_reviews() -> None:
         st = with_cfg(e, lambda: gt.evidence_state(str(repo), gt.load_task(str(repo), "COR-350")))
         check("negative: after a code edit the review no longer counts", st["review"] is None, str(st))
 
-        # review cap: one review + one re-review; the third MUST FIX blocks
+        # rounds that show no progress: reviews that do not say whether earlier findings are resolved
         for i in range(3):
             out = e.reviewed(repo, REVIEW_BAD)
         t = e.task(repo, "COR-350")
-        check("negative: a third MUST FIX review blocks the task", t["status"] == gt.BLOCKED and "BLOCKED" in context(out),
-              t["status"] + context(out))
+        check("negative: a third MUST FIX review without progress blocks the task",
+              t["status"] == gt.BLOCKED and "BLOCKED" in context(out), t["status"] + context(out))
+    finish()
+
+
+def test_review_progress() -> None:
+    print("review findings: Claude goes on while each round makes progress, and stops for the owner when none does")
+
+    def rounds(key: str, *seen) -> list[str]:
+        """One task, one review per (must-fix, unresolved, owner decision); EXECUTING or BLOCKED after each."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            e = Env(tmp)
+            repo = make_repo(tmp)
+            material(e, repo, key)
+            write(e, repo)
+            out = []
+            for i, (must_fix, unresolved, *owner) in enumerate(seen):
+                if must_fix == "clear":
+                    e.cli(repo, "block", key, "--clear")
+                    continue
+                (repo / "README.md").write_text(f"round {i}\n")
+                extra = ("" if unresolved is None else f"Unresolved: {unresolved}\n") + \
+                    (f"Owner decision: {owner[0]}\n" if owner else "")
+                verdict = "changes-required" if must_fix else "approve"
+                note = context(e.reviewed(repo, f"REVIEW RESULT\nVerdict: {verdict}\nMust-fix: {must_fix}\n{extra}"
+                                                "Findings: one\n"))
+                t = e.task(repo, key)
+                assert t["reviews"][-1]["valid"], t["reviews"][-1]
+                out.append("blocked" if t["status"] == gt.BLOCKED else "goes on")
+                if t["status"] == gt.BLOCKED and "BLOCKED" not in note:
+                    out[-1] += " silently"
+            return out
+    on, off = "goes on", "blocked"
+    for name, seen, wanted in (
+            ("fewer findings each round", [(5, None), (4, 0), (3, 0), (2, 0), (1, 0)], [on] * 5),
+            ("a round that does not lower the count is allowed once", [(7, None), (2, 0), (2, 0), (1, 0)], [on] * 4),
+            ("GW-4's own five reviews, each earlier finding resolved", [(7, None), (2, 0), (2, 0), (1, 0), (2, 0)], [on] * 5),
+            ("the same problem after one fix attempt goes on", [(1, None), (1, 1), (0, 0)], [on] * 3),
+            ("negative: the same problem after two fix attempts", [(3, None), (2, 1), (1, 1)], [on, on, off]),
+            ("negative: always new findings, never fewer", [(1, None), (1, 0), (1, 0)], [on, on, off]),
+            ("negative: more findings than before", [(2, None), (3, 0), (4, 0)], [on, on, off]),
+            ("negative: the count falls, then stalls", [(5, None), (2, 0), (3, 0), (2, 0)], [on, on, on, off]),
+            ("negative: a reviewer that does not say what is unresolved is not progress", [(5, None), (4, None), (3, None)],
+             [on, on, off]),
+            ("negative: a review that needs the owner stops at once", [(1, None, "which region to use")], [off]),
+            ("`Owner decision: none` does not stop", [(1, None, "none"), (1, "none", "None - all in scope")], [on, on]),
+            ("a pass ends the count", [(1, None), (1, 0), (0, 0), (1, 0), (1, 0)], [on] * 5),
+            ("after the owner's decision the count starts again",
+             [(1, None), (1, 0), (1, 0), ("clear", 0), (1, 0), (1, 0), (1, 0)], [on, on, off, on, on, off])):
+        got = rounds("COR-351", *seen)
+        check(name, got == wanted, f"{got} wanted {wanted}")
     finish()
 
 
@@ -1116,7 +1166,7 @@ def test_routing_and_checkpoints() -> None:
 
 
 TESTS = (test_state_and_ledger, test_genuine_approval, test_approval_gate, test_plan_check,
-         test_standard_and_worktrees, test_reviews,
+         test_standard_and_worktrees, test_reviews, test_review_progress,
          test_pr_stop_completion, test_pr_gate_chained_commit, test_pr_gate_target_revision,
          test_explained_prompts, test_waiting_prompts, test_approved_repositories, test_first_work, test_waiver_text,
          test_routing_and_checkpoints)

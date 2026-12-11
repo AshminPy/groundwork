@@ -602,6 +602,64 @@ def test_rc2_reads_rc3_records() -> None:
 
 # --------------------------------------------------------------------------- linked requirement and prerequisites
 
+def test_owner_session() -> None:
+    print("acceptance items that need the owner: found in the plan, one session, after delivery")
+    items = ("- A1 The prompt reads well\n  - req: R1\n  - by: owner\n  - observe: the owner reads it\n"
+             "- A2 The delete runs\n  - req: R2\n  - by: owner\n  - observe: the owner approves it\n"
+             "- A3 The probe answers\n  - req: R3\n  - stage: pre\n  - run: `python3 rt.py`\n  - expect: /state: ready/\n")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        marker = tmp / "up"
+        marker.write_text("")
+        ready_task(e, tmp, repo, "COR-690", acceptance=items, marker=marker, outcome="- pr: merged")
+        plan = plan_of(e, repo, "COR-690")
+        check("the plan is valid and names the owner's items", not plan["problems"]
+              and [i["id"] for i in plan["acceptance"] if i.get("by") == "owner"] == ["A1", "A2"], str(plan["problems"]))
+        gate = " ".join(problems_at(e, repo, "COR-690"))
+        check("only the item Claude can prove stands before the pull request", "A3" in gate and "A1" not in gate
+              and "A2" not in gate, gate)
+        e.cli(repo, "check", "COR-690", "--", "python3", "rt.py")
+        check("the pull request then waits for nothing of the owner's", problems_at(e, repo, "COR-690") == [],
+              str(problems_at(e, repo, "COR-690")))
+        shown = e.cli(repo, "show", "COR-690").stdout
+        check("status lists them as one session", "one test session with the owner, after the merge: A1, A2" in shown, shown)
+        data = json.loads(e.cli(repo, "status", "COR-690", "--json").stdout)
+        check("the projection marks them", [i["by"] for i in data["acceptance"]["items"]] == ["owner", "owner", ""],
+              str(data["acceptance"]["items"]))
+        check("negative: they still stand between the task and DONE",
+              e.cli(repo, "complete", "COR-690").returncode == 1 and e.task(repo, "COR-690")["status"] != gt.DONE)
+        for n, (text, wanted) in enumerate((
+                (items.replace("  - by: owner\n", "  - by: owner\n  - stage: pre\n", 1), "one session after the merge"),
+                (items.replace("by: owner", "by: Claude", 1), "is not `owner`"))):
+            other = make_repo(tmp, f"bad{n}")
+            ready_task(e, tmp, other, f"COR-69{n + 1}", acceptance=text, marker=marker, origin=False)
+            probs = " ".join(plan_of(e, other, f"COR-69{n + 1}")["problems"])
+            check(f"negative: {wanted}", wanted in probs, probs)
+    finish()
+
+
+def test_owner_session_after_merge() -> None:
+    print("after the merge the owner is asked once, for every open item")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        ready_task(e, tmp, repo, "COR-695", origin=False, acceptance=(
+            "- A1 First\n  - req: R1\n  - by: owner\n  - observe: x\n- A2 Second\n  - req: R2\n  - by: owner\n  - observe: y\n"))
+
+        def asks() -> str:
+            return json.loads(e.cli(repo, "status", "COR-695", "--json").stdout)["owner_action"]
+        e.cli(repo, "check", "COR-695")
+        check("both items in one request", "test session" in asks() and "A1, A2" in asks(), asks())
+        e.cli(repo, "check", "COR-695", "--observe", "A1", "--evidence", "the owner's screenshot, notes.md:3, reads well")
+        check("a recorded item leaves the list", "A2" in asks() and "A1" not in asks(), asks())
+        e.cli(repo, "check", "COR-695", "--observe", "A2", "--evidence", "the owner's screenshot, notes.md:4, ran")
+        check("nothing is asked when all are recorded", "test session" not in asks(), asks())
+    finish()
+
+
 def test_req_and_needs() -> None:
     print("acceptance items carry a linked requirement; needs: orders items and invalidates early results")
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -651,7 +709,8 @@ def test_req_and_needs() -> None:
 
 TESTS = (test_cross_repo_scoping, test_placeholder_items_and_runtime_pre, test_untracked_only_refusal,
          test_evidence_invalidation, test_completion_gate, test_pending_events, test_runner_and_waiver_bypass,
-         test_reporting, test_schema5_rollback_to_rc1, test_rc2_reads_rc3_records, test_req_and_needs)
+         test_reporting, test_schema5_rollback_to_rc1, test_rc2_reads_rc3_records, test_owner_session,
+         test_owner_session_after_merge, test_req_and_needs)
 
 if __name__ == "__main__":
     started = time.time()

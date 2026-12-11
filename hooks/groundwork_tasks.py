@@ -927,6 +927,7 @@ def verification_items(text: str) -> list[tuple[str, str]]:
 # `## Acceptance`: what proves the task's workflow works in the real environment (rc.2). Items are not checkboxes:
 #   - A<n> <what is proven>
 #     - stage: pre | post        pre gates its repository's pull request; post (default) gates DONE
+#     - by: owner                only the owner can do it; post only, so all of them fit in one session
 #     - repo: owner/name         default: the home repository; must be the home repository or a declared `pr:` repository
 #     - env / resource: text     where it was proven (kept with each result)
 #     - each: name = v1, v2      expands `<name>` in run: into one literal item per value
@@ -940,7 +941,7 @@ ACCEPT_HEADING = re.compile(r"^#{2,3}[ \t]+acceptance(?:[ \t]+tests?)?[ \t]*#*[ 
 ACCEPT_ITEM = re.compile(r"^[-*+][ \t]+(A\d{1,4})(?![\w\[])[ \t]*[:.·—–-]?[ \t]*(.*?)[ \t]*$")
 ACCEPT_NONE = re.compile(r"^[-*+][ \t]+none:[ \t]*(.*?)[ \t]*$", re.IGNORECASE)
 ACCEPT_FIELD = re.compile(r"^[ \t]+[-*+][ \t]+([A-Za-z]+):[ \t]*(.*?)[ \t]*$")
-ACCEPT_FIELDS = ("req", "stage", "repo", "env", "resource", "needs", "each", "run", "expect", "observe", "paths",
+ACCEPT_FIELDS = ("req", "stage", "by", "repo", "env", "resource", "needs", "each", "run", "expect", "observe", "paths",
                  "after")
 NEEDS_ID = re.compile(r"^A\d{1,4}$")
 ACCEPT_COMMENT = re.compile(r"[ \t]{2,}#.*$")
@@ -1029,6 +1030,14 @@ def acceptance_items(raw: list[dict], name: str, home: str, repos: list[str]) ->
         if stage not in ("pre", "post"):
             problems.append(f"{where}: `stage: {f['stage']}` is not pre or post")
             continue
+        by = (f.get("by") or "").lower()
+        if by not in ("", "owner"):
+            problems.append(f"{where}: `by: {f['by']}` is not `owner`; leave it out when Claude can do it")
+            continue
+        if by and stage == "pre":
+            problems.append(f"{where}: an item `by: owner` cannot be `stage: pre`; the owner does all of them in one "
+                            "session after the merge")
+            continue
         repo = (f.get("repo") or home).lower()
         if f.get("repo") and repo != home and repo not in repos:
             problems.append(f"{where}: `repo: {f['repo']}` is not the home repository or declared in ## Outcome as "
@@ -1040,7 +1049,7 @@ def acceptance_items(raw: list[dict], name: str, home: str, repos: list[str]) ->
             if after is None:
                 problems.append(f"{where}: `after: {f['after']}` is not a UTC time such as 2026-12-10T02:00Z")
                 continue
-        common = {"base": base, "title": r["title"], "stage": stage, "repo": repo, "env": f.get("env", ""),
+        common = {"base": base, "title": r["title"], "stage": stage, "by": by, "repo": repo, "env": f.get("env", ""),
                   "resource": f.get("resource", ""), "after": after, "source": name, "req": f["req"],
                   "needs": [n.strip() for n in (f.get("needs") or "").split(",") if n.strip()],
                   "paths": [p.strip() for p in (f.get("paths") or "").split(",") if p.strip()]}
@@ -1686,6 +1695,7 @@ def acceptance_state(root: str, task: dict, plan: dict | None = None) -> list[di
         mine = [e for e in entries if e.get("accept") == it["id"]]
         last = mine[-1] if mine else None
         row = {"id": it["id"], "base": it.get("base", it["id"]), "title": it["title"], "stage": it["stage"],
+               "by": it.get("by", ""),
                "repo": it["repo"], "kind": it["kind"], "cmd": it["cmd"], "expect": it["expect"],
                "observe": it["observe"], "env": it["env"], "req": it.get("req", ""), "needs": it.get("needs", []),
                "why": "", "entry": last}
@@ -1741,6 +1751,13 @@ def acceptance_summary(rows: list[dict]) -> dict:
     count = {s: sum(1 for r in rows if r["state"] == s) for s in
              ("passed", "observed", "waived", "failed", "stale", "pending", "untested")}
     return {"total": len(rows), "resolved": sum(count[s] for s in RESOLVED), **count}
+
+
+def owner_items(root: str, task: dict, plan: dict | None = None) -> list[dict]:
+    """The open acceptance items only the owner can do."""
+    plan = plan or (read_plan(root, task) if task.get("change") else None)
+    return [r for r in (acceptance_state(root, task, plan) if plan else []) if r["by"] == "owner"
+            and r["state"] not in RESOLVED]
 
 
 def acceptance_hint(task: dict, row: dict) -> str:
@@ -2362,7 +2379,7 @@ def mark_executing(root: str, key: str) -> None:
 
 DEFAULT_REVIEWERS = ("groundwork:reviewer",)
 READ_ONLY_TOOLS = {"Read", "Grep", "Glob"}
-MAX_REVIEW_ROUNDS = 2  # one review and one re-review per plan revision; a third MUST FIX blocks the task
+REVIEW_TRIES = 2  # rounds of MUST FIX in a row without progress before the owner decides (review_stop)
 
 
 def reviewer_types() -> tuple[str, ...]:
@@ -2423,6 +2440,8 @@ def record_subagent_review(root: str, key: str, agent_id: str, agent_type: str, 
         a = current_approval(t) or {}
         rec = {"agent_id": agent_id, "agent_type": clip(agent_type, 80), "source": source, "ts": now(), "fp": fp,
                "must_fix": mf, "verdict": result.get("verdict"), "valid": not problems,
+               "unresolved": result.get("unresolved"), "findings": clip(redact(result.get("findings", "")), 300),
+               "owner_decision": clip(redact(result.get("owner_decision", "")), 160),
                "reason": "; ".join(problems), "revision": a.get("revision", ""), "digest": _digest(text or "")}
         t["reviews"].append(rec)
         if rec["valid"] and (mf or 0) > 0:
@@ -2632,6 +2651,9 @@ def write_review_packet(root: str, key: str, agent_id: str, fp: str) -> str | No
     lines += ["", "## Outcome", "", "The plan's `## Outcome` lines (`pr:`, `check:`) are external outcomes that Groundwork "
               "checks after the pull request is opened. They are not met at review time and an unmet one is not a "
               "review finding."]
+    lines += ["", "## Earlier reviews", ""] + [
+        f"- {iso(r.get('ts'))}, fingerprint {r.get('fp')}: Must-fix {r.get('must_fix')} - {r.get('findings') or 'not named'}"
+        for r in t.get("reviews", []) if r.get("valid")]
     lines += ["", "## First-pass failures", ""] + [f"- {json.dumps(e, sort_keys=True)}" for e in t.get("first_pass", [])]
     lines += ["", "## Pull requests", ""] + [f"- {json.dumps(p, sort_keys=True)}" for p in t.get("prs", [])]
     lines += ["", "## PR read-backs", ""] + [f"- {json.dumps(r, sort_keys=True)}" for r in t.get("pr_readbacks", [])]
@@ -2657,10 +2679,35 @@ def is_recorded_reviewer(root: str, target: str) -> bool:
                for t in load_tasks(root) for a in t.get("agents", []))
 
 
-def review_rounds(task: dict) -> int:
+def review_stop(task: dict) -> str | None:
+    """Why the latest MUST FIX review needs the owner, or None while fixing them makes progress. Counted over the
+    valid reviews of the approved plan since the last clean one, or the last one that stopped the task. A re-review that
+    does not say what is unresolved counts as one that left the same problem."""
     rev = (current_approval(task) or {}).get("revision", "")
-    return sum(1 for r in task.get("reviews", []) if r.get("valid") and r.get("revision", "") == rev
-               and (r.get("must_fix") or 0) > 0)
+    rounds: list[dict] = []
+    for r in task.get("reviews", []):
+        if not r.get("valid") or r.get("revision", "") != rev or r.get("must_fix") is None:
+            continue
+        rounds = rounds + [r] if r["must_fix"] > 0 else []
+        if r is not task["reviews"][-1] and r.get("stopped"):
+            rounds = []
+    if not rounds:
+        return None
+    if rounds[-1].get("owner_decision"):
+        return f"the reviewer needs the owner's decision: {rounds[-1]['owner_decision']}"
+    again = [i > 0 and r.get("unresolved") != 0 for i, r in enumerate(rounds)]
+    if len(rounds) > REVIEW_TRIES and all(again[-REVIEW_TRIES:]):
+        return f"the same review problem remains after {REVIEW_TRIES} fix attempts; owner decision needed"
+    counts = [r["must_fix"] for r in rounds]
+    if len(rounds) > REVIEW_TRIES and min(counts[-REVIEW_TRIES:]) >= min(counts[:-REVIEW_TRIES]):
+        return f"{REVIEW_TRIES} more reviews did not lower the MUST FIX count ({counts[-1]}); owner decision needed"
+    return None
+
+
+def stop_reviews(root: str, key: str, why: str) -> None:
+    """Block the task on the owner for `why`, and start a new count for the reviews after their decision."""
+    set_blocker(root, key, why, kind="owner")
+    update_task(root, key, lambda t: t["reviews"][-1].update(stopped=True))
 
 
 # Verification failures per check (decision 16): a fix attempt is a failing run at a new fingerprint.
@@ -3290,9 +3337,12 @@ def owner_action(root: str, task: dict) -> str:
     if st == BLOCKED:
         last = (task.get("blockers") or [{}])[-1]
         return ("resolve the blocker: " + clip(last.get("reason"), 160)) if last.get("kind") == "owner" else "none"
-    if st == AWAITING_EXTERNAL:
-        left = outcome_state(root, task)[0]
-        return ("review and merge the pull request(s), or complete the declared deployment" if left else "none")
+    if st == AWAITING_EXTERNAL and outcome_state(root, task)[0]:
+        return "review and merge the pull request(s), or complete the declared deployment"
+    if st in (AWAITING_EXTERNAL, VERIFYING, DOCUMENTING):
+        ready = [r["id"] for r in owner_items(root, task) if r["state"] != "pending"]
+        if ready:
+            return f"one test session: {', '.join(ready)} (`{task_cli()} show {task.get('key')}` says what to do)"
     return "none"
 
 
@@ -3314,6 +3364,9 @@ def status_lines(root: str, task: dict) -> list[str]:
                      f"(use {task_cli()} check {task.get('key')} -- <command>)")
     if task.get("tier") == MATERIAL and is_open(task) and task.get("change") and current_approval(task):
         plan = read_plan(root, task)
+        mine = owner_items(root, task, plan)
+        if mine:
+            lines.append(f"  one test session with the owner, after the merge: {', '.join(r['id'] for r in mine)}")
         if not acceptance_gated(task, plan):
             lines.append("  acceptance gate: not active for this task (its plan was approved before schema 5); "
                          "re-approve the plan to enable it")
@@ -3343,7 +3396,7 @@ def acceptance_json(root: str, task: dict, plan: dict | None) -> dict:
             "declared": bool(plan and plan.get("acceptance_declared")),
             "none": (plan or {}).get("acceptance_none"),
             "items": [{"id": r["id"], "title": r["title"], "req": r.get("req", ""), "needs": r.get("needs", []),
-                       "stage": r["stage"], "repo": r["repo"], "kind": r["kind"],
+                       "stage": r["stage"], "by": r["by"], "repo": r["repo"], "kind": r["kind"],
                        "state": r["state"], "why": r["why"], "ts": (r["entry"] or {}).get("ts"),
                        "revision": (r["entry"] or {}).get("revision")} for r in rows]}
 

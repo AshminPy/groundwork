@@ -238,8 +238,10 @@ def test_review_quality() -> None:
         fp = [x for x in e.task(repo, "COR-530").get("first_pass", []) if x["kind"] == "review"]
         check("a MUST_FIX review is kept as a first-pass entry after an approving re-review",
               len(fp) == 1 and fp[0]["must_fix"] == 1, str(fp))
-        check("  ... review rounds unchanged (one round with must-fix)",
-              gt.review_rounds(e.task(repo, "COR-530")) == 1)
+        bad = next(r for r in e.task(repo, "COR-530")["reviews"] if r["must_fix"])
+        packet = e._with_cfg(lambda: Path(gt.write_review_packet(str(repo), "COR-530", "x", "y")).read_text())
+        check("the packet gives the next reviewer the earlier findings", bad["findings"]
+              and "## Earlier reviews" in packet and bad["findings"] in packet, str(bad))
 
         reviewer = e.task(repo, "COR-530")["agents"][0]["agent_id"]
         for target in (reviewer, reviewer.removeprefix("agent-")):

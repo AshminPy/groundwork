@@ -75,7 +75,7 @@ Then restart Claude Code. To rehearse first, copy the folder and name the copy i
 
 - It checks that the backup is complete before it changes anything, and puts the current code back if a step fails.
 - Backups are read from `GROUNDWORK_BACKUP_DIR`, or `~/.claude-backups`. The replaced code is kept in `pre-rollback-<timestamp>/` there; running RC3's `./setup.sh` again undoes the rollback.
-- **RC2** reads RC3's task records as they are. Checks limited with `(paths: …)` run again, and RC3's guarded commands, Google Cloud rules and repository limits no longer apply.
+- **RC2** reads RC3's task records as they are. Checks limited with `(paths: …)` run again, and RC3's guarded commands, Google Cloud rules and repository limits no longer apply. RC2 does not know `by: owner` in a plan: remove that line before working on such a task.
 - **RC1** needs task records marked schema 4, which the kit does, keeping each record as it was in `<KEY>.schema5.bak`. Do not restore an older `.schema4.bak`: it lacks later work. RC1 has no acceptance gate, so reinstall before completing a task that has acceptance items.
 
 ### Full restore

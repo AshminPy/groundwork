@@ -1946,14 +1946,15 @@ def capture_review(data: dict, text: str, source: str) -> str:
     if not rec["valid"]:
         return f"[Groundwork] {key}: review by {agent_type} recorded but not valid ({rec['reason']})."
     if (rec["must_fix"] or 0) > 0:
-        rounds = gt.review_rounds(gt.load_task(root, key))
-        if rounds > gt.MAX_REVIEW_ROUNDS:
-            gt.set_blocker(root, key, f"third review with MUST FIX ({rec['must_fix']}); owner decision needed", kind="owner")
-            return (f"[Groundwork] {key}: a third review reported MUST FIX; {key} is BLOCKED. Report the findings to "
-                    "the owner; do not dispatch another review.")
+        stop = gt.review_stop(gt.load_task(root, key))
+        if stop:
+            gt.stop_reviews(root, key, stop)
+            return (f"[Groundwork] {key}: {stop}; {key} is BLOCKED. Report the findings to the owner; do not "
+                    "dispatch another review.")
         gt.advance(root, key)
-        return (f"[Groundwork] {key}: review reported {rec['must_fix']} MUST FIX finding(s). Fix them within scope, "
-                "rerun only the checks whose result changed, then dispatch one fresh groundwork:reviewer.")
+        return (f"[Groundwork] {key}: review reported {rec['must_fix']} MUST FIX finding(s). No owner decision is "
+                "needed: fix them within scope, run the checks the fix affects, then dispatch one fresh "
+                "groundwork:reviewer. Every declared check runs on the final code, before the pull request.")
     st = gt.advance(root, key)
     return f"[Groundwork] {key}: verified review recorded (Must-fix 0, fingerprint {rec['fp']}); status {st}."
 
@@ -1976,7 +1977,9 @@ def on_subagent_start(data: dict) -> None:
             + (f"The recorded evidence (diff from the task's base commit, verification runs with exit status, PRs and "
                f"read-backs, first-pass failures, note path) is in {packet}: read it and check it against the "
                "files. " if packet else "")
-            + f"End with a REVIEW RESULT block: Verdict: approve|changes-required, Must-fix: N, Reviewed: {fp}."))
+            + "End with a REVIEW RESULT block: Verdict: approve|changes-required, Must-fix: N, Unresolved: N (of "
+            "those, how many an earlier review already reported), Owner decision: none or the question, "
+            f"Reviewed: {fp}."))
     else:
         add_context("SubagentStart", gt.assignment_frame(task))
 
