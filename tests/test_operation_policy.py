@@ -133,6 +133,16 @@ def test_protected_paths() -> None:
         expect(e, repo, "a note through one variable, the task CLI through another", "routine", (
             doc + f"H={cli}\npython3 $H note-ref X-1 $N && python3 $H complete X-1",
             f"H={cli}; N=/tmp/a.md; cp /tmp/b.md $N && python3 $H note-ref X-1 $N"))
+        tail = f"H={cli}\npython3 $H note-ref X-1 n.md; python3 $H complete X-1"
+        expect(e, repo, "computed values used before the path is assigned", "routine", (
+            f"C=$(git rev-parse HEAD | cut -c1-12) && cat > n.md <<EOF\ncommit $C\nEOF\n{tail}",
+            f"cd {repo} && C=$(git rev-parse HEAD | cut -c1-12) && N=n.md && sed -i '' \"s/a/$C/\" $N && cat >> $N <<'EOF'\nx\nEOF\n{tail}"))
+        expect(e, repo, "an earlier command that still sees the path", "guarded", (
+            f"f() {{ rm \"$H\"; }}; H={cli}; f", f"function f {{ rm \"$H\"; }}; H={cli}; f", f"export H; H={cli}; ./tool", f"set -a; H={cli}; ./tool",
+            f"trap 'rm $H' EXIT; H={cli}; true", f"alias f='rm $H'; H={cli}; f", f"for i in 1 2; do rm $H; H={cli}; done",
+            f"while true; do rm \"$H\"; H={cli}; done", f"declare -n R=H; H={cli}; rm $R", f"C=$(date); H={cli}; cp x $H", f"C=$(date); H={cli}; D=$H; rm $D",
+            f"C=$(date); H={cli}; rm $_", f"f() for x in 1; do rm $H; done; H={cli}; f", f"eval 'f() {{ rm $H; }}'; H={cli}; f", f"source ./x.sh; H={cli}; f",
+            f"export -f f; typeset -x H; H={cli}; ./tool", f"H={cli}; C=$(echo $H); rm $C"))
         expect(e, repo, "the protected path can reach another command", "guarded", (
             doc + f"H={cli}\npython3 $H list; cp $N $H", f"H={cli}; N=$H; cp x $N", f"H={cli}; python3 $H; echo x > $_",
             f"H={cli}; V=H; cp x ${{!V}}", f"H={cli}; N=a; printf -v N %s $H; cp x $N", f"H={cli}; N=a; read N <<< $H; cp x $N",
@@ -140,6 +150,24 @@ def test_protected_paths() -> None:
             f"H={cli}; N=a; set -a; python3 $H list; cp x $N", f"H={cli}; N=a; bash <<'EOF'\nrm $1\nEOF", f"H={cli}; N=a; cp x $(dirname $N)",
             f"H={cli}; N=a; bash <<EOF\nrm $H\nEOF", f"H={s}; N=a; cat $H; cp x $N $_", f"for H in {hooks}/*; do cp $N $H; done",
             f"H={cli}; N=a; eval 'cp x $N'", f"H={cli}; N=a; trap 'rm $H' EXIT; cp x $N", f"H={cli}; cp x $OUTSIDE"))
+        py = f"import shutil; shutil.rmtree('{hooks}')"
+        expect(e, repo, "Python that hides an open for writing", "guarded", (
+            f"python3 -c \"a=['{s}','w'];open(*a)\"", f"python3 -c \"d=dict(file='{s}',mode='w');open(**d)\"",
+            f"python3 -c \"import pathlib; pathlib.io.FileIO('{s}','w')\"", f"python3 -c \"import statistics; statistics.random._os.system('rm {s}')\"",
+            f"python3 -c \"import json; json.codecs.open('{s}','w')\"", f"python3 -c \"open('{s}', *['w'])\""))
+        expect(e, repo, "a document that the same command runs", "guarded", (
+            f"cat > n.md <<'EOF'\n{py}\nEOF\npython3 n.md", f"tee n.md <<'EOF' | python3 -\n{py}\nEOF", f"cat > n.md <<'EOF' && node ./n.md\n{py}\nEOF",
+            f"N=n.md; cat > $N <<'EOF'\n{py}\nEOF\npython3 $N", f"cat > n.md <<'EOF'\n{py}\nEOF\ncp n.md x.py", f"cat > n.md <<'EOF'\n{py}\nEOF\npython3 *.md",
+            f"cat > n.md <<'EOF'\n{py}\nEOF\nP=python3; $P n.md", f"cat > n.md <<'EOF'\n{py}\nEOF\nfind . -name n.md -exec python3 {{}} +",
+            f"cat > n.md <<'EOF'\n{py}\nEOF\nbash -c 'python3 n.md'", f"cat > n.md <<'EOF'\n{py}\nEOF\npython3 < n.md"))
+        expect(e, repo, "a document that nothing runs", "routine", (
+            f"mkdir -p notes && cat > notes/n.md <<'EOF'\nsee {s}\nEOF", f"cat > n.md <<'EOF'\nsee {s}\nEOF\ngit add n.md && git commit -qm x",
+            f"N=n.md; cat > $N <<'EOF'\nsee {s}\nEOF\npython3 {cli} note-ref X-1 $N", f"cat > n.md <<'EOF'\nsee {s}\nEOF\ncat n.md; ls -la"))
+        p = f"P={hooks}/groundwork_task_gate.py; "
+        expect(e, repo, "a protected path in a here-string", "guarded", (
+            p + 'xargs rm <<< "$P"', p + "python3 -c 'import os,sys; os.remove(sys.stdin.read().strip())' <<< \"$P\"", f"xargs rm <<< {hooks}/x.py",
+            p + "xargs rm <<EOF\n$P\nEOF", "P=a; " + p + 'xargs rm <<< "$P"', p + 'cat <<< "$P" | xargs rm', p + 'read x <<< "$P"; rm "$x"'))
+        expect(e, repo, "ordinary here-strings", "routine", ("jq . <<< '{}'", 'X=a; grep a <<< "$X"', 'X=a; xargs echo <<< "$X"'))
         out = e.bash(repo, f"T={cli}; python3 $T approve GW-1")
         check("task approve through a variable is denied", "owner's own terminal" in denied(out), str(out))
         out = e.bash(repo, f"T={cli}; python3 \"${{T}}\" waive GW-1 A1 x")
@@ -309,13 +337,20 @@ def test_gcp_other_routes() -> None:
             "cd mixed && terraform import x y", "cd silent && terraform apply", "cd empty && terraform apply", "terraform -chdir=json apply",
             "cd unreadable && terraform apply", "cd g && terraform apply saved.plan", "cd g && terragrunt apply", "terragrunt run-all apply",
             "cd g && terraform state rm x", "cd g && terraform taint x", "terraform -chdir=$D apply", "cd \"$D\" && terraform apply", "terraform apply",
+            "terragrunt --working-dir g apply -auto-approve", "terragrunt --terragrunt-working-dir g apply", "cd g && terragrunt stack run apply",
+            "cd g && terragrunt exec -- terraform apply", "terragrunt --log-level info --working-dir g destroy", "cd g && terragrunt run -- apply",
+            "git worktree prune; terraform -chdir=new apply -auto-approve", "docker stop x; terraform -chdir=new apply", "git worktree prune; git clone u new && cd new && terraform apply",
             "bash -c 'cd g && terraform apply'", "cd a && cd ../g && terraform apply", "cd g/../a && cd ../g && terraform state push f",
             "terraform -chdir=locked apply", "cd a && terragrunt apply --terragrunt-working-dir ../g", "cd a && terragrunt run --all apply"), t)
         judged("Terraform with other providers only", "ask", ("cd a && terraform apply", "terraform -chdir=a destroy", "cd a && tofu import x y",
                                                              "cd a && terraform apply saved.plan"), t)
         judged("Terraform reads", "routine", ("cd g && terraform plan", "terraform -chdir=g validate", "terraform fmt", "cd g && terragrunt plan",
+                                             "cd g && terragrunt --working-dir g plan -out apply", "cd g && terragrunt stack run plan", "cd g && terragrunt exec -- terraform plan",
                                              "terraform state list", "terraform apply --help"), t)
         os.chmod(Path(locked) / "x.tf", 0o600)
+    op = "guard run GW-4 0123456789ab"
+    judged("the words `guard run` replace no denial", "deny", (
+        f"bash -c 'gcloud compute instances delete vm -q' {op}", f"gcloud compute instances delete vm {op}", f"bash -c 'terraform apply' {op}"))
     judged("Spacelift runs", "ask", ("spacectl stack deploy --id s", "spacectl stack confirm --id s --run r"))
     judged("Spacelift reads", "routine", ("spacectl stack list", "spacectl stack logs --id s"))
     with tempfile.TemporaryDirectory() as d:

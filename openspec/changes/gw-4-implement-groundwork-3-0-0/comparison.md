@@ -25,17 +25,18 @@ answered a prompt, so every prompt counts as a stop. The same three workflows an
 | Run | Seconds (W1, W2, W3) | Output tokens (W1, W2, W3) | Cost in USD, total |
 |---|---|---|---|
 | rc.2 | 36, 54, 39 | 1513, 2812, 1974 | 0.50 |
-| rc.3 | 61, 58, 44 | 3217, 3275, 1937 | 0.58 |
-| rc.3, Auto mode | 55, 64, 46 | 2350, 3308, 1929 | 0.54 |
+| rc.3 | 59, 52, 39 | 3289, 2737, 1820 | 0.55 |
+| rc.3, Auto mode | 60, 49, 93 | 3022, 2444, 1521 | 0.74 |
 
 Unnecessary Groundwork prompts: rc.2 three, rc.3 none. Owner decisions: W3 needs one in every run. Declared checks: W3's
-one check passed in every run. Reviews: none ran in the runs above.
+one check passed in every run. Reviews: one ran, in the Auto mode W3.
 
 ## How to read this
 
 - It is a small sample: one run of each workflow for the final code. Results vary between runs.
-- Two earlier rc.3 rounds each showed one false Groundwork prompt (a note quoting commands; a note written through a
-  variable). Both were fixed, with tests, and the rounds were repeated. The numbers above are from the last round.
+- Earlier rc.3 rounds showed false Groundwork prompts, all when one command wrote a note and ran the task CLI through a
+  variable: four in five rounds. Each was fixed, with tests, and the rounds were repeated. The numbers above are from the
+  last round, after the independent review's first fixes. Other wordings of that command may still ask.
 - In one earlier rc.3 round W3 also ran three reviews; it still ended unfinished and was not shown as DONE.
 - `claude -p` cannot show a prompt, so how prompts look is not covered here (A9).
 

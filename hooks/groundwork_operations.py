@@ -58,12 +58,13 @@ class Finding(str):
         return new
 
 
-def worst(findings) -> Finding | None:
-    """The finding that decides: a denial, else the first prompt. A denial from a folder with nothing to read gives
-    way to one from a folder that could be read."""
+def worst(findings, same_command: bool = False) -> Finding | None:
+    """The finding that decides: a denial, else the first prompt. `same_command`: the findings are one command judged
+    in each folder it may run in, so a denial from a folder with nothing to read gives way to one that could be read."""
     found = [f for f in findings if f]
     guarded = next((f for f in found if f.guard), None)
-    for wanted in (lambda f: f.outcome == DENY and not f.unread, lambda f: f.outcome == ASK):
+    for wanted in (lambda f: f.outcome == DENY and not (same_command and f.unread), lambda f: f.outcome == ASK,
+                   lambda f: f.outcome == DENY):
         hit = next((f for f in found if wanted(f)), None)
         if hit:
             return hit.copy(guard=True) if guarded and hit.outcome == ASK else hit
@@ -426,12 +427,17 @@ def providers(folder: str) -> set[str] | None:
     return names or None
 
 
+TERRAFORM_VERBS = {"apply", "destroy", "import", "taint", "untaint", "state", "force-unlock", "workspace", "plan", "init",
+                   "validate", "output", "show", "fmt", "console", "graph", "providers", "refresh", "test", "get"}
+
+
 def terraform(name: str, args: list[str], cwd: str, base: str | None) -> Finding | None:
     words = [a for a in args if not a.startswith("-")]
     every = False
     if name == "terragrunt":
-        every = "run-all" in words or "--all" in args
-        words = [w for w in words if w not in ("run-all", "run")]
+        every = "run-all" in words or "stack" in words or "--all" in args
+        # flags with values, `run`, `stack run` and `exec -- terraform` come before the verb
+        words = words[next((i for i, w in enumerate(words) if w in TERRAFORM_VERBS or computed(w)), len(words)):]
     sub = words[0] if words else ""
     changes = sub in ("apply", "destroy", "import", "taint", "untaint") or (
         sub == "state" and words[1:2] and words[1] in ("rm", "mv", "push", "replace-provider"))

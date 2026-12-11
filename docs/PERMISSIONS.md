@@ -20,7 +20,7 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
   `tofu` or `terragrunt` `apply`, `destroy`, `import` and state changes when the folder names a Google provider or its
   providers cannot be read. Use Terraform, Git, a pull request and Spacelift. A plan approval does not change this.
   [One recorded exception](#google-cloud-exception) does.
-- **A destructive command that can lose work**, in its direct form: use [`groundwork task guard`](#destructive-commands).
+- **A destructive command that can lose work**, in its direct form, while a task is bound to the session: use [`groundwork task guard`](#destructive-commands).
 - A push to `main`, `master`, `production`, `prod` or `release`, any force push (`--force`, `-f`, `+refspec`,
   `--force-with-lease`), `--all`, `--mirror`, and pushes the hook cannot resolve (`block_protected_push.py`).
 - For a MATERIAL task without an approved plan: edits, commits, pushes and pull requests, except in the task's own
@@ -74,6 +74,8 @@ changed, and runs only that command.
   `checkout .`, `restore .`, `stash drop` and `clear`, and deleting a remote branch.
 - It stops when a target changed, appeared or vanished, the backup failed, or the id was used before.
 - A required backup cannot be skipped by a flag, an answer or a plan. You can still run the command yourself in a terminal.
+- A form the guard does not support (a variable, `git worktree remove --force`, `reset --hard -q`) has no backup; it
+  asks, and the answer is yours.
 - Scratch folders and dry runs stay routine.
 
 ## Google Cloud exception

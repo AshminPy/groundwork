@@ -430,7 +430,7 @@ def _split_operators(tok: str) -> list[str]:
 
 def split_segments(cmd: str):
     """[{argv, writes, prev, next}] for each simple command, or None when the command cannot be parsed.
-    `literal`: no here-document of the segment is expanded by the shell (their delimiters are quoted).
+    `inputs`: here-string operands. `literal`: no here-document of the segment is expanded by the shell (their delimiters are quoted).
     `writes`: an output redirection to a real file (also with no command, `> f`). prev/next: the operator
     before/after the segment; a newline after an operator (`a ||⏎b`) does not replace it."""
     prepared = _prepare_command(cmd)
@@ -445,19 +445,22 @@ def split_segments(cmd: str):
     except ValueError:
         return None
     segments, cur, writes, targets, docs, prev, n_docs, literal = [], [], False, [], [], None, 0, True
+    inputs: list[str] = []
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in SEPARATORS:
             if cur or writes or docs:
                 segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                                 "next": tok, "literal": literal})
+                                 "next": tok, "literal": literal, "inputs": inputs})
                 prev = tok
             elif tok != "\n" or prev is None:
                 prev = tok
-            cur, writes, targets, docs, literal = [], False, [], [], True
+            cur, writes, targets, docs, literal, inputs = [], False, [], [], True, []
         elif REDIRECT_RE.match(tok):
             target = (tokens[i + 1] if i + 1 < len(tokens) else "").translate(_DECODE)
+            if tok == "<<<":
+                inputs.append(target)
             if tok == "<<" and target.startswith(HEREDOC_MARK):
                 docs.append(n_docs)  # index into _prepare_command's bodies
                 literal = literal and target.startswith(HEREDOC_MARK * 2)
@@ -474,7 +477,7 @@ def split_segments(cmd: str):
         i += 1
     if cur or writes or docs:
         segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                         "next": None, "literal": literal})
+                         "next": None, "literal": literal, "inputs": inputs})
     return segments
 
 
@@ -652,7 +655,7 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     """A Finding when the command needs the user's authorization or is refused: it changes cloud, cluster, production
     or data systems, deletes outside the working tree, discards Git history or work, handles credentials, runs with
     elevated privileges, or runs commands Groundwork cannot see; else None (routine)."""
-    found = _segment_label(argv, cwd, depth, base)
+    found = _segment_label(argv, cwd, depth, base) or _guard_words(argv)
     if found is not None and not isinstance(found, Finding):
         found = _finding(found, argv, cwd, base)
     if (found is None or found.outcome != DENY) and _guarded(argv, cwd, found):
@@ -715,15 +718,23 @@ def _placed(label: str, u: list[str], args: list[str], cwd: str, base: str | Non
 
 
 def _guard_run(argv: list[str]) -> Finding | None:
-    """`groundwork task guard run KEY ID`, however the CLI is named: the one prompt of a guarded command."""
-    for i in range(len(argv) - 3):
-        if argv[i:i + 2] == ["guard", "run"]:
-            rec = destructive.load(gt.tasks_root(), argv[i + 3])
-            if rec is None:
-                return Finding("a guarded destructive command that is not prepared", effect=LOCAL)
-            return Finding("a guarded destructive command", effect=EXTERNAL if rec.get("external") else LOCAL,
-                           paths=(rec["where"],) if rec["kind"] != "rm" else tuple(rec["targets"]),
-                           facts={**destructive.shown(rec), "guard": rec["id"]})
+    """`groundwork task guard run KEY ID`, run by the task CLI itself: the one prompt of a guarded command."""
+    if not _task_cli(argv) or argv[2:4] != ["guard", "run"] or len(argv) != 6:
+        return None
+    rec = destructive.load(gt.tasks_root(), argv[5])
+    if rec is None:
+        return Finding("a guarded destructive command that is not prepared", effect=LOCAL)
+    return Finding("a guarded destructive command", effect=EXTERNAL if rec.get("external") else LOCAL,
+                   paths=(rec["where"],) if rec["kind"] != "rm" else tuple(rec["targets"]),
+                   facts={**destructive.shown(rec), "guard": rec["id"]})
+
+
+def _guard_words(argv: list[str]) -> Finding | None:
+    """`guard run` in a command that is not plainly the task CLI (`$G task guard run …`): it asks, and the CLI then
+    refuses, because the prompt could not show what would run."""
+    if ("guard", "run") in zip(argv, argv[1:]):
+        return Finding("a guarded destructive command in a form Groundwork cannot check (run the printed command)",
+                       effect=LOCAL)
     return None
 
 
@@ -1002,6 +1013,8 @@ def _git_destructive(words: list[str], args: list[str]) -> str | None:
         return f"git {sub} . (discards uncommitted changes)"
     if sub in ("checkout", "switch") and any(a in ("-f", "--force", "--discard-changes") for a in args):
         return f"git {sub} --force (discards uncommitted changes)"
+    if words[:2] == ["worktree", "remove"] and any(a == "--force" or re.match(r"^-f+$", a) for a in args):
+        return "git worktree remove --force (discards uncommitted work)"
     if sub == "filter-branch" or (sub == "update-ref" and "-d" in args) or words[:2] == ["reflog", "expire"]:
         return f"git {' '.join(words[:2]) if sub == 'reflog' else sub} (rewrites or drops history)"
     return None
@@ -1080,7 +1093,8 @@ def checked_segments(segs: list[dict], cwd: str, depth: int = 0, base: str | Non
     base = cwd if base is None else base  # the delete boundary stays the starting directory
     for s in segs:
         argv = _resolve_head(s["argv"], assigns)
-        label = worst(segment_sensitive(argv, d, depth, base) for d in dirs)
+        cli = [_expand_literal(w, assigns) for w in unwrap_run(argv)]
+        label = _guard_run(cli) or worst((segment_sensitive(argv, d, depth, base) for d in dirs), same_command=True)
         if label and label.paths and len(dirs) > 1:
             label = label.copy(paths=())
         yield s, argv, label
@@ -2430,6 +2444,7 @@ READ_SYS = {"argv", "stdin", "stdout", "stderr", "exit", "path", "version", "ver
 NOT_READ_ONLY = re.compile(
     r"writ|delete|unlink|remove|rename|replace|rmtree|exec|eval|compile|attr|__|import_|subprocess|popen|spawn|chmod|"
     r"chown|truncate|touch|mkdir|rmdir|link|dir_fd|fdopen|globals|locals|vars\b|\.copy|\.move|builtins|breakpoint|input|"
+    r"[(,]\s*\*|\._|\bio\b|fileio|system|codecs|"  # star arguments, and modules reached through another module
     r"\$|`|\\(?![nrt'\"\\dswbDSWB.\[\]()|*+?{}^/-])", re.IGNORECASE)
 OPEN_READ = re.compile(r"""\s*\(\s*(?:[^(),]|\([^(),]*\))*(?:,\s*(?:mode\s*=\s*)?['"]r[bt]?['"]\s*)?"""
                        r"""(?:,\s*(?:encoding|errors)\s*=\s*['"][\w-]*['"]\s*)*\)""")
@@ -2476,6 +2491,20 @@ def _pure_assignment(argv: list[str]) -> bool:
     names = [a.split("=", 1)[0] for a in argv if re.match(r"^[A-Za-z_]\w*=", a)]
     return bool(argv) and len(names) == len(argv) and not any(n in os.environ for n in names) and not any(
         "$(" in a or "`" in a for a in argv)
+
+
+def _may_run(seg: dict, files: list[str], assigns: dict) -> bool:
+    """Whether a segment may run one of the documents that the same command writes: any interpreter or program the
+    gate cannot name, or a command that mentions the document and is not a reader, Git or the task CLI."""
+    argv = unwrap_run(seg["argv"])
+    words = [_expand_literal(w, assigns) for w in argv]
+    if not words or _task_cli(words) or (_plain_reader(words) and not words[0].startswith("python")):
+        return False
+    name = os.path.basename(words[0])
+    if "/" in words[0] or "$" in words[0] or "`" in words[0] or name in SHELLS | {"source", ".", "eval", "xargs"} or \
+            re.match(r"^(?:python|node|perl|ruby|php|lua|deno|bun|osascript|Rscript)", name):
+        return True
+    return name not in ("git", "cd", "mkdir") and any(os.path.basename(f) in w for f in files for w in words[1:])
 
 
 def _cannot_hold(name: str, text: str, expanded: str, held: set[str], others: set[str]) -> bool:
@@ -2613,6 +2642,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     dirs, inside, config_sub = [cwd], False, False
     deferred, piped = False, False
     uses: list[list[str]] = []  # segments that use a variable and do more than read
+    earlier = False  # an earlier segment may still use a variable assigned after it
     held: set[str] = set()  # variables assigned a protected path here
     rest: list[tuple[str, str, str]] = []  # (command name, text, text the shell expands) of every other segment
     unknown = bool(os.environ.get("CDPATH")) or "CDPATH" in cmd  # `cd name` may then go anywhere CDPATH lists
@@ -2627,10 +2657,11 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         name = os.path.basename(argv[0]) if argv else ""
         body = "\n".join(docs)
         if docs and name in ("cat", "tee") and (s["literal"] or "$(" not in body and "`" not in body):
-            files = s["targets"] + (_words(argv[1:]) if name == "tee" else [])
-            if files and all(f.endswith(PROTECTED_TEXT_FILES) for f in files):
+            files = [_expand_literal(f, assigns) for f in s["targets"] + (_words(argv[1:]) if name == "tee" else [])]
+            if files and all(f.endswith(PROTECTED_TEXT_FILES) for f in files) and s["next"] not in ("|", "|&") and \
+                    not any(_may_run(o, files, assigns) for o in segs if o is not s):
                 docs = []  # prose written to a document
-        text = os.path.expandvars(" ".join(own + s["targets"] + docs))
+        text = os.path.expandvars(" ".join(own + s["targets"] + s["inputs"] + docs))
         named = inside or any(m in text for m in markers)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])
@@ -2654,7 +2685,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
             continue
         chdir = _wrapper_chdir(s["argv"])
         where = [os.path.normpath(os.path.join(d, os.path.expanduser(chdir))) for d in dirs] if chdir else dirs
-        words = argv[1:] + s["targets"]
+        words = argv[1:] + s["targets"] + s["inputs"]
         named = (named or any(resolves_protected(w, where) for w in words)
                  or (unknown and any(names_protected(w) for w in words)) or (config_sub and reaches))
         if depth < 3 and (name in SHELLS or name == "eval"):
@@ -2670,16 +2701,24 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
         reads = not s["writes"] and (_task_cli(argv) or _task_cli(resolved) or (
             _plain_reader(argv, body) and not (strip_wrappers(s["argv"])[1] and name.startswith("python"))))
         if named and not s["writes"] and _pure_assignment(s["argv"]):
+            if not deferred and not earlier:
+                uses, rest = [], []  # what ran before cannot hold a path that only this assignment names
             deferred = True
             held |= {a.split("=", 1)[0] for a in (s["argv"][1:2] if s["argv"][0] == "for" else s["argv"])}
             continue
         if named and not reads:
             return True
+        # a function, loop, trap, export or sourced file started here still acts after a later assignment
+        earlier = earlier or name in EXPORTERS | {"trap", "alias", "shopt", "setopt", "coproc", "read"} or (
+            s["next"] == "(" and bool(argv) and not argv[-1].endswith("$")) or bool(
+            set(s["argv"]) & (RESERVED_WORDS | {"for", "select", "case", "function"}))
         if not _task_cli(resolved):
-            rest.append((name, text, " ".join(own + s["targets"]) if s["literal"] and name not in SHELLS else text))
+            rest.append((name, text, " ".join(own + s["targets"] + s["inputs"]) if s["literal"] and name not in SHELLS else text))
         piped = piped or (named and s["next"] in ("|", "|&"))
         xargs = unwrap_run(_xargs_command(argv[1:])) if name == "xargs" else []
         if not reads and not (xargs and _plain_reader(xargs)):
+            if name in ("read", "xargs") and any("$" in t for t in s["inputs"] + ([] if s["literal"] else docs)):
+                uses.append(["<<"])  # the variable reaches it as input
             uses.append([name] if xargs or name in EXPORTERS | {"read"} or "$" in text or "`" in text else [])
     heads = {u[0] for u in uses if u}
     if deferred and heads - {"read", "xargs"} and not (
