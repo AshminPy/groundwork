@@ -1695,7 +1695,7 @@ def acceptance_state(root: str, task: dict, plan: dict | None = None) -> list[di
         mine = [e for e in entries if e.get("accept") == it["id"]]
         last = mine[-1] if mine else None
         row = {"id": it["id"], "base": it.get("base", it["id"]), "title": it["title"], "stage": it["stage"],
-               "by": it.get("by", ""),
+               "by": it.get("by", ""), "waits": [],
                "repo": it["repo"], "kind": it["kind"], "cmd": it["cmd"], "expect": it["expect"],
                "observe": it["observe"], "env": it["env"], "req": it.get("req", ""), "needs": it.get("needs", []),
                "why": "", "entry": last}
@@ -1740,6 +1740,8 @@ def _apply_needs(rows: list[dict]) -> list[dict]:
                 else:
                     continue
             if (row["state"], row["why"]) != new:
+                if row["waits"] or row["state"] != "pending":  # nothing but its prerequisites holds it up
+                    row["waits"] = open_
                 row["state"], row["why"] = new
                 changed = True
         if not changed:
@@ -1758,6 +1760,20 @@ def owner_items(root: str, task: dict, plan: dict | None = None) -> list[dict]:
     plan = plan or (read_plan(root, task) if task.get("change") else None)
     return [r for r in (acceptance_state(root, task, plan) if plan else []) if r["by"] == "owner"
             and r["state"] not in RESOLVED]
+
+
+def owner_session(rows: list[dict]) -> list[str]:
+    """The ids of the owner's open items that can be done now in one sitting: the ready ones, and those that wait only
+    for each other."""
+    ready: list[dict] = []
+    while True:
+        later = {r["base"] for r in rows if r not in ready}
+        bases = {r["base"] for r in ready} - later
+        more = [r for r in rows if r not in ready
+                and (r["state"] != "pending" or (r["waits"] and bases.issuperset(r["waits"])))]
+        if not more:
+            return [r["id"] for r in rows if r in ready]
+        ready += more
 
 
 def acceptance_hint(task: dict, row: dict) -> str:
@@ -2704,10 +2720,19 @@ def review_stop(task: dict) -> str | None:
     return None
 
 
-def stop_reviews(root: str, key: str, why: str) -> None:
-    """Block the task on the owner for `why`, and start a new count for the reviews after their decision."""
-    set_blocker(root, key, why, kind="owner")
-    update_task(root, key, lambda t: t["reviews"][-1].update(stopped=True))
+def stop_reviews(root: str, key: str) -> str | None:
+    """Why the task waits for the owner after its latest MUST FIX review, or None. Blocks the task when that review calls
+    for it; a task that is already blocked stays so. The count starts again with the review after the owner's decision."""
+    task = load_task(root, key)
+    if task.get("status") == BLOCKED:
+        why = (task.get("blockers") or [{}])[-1].get("reason") or "blocked"
+    else:
+        why = review_stop(task)
+        if why:
+            set_blocker(root, key, why, kind="owner")
+    if why:
+        update_task(root, key, lambda t: t["reviews"][-1].update(stopped=True))
+    return why
 
 
 # Verification failures per check (decision 16): a fix attempt is a failing run at a new fingerprint.
@@ -3339,8 +3364,9 @@ def owner_action(root: str, task: dict) -> str:
         return ("resolve the blocker: " + clip(last.get("reason"), 160)) if last.get("kind") == "owner" else "none"
     if st == AWAITING_EXTERNAL and outcome_state(root, task)[0]:
         return "review and merge the pull request(s), or complete the declared deployment"
-    if st in (AWAITING_EXTERNAL, VERIFYING, DOCUMENTING):
-        ready = [r["id"] for r in owner_items(root, task) if r["state"] != "pending"]
+    if st in (AWAITING_EXTERNAL, VERIFYING, DOCUMENTING) and task.get("change"):
+        plan = read_plan(root, task)
+        ready = owner_session(owner_items(root, task, plan)) if acceptance_gated(task, plan) else []
         if ready:
             return f"one test session: {', '.join(ready)} (`{task_cli()} show {task.get('key')}` says what to do)"
     return "none"
@@ -3385,6 +3411,8 @@ def acceptance_lines(root: str, task: dict, plan: dict) -> list[str]:
         why = f" — {r['why']}" if r["why"] else ""
         out.append(f"  accept {r['id']} ({r.get('req') or '-'}) · {r['stage']} · {r['state']} · {when} · {src} · "
                    f"{clip(r['title'], 70)}{why}")
+        if r["by"] == "owner" and r["state"] not in RESOLVED:
+            out.append(f"    for the owner: {clip(r['observe'] or r['cmd'], 400)}")
     return out
 
 

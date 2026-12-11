@@ -41,6 +41,10 @@ A review with MUST FIX findings SHALL NOT block the task while fixing them makes
 - **WHEN** the owner decides and the blocker is cleared
 - **THEN** the next review starts a new count
 
+#### Scenario: Another review before the owner's decision
+- **WHEN** a review with findings arrives while the task is blocked
+- **THEN** the task stays blocked and Claude is told to report to the owner
+
 ### Requirement: The owner's acceptance tests are one session
 An acceptance item only the owner can do SHALL be marked `by: owner` in the plan. It SHALL NOT be a prerequisite of a pull request, SHALL be listed with the others as one session after the merge, and SHALL be resolved before the task is DONE.
 

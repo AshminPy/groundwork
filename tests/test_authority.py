@@ -600,6 +600,9 @@ def test_review_progress() -> None:
                 if must_fix == "clear":
                     e.cli(repo, "block", key, "--clear")
                     continue
+                if must_fix == "block":
+                    e.cli(repo, "block", key, "waiting for a reason of its own", "--on", "external")
+                    continue
                 (repo / "README.md").write_text(f"round {i}\n")
                 extra = ("" if unresolved is None else f"Unresolved: {unresolved}\n") + \
                     (f"Owner decision: {owner[0]}\n" if owner else "")
@@ -609,7 +612,8 @@ def test_review_progress() -> None:
                 t = e.task(repo, key)
                 assert t["reviews"][-1]["valid"], t["reviews"][-1]
                 out.append("blocked" if t["status"] == gt.BLOCKED else "goes on")
-                if t["status"] == gt.BLOCKED and "BLOCKED" not in note:
+                assert len(t.get("blockers") or []) <= 1, t["blockers"]
+                if t["status"] == gt.BLOCKED and ("BLOCKED" not in note or "No owner decision" in note):
                     out[-1] += " silently"
             return out
     on, off = "goes on", "blocked"
@@ -627,10 +631,33 @@ def test_review_progress() -> None:
             ("negative: a review that needs the owner stops at once", [(1, None, "which region to use")], [off]),
             ("`Owner decision: none` does not stop", [(1, None, "none"), (1, "none", "None - all in scope")], [on, on]),
             ("a pass ends the count", [(1, None), (1, 0), (0, 0), (1, 0), (1, 0)], [on] * 5),
+            ("`Owner decision: None of them is safe` does stop", [(1, None, "None of the two is safe; which one?")], [off]),
+            ("negative: another review while the task is stopped changes nothing",
+             [(1, None), (1, 0), (1, 0), (1, 0), (1, 0)], [on, on, off, off, off]),
+            ("negative: the same after the reviewer asked for the owner", [(1, None, "which one"), (1, 0)], [off, off]),
+            ("negative: the same when the task is blocked for another reason", [("block", 0), (1, None)], [off]),
+            ("a review while stopped is not counted after the decision",
+             [(1, None), (1, 0), (1, 0), (1, 0), ("clear", 0), (1, 0), (1, 0), (1, 0)], [on, on, off, off, on, on, off]),
             ("after the owner's decision the count starts again",
              [(1, None), (1, 0), (1, 0), ("clear", 0), (1, 0), (1, 0), (1, 0)], [on, on, off, on, on, off])):
         got = rounds("COR-351", *seen)
         check(name, got == wanted, f"{got} wanted {wanted}")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        material(e, repo, "COR-352")
+        write(e, repo)
+        fp = e._with_cfg(lambda: gt.fingerprint(gt.repo_root(repo), {}))
+        base = {"cwd": str(repo), "session_id": e.session, "agent_id": "h1", "agent_type": "groundwork:reviewer"}
+        e.hook({"hook_event_name": "SubagentStart", **base})
+        call = {"message": f"REVIEW RESULT\nVerdict: changes-required\nMust-fix: 1\nReviewed: {fp}\n"
+                           "Owner decision: which region\nto use?\n"}
+        e.pre(repo, "SubagentHandback", call, agent_id="h1", agent_type="groundwork:reviewer")
+        e.post(repo, "SubagentHandback", call, agent_id="h1", agent_type="groundwork:reviewer")
+        note = context(e.post(repo, "Read", {"file_path": str(repo / "README.md")}))
+        check("a reviewer that hands its report back: the main session is told, and a two-line question is read",
+              "BLOCKED" in note and "which region" in note, note)
     finish()
 
 

@@ -1946,9 +1946,8 @@ def capture_review(data: dict, text: str, source: str) -> str:
     if not rec["valid"]:
         return f"[Groundwork] {key}: review by {agent_type} recorded but not valid ({rec['reason']})."
     if (rec["must_fix"] or 0) > 0:
-        stop = gt.review_stop(gt.load_task(root, key))
+        stop = gt.stop_reviews(root, key)
         if stop:
-            gt.stop_reviews(root, key, stop)
             return (f"[Groundwork] {key}: {stop}; {key} is BLOCKED. Report the findings to the owner; do not "
                     "dispatch another review.")
         gt.advance(root, key)
@@ -1978,8 +1977,8 @@ def on_subagent_start(data: dict) -> None:
                f"read-backs, first-pass failures, note path) is in {packet}: read it and check it against the "
                "files. " if packet else "")
             + "End with a REVIEW RESULT block: Verdict: approve|changes-required, Must-fix: N, Unresolved: N (of "
-            "those, how many an earlier review already reported), Owner decision: none or the question, "
-            f"Reviewed: {fp}."))
+            f"those, how many an earlier review already reported), Reviewed: {fp}, Owner decision: none or the "
+            "question."))
     else:
         add_context("SubagentStart", gt.assignment_frame(task))
 
@@ -2626,10 +2625,12 @@ def on_pre(data: dict) -> None:
     cwd = data.get("cwd") or os.getcwd()
     if tool == "SubagentHandback":
         message = str(ti.get("message") or "")
-        capture_review(data, message, "SubagentHandback")  # captured even if delivery fails
+        note = capture_review(data, message, "SubagentHandback")  # captured even if delivery fails
         agent, root = str(data.get("agent_id") or ""), gt.repo_root(cwd)
         task = gt.bound_task(root, "", agent) if root and agent else None
         if task:
+            if note:  # for the main session, as in on_subagent_stop: the later events find it already recorded
+                gt.update_task(root, task["key"], lambda t: t.setdefault("pending_notes", []).append(note))
             gt.note_handback(root, task["key"], agent, message)
         return
     if tool == "SendMessage":

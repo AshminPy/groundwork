@@ -117,7 +117,7 @@ def parse_review_result(text: str) -> dict:
         result["unresolved"] = int(unresolved.group(1) or 0)
     if fields.get("findings"):
         result["findings"] = fields["findings"]
-    if not re.match(r"none\b|n/a\b|(?:no|-)?\W*$", fields.get("owner decision", "").lower()):
+    if not re.match(r"(?:none|no|n/a)?\s*(?:$|[-.,;:(–—])", fields.get("owner decision", "").lower()):
         result["owner_decision"] = fields["owner decision"]
     return result
 

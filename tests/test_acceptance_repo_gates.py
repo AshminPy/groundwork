@@ -657,6 +657,19 @@ def test_owner_session_after_merge() -> None:
         check("a recorded item leaves the list", "A2" in asks() and "A1" not in asks(), asks())
         e.cli(repo, "check", "COR-695", "--observe", "A2", "--evidence", "the owner's screenshot, notes.md:4, ran")
         check("nothing is asked when all are recorded", "test session" not in asks(), asks())
+        ordered = make_repo(tmp, "ordered")
+        ready_task(e, tmp, ordered, "COR-696", origin=False, acceptance=(
+            "- A1 First\n  - req: R1\n  - by: owner\n  - observe: press the red button\n"
+            "- A2 Second\n  - req: R2\n  - by: owner\n  - needs: A1\n  - observe: y\n"
+            "- A3 Third\n  - req: R3\n  - by: owner\n  - needs: A2\n  - observe: z\n"
+            "- A4 Later\n  - req: R4\n  - by: owner\n  - needs: A1\n  - after: 2999-01-01\n  - observe: later\n"
+            "- A5 After Claude's\n  - req: R5\n  - by: owner\n  - needs: A6\n  - observe: w\n"
+            "- A6 Claude's\n  - req: R6\n  - observe: v\n"))
+        e.cli(ordered, "check", "COR-696")
+        got = json.loads(e.cli(ordered, "status", "COR-696", "--json").stdout)["owner_action"]
+        check("items that wait only for each other are asked for together, others are not yet", "A1, A2, A3 " in got, got)
+        shown = e.cli(ordered, "show", "COR-696").stdout
+        check("show says what to do", "press the red button" in shown, shown)
     finish()
 
 

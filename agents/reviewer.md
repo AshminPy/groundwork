@@ -43,9 +43,9 @@ REVIEW RESULT
 Verdict:   approve | changes-required
 Must-fix:  <N>
 Unresolved:  <how many of those an earlier review reported; 0 on a first review>
-Owner decision:  <none, or the question>
 Findings:  <short labels, only when N > 0>
 Reviewed:  <fingerprint you were given, or "none given">
+Owner decision:  <none, or the question>
 ```
 
 `PASS` → `approve` with `Must-fix: 0`. `MUST_FIX` and `BLOCKED` → `changes-required`, with `Must-fix` counting the blocking findings (a BLOCKED review counts each missing input).

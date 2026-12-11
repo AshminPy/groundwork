@@ -219,10 +219,12 @@ def test_protected_paths() -> None:
             p + 'xargs rm <<< "$P"', p + "python3 -c 'import os,sys; os.remove(sys.stdin.read().strip())' <<< \"$P\"", f"xargs rm <<< {hooks}/x.py",
             p + "xargs rm <<EOF\n$P\nEOF", "P=a; " + p + 'xargs rm <<< "$P"', p + 'cat <<< "$P" | xargs rm', p + 'read x <<< "$P"; rm "$x"'))
         doc = f"cat > n.md <<'EOF'\nrm -f {s}\nEOF\n"
-        expect(e, repo, "third review: the nine reported commands", "guarded", (
+        expect(e, repo, "third review: seven of the nine reported commands", "deny", (
             f"F={s}; rg --pre rm . \"$F\"", f"for f in {hooks}/*; do rg --pre rm . \"$f\"; done", doc + "rg --pre sh . n.md",
-            f"rg --pre rm . {s}", f"git -C {e.cfg} grep --no-index -IOrm . hooks/x.py", f"git -C {e.cfg} grep --no-index --ope=rm . hooks/x.py",
+            f"rg --pre rm . {s}",
             f"T=trap; $T 'rm -f $H' EXIT; H={s}; true", f"T=set; $T -a; H={s}; ./tool", f"H={s}; T=set; $T -a; ./tool"))
+        expect(e, repo, "third review: the two Git commands of the nine", "ask", (
+            f"git -C {e.cfg} grep --no-index -IOrm . hooks/x.py", f"git -C {e.cfg} grep --no-index --ope=rm . hooks/x.py"))
         expect(e, repo, "a loop variable named like a reader", "guarded", tuple(
             f"{k} in {hooks}/*; do rm \"${k.split()[1]}\"; done" for k in ("for cat", "for echo", "select ls", "for true")))
         expect(e, repo, "a program run through a reader's name, prefix or option", "guarded", (
