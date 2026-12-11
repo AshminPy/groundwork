@@ -44,6 +44,8 @@ import groundwork_tasks as gt  # noqa: E402
 from groundwork_operations import DENY, EXTERNAL, LOCAL, NO_EFFECT, Finding, worst  # noqa: E402
 from require_material_review import parse_review_result  # noqa: E402
 
+os.environ.pop("_", None)  # this process's `$_` is not the `$_` of the command being checked
+
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "NotebookRead", "Grep"}
 COMMAND_TOOLS = {"Bash", "Monitor"}
@@ -2476,6 +2478,18 @@ def _pure_assignment(argv: list[str]) -> bool:
         "$(" in a or "`" in a for a in argv)
 
 
+def _cannot_hold(name: str, text: str, expanded: str, held: set[str], others: set[str]) -> bool:
+    """A segment that cannot reach a protected path kept in a variable of this command (`held`): it never mentions
+    one of those names, and it uses only variables this command assigns itself (not `$_`, `$1`, `${!x}`, `$(…)`)."""
+    if name in EXPORTERS | {"read", "xargs", "mapfile", "readarray", "printf", "trap", "unset"}:
+        return False
+    if set(re.findall(r"[A-Za-z_]\w*", text)) & held:
+        return False
+    left = re.sub(r"\$\{([A-Za-z]\w*)\}|\$([A-Za-z]\w*)",
+                  lambda m: "" if (m.group(1) or m.group(2)) in others else m.group(0), expanded)
+    return "$" not in left and "`" not in left
+
+
 EXPORTERS = {"export", "declare", "typeset", "set", "local", "readonly", "source", ".", "eval"}
 
 
@@ -2599,6 +2613,8 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     dirs, inside, config_sub = [cwd], False, False
     deferred, piped = False, False
     uses: list[list[str]] = []  # segments that use a variable and do more than read
+    held: set[str] = set()  # variables assigned a protected path here
+    rest: list[tuple[str, str, str]] = []  # (command name, text, text the shell expands) of every other segment
     unknown = bool(os.environ.get("CDPATH")) or "CDPATH" in cmd  # `cd name` may then go anywhere CDPATH lists
     # from another folder of the config directory, a word can reach a protected path in ways the path checks cannot
     # follow: `..` with a pattern or `{a,b}` list mid-path, `$(...)`, xargs, an interpreter string, a new symlink
@@ -2655,15 +2671,19 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
             _plain_reader(argv, body) and not (strip_wrappers(s["argv"])[1] and name.startswith("python"))))
         if named and not s["writes"] and _pure_assignment(s["argv"]):
             deferred = True
+            held |= {a.split("=", 1)[0] for a in (s["argv"][1:2] if s["argv"][0] == "for" else s["argv"])}
             continue
         if named and not reads:
             return True
+        if not _task_cli(resolved):
+            rest.append((name, text, " ".join(own + s["targets"]) if s["literal"] and name not in SHELLS else text))
         piped = piped or (named and s["next"] in ("|", "|&"))
         xargs = unwrap_run(_xargs_command(argv[1:])) if name == "xargs" else []
         if not reads and not (xargs and _plain_reader(xargs)):
             uses.append([name] if xargs or name in EXPORTERS | {"read"} or "$" in text or "`" in text else [])
     heads = {u[0] for u in uses if u}
-    if deferred and heads - {"read", "xargs"}:
+    if deferred and heads - {"read", "xargs"} and not (
+            held and all(_cannot_hold(n, t, x, held, set(counts) - held) for n, t, x in rest)):
         return True
     if piped and ("xargs" in heads or "read" in heads and heads - {"read"}):
         return True

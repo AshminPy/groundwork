@@ -129,6 +129,17 @@ def test_protected_paths() -> None:
             f"cat > notes.md <<'EOF'\n`rm {s}`\nEOF\nsh notes.md", f"tee notes.md <<'EOF' | sh\n`rm {s}`\nEOF",
             f"bash <<'EOF'\n`rm {s}`\nEOF"))
         expect(e, repo, "the task CLI through a variable", "routine", (f"T={cli}; python3 $T list", f"T={cli}; python3 \"$T\" show X-1"))
+        doc = "N=/tmp/notes/X-1.md\ncat > $N <<'EOF'\nran `ls`, $(date)\nEOF\n"
+        expect(e, repo, "a note through one variable, the task CLI through another", "routine", (
+            doc + f"H={cli}\npython3 $H note-ref X-1 $N && python3 $H complete X-1",
+            f"H={cli}; N=/tmp/a.md; cp /tmp/b.md $N && python3 $H note-ref X-1 $N"))
+        expect(e, repo, "the protected path can reach another command", "guarded", (
+            doc + f"H={cli}\npython3 $H list; cp $N $H", f"H={cli}; N=$H; cp x $N", f"H={cli}; python3 $H; echo x > $_",
+            f"H={cli}; V=H; cp x ${{!V}}", f"H={cli}; N=a; printf -v N %s $H; cp x $N", f"H={cli}; N=a; read N <<< $H; cp x $N",
+            f"H={cli}; N=$(echo $H); cp x $N", f"H={cli}; f() {{ cp x $1; }}; f $H", f"H={cli}; N=a; cp x \"${{N}}${{H}}\"",
+            f"H={cli}; N=a; set -a; python3 $H list; cp x $N", f"H={cli}; N=a; bash <<'EOF'\nrm $1\nEOF", f"H={cli}; N=a; cp x $(dirname $N)",
+            f"H={cli}; N=a; bash <<EOF\nrm $H\nEOF", f"H={s}; N=a; cat $H; cp x $N $_", f"for H in {hooks}/*; do cp $N $H; done",
+            f"H={cli}; N=a; eval 'cp x $N'", f"H={cli}; N=a; trap 'rm $H' EXIT; cp x $N", f"H={cli}; cp x $OUTSIDE"))
         out = e.bash(repo, f"T={cli}; python3 $T approve GW-1")
         check("task approve through a variable is denied", "owner's own terminal" in denied(out), str(out))
         out = e.bash(repo, f"T={cli}; python3 \"${{T}}\" waive GW-1 A1 x")

@@ -4,7 +4,7 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 
 ## 1. Baseline
 - [x] 1.1 Save the RC2 prompts as synthetic commands (`tests/fixtures/rc2_prompts.json`), each with its expected rc.3 outcome; no real names or secrets
-- [ ] 1.2 Run the comparison workflows on RC2 in an isolated profile and save the numbers: every interruption by source (Groundwork, the owner's rules, Claude Code, questions, plan approvals), and where it stopped unattended
+- [x] 1.2 Run the comparison workflows on RC2 in an isolated profile and save the numbers: every interruption by source (Groundwork, the owner's rules, Claude Code, questions, plan approvals), and where it stopped unattended
 
 ## 2. Commands and evidence invalidation
 - [x] 2.1 `Finding` in place of the label; verify: existing gate tests keep their outcomes
@@ -40,8 +40,8 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 8.1 PERMISSIONS, TASK-LIFECYCLE, TROUBLESHOOTING, UPGRADE-ROLLBACK, USER-GUIDE, CHANGELOG; limits stated
 
 ## 9. Validation and delivery
-- [ ] 9.1 RC2 against RC3 comparison: same model, effort and inputs; total interruptions by source
-- [ ] 9.1a Auto mode without the bare `Bash` rule, isolated profile; write down the live settings change for separate approval, change nothing
+- [x] 9.1 RC2 against RC3 comparison: same model, effort and inputs; total interruptions by source
+- [x] 9.1a Auto mode without the bare `Bash` rule, isolated profile; write down the live settings change for separate approval, change nothing
 - [ ] 9.2 One full independent review; fixes get a delta review
 - [ ] 9.3 Pull request, ready; not merged
 

@@ -3,8 +3,6 @@ name: tests
 # Every test suite, on each pull request. Suites that need macOS or a Claude login are listed in LOCAL_ONLY and run
 # locally before a release.
 on:
-  push:
-    branches: ["feat/**"]
   pull_request:
 
 permissions:
