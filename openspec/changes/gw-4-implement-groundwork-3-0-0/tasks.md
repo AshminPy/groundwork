@@ -44,7 +44,7 @@ Each group is one commit with its tests. Targeted tests per group; the full list
 - [x] 9.1a Auto mode without the bare `Bash` rule, isolated profile; write down the live settings change for separate approval, change nothing
 - [x] 9.2 One full independent review; fixes get a delta review
 - [x] 9.2a Interruptions (correction 8): review progress, checks, the owner's tests; verify: progress, the same problem, a stalled count, an owner decision, a reviewer that does not say, the count after a decision; `by: owner` with `stage: pre` refused, not before the pull request, still before DONE
-- [ ] 9.3 Pull request, ready; not merged
+- [x] 9.3 Pull request, ready; not merged
 
 ## Verification
 - `python3 tests/test_hooks.py`
