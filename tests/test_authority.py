@@ -612,7 +612,10 @@ def test_review_progress() -> None:
                 t = e.task(repo, key)
                 assert t["reviews"][-1]["valid"], t["reviews"][-1]
                 out.append("blocked" if t["status"] == gt.BLOCKED else "goes on")
-                assert len(t.get("blockers") or []) <= 1, t["blockers"]
+                assert sum(b.get("kind") == "owner" for b in t.get("blockers") or []) <= 1, t["blockers"]
+                if owner and owner[0].startswith("-"):
+                    out[-1] += " asks: " + ("the question" if owner[0][2:] in json.loads(
+                        e.cli(repo, "status", key, "--json").stdout)["owner_action"] else "something else")
                 if t["status"] == gt.BLOCKED and ("BLOCKED" not in note or "No owner decision" in note):
                     out[-1] += " silently"
             return out
@@ -636,6 +639,10 @@ def test_review_progress() -> None:
              [(1, None), (1, 0), (1, 0), (1, 0), (1, 0)], [on, on, off, off, off]),
             ("negative: the same after the reviewer asked for the owner", [(1, None, "which one"), (1, 0)], [off, off]),
             ("negative: the same when the task is blocked for another reason", [("block", 0), (1, None)], [off]),
+            ("negative: a question during another block still goes to the owner; clearing is their decision",
+             [("block", 0), (1, None, "- which region?"), ("clear", 0), (1, 0)],
+             [off + " asks: the question", on]),
+            ("negative: a question that starts with a list mark is a question", [(1, None, "(1) A or (2) B?")], [off]),
             ("a review while stopped is not counted after the decision",
              [(1, None), (1, 0), (1, 0), (1, 0), ("clear", 0), (1, 0), (1, 0), (1, 0)], [on, on, off, off, on, on, off]),
             ("after the owner's decision the count starts again",
@@ -656,7 +663,7 @@ def test_review_progress() -> None:
         e.pre(repo, "SubagentHandback", call, agent_id="h1", agent_type="groundwork:reviewer")
         e.post(repo, "SubagentHandback", call, agent_id="h1", agent_type="groundwork:reviewer")
         note = context(e.post(repo, "Read", {"file_path": str(repo / "README.md")}))
-        check("a reviewer that hands its report back: the main session is told, and a two-line question is read",
+        check("a reviewer that hands its report back: the main session is told, and its question is kept",
               "BLOCKED" in note and "which region" in note, note)
     finish()
 

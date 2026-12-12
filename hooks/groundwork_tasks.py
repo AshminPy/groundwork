@@ -2724,15 +2724,16 @@ def stop_reviews(root: str, key: str) -> str | None:
     """Why the task waits for the owner after its latest MUST FIX review, or None. Blocks the task when that review calls
     for it; a task that is already blocked stays so. The count starts again with the review after the owner's decision."""
     task = load_task(root, key)
-    if task.get("status") == BLOCKED:
-        why = (task.get("blockers") or [{}])[-1].get("reason") or "blocked"
-    else:
-        why = review_stop(task)
-        if why:
-            set_blocker(root, key, why, kind="owner")
+    held = [b for b in task.get("blockers") or [] if b.get("kind") == "owner"] if task.get("status") == BLOCKED else []
+    why = held[-1].get("reason") or "blocked" if held else review_stop(task)
     if why:
+        if not held:
+            set_blocker(root, key, why, kind="owner")
         update_task(root, key, lambda t: t["reviews"][-1].update(stopped=True))
-    return why
+        return why
+    if task.get("status") == BLOCKED:  # blocked for another reason: this review still counts after it is cleared
+        return (task.get("blockers") or [{}])[-1].get("reason") or "blocked"
+    return None
 
 
 # Verification failures per check (decision 16): a fix attempt is a failing run at a new fingerprint.
