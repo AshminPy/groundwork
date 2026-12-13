@@ -598,6 +598,35 @@ def _mentions_push(cmd: str) -> bool:
     return bool(re.search(r"\bpush\b", re.sub(r"[\"'\\\\]", "", cmd))) or "send-pack" in cmd
 
 
+# `cat > FILE <<'EOF'` / `tee FILE <<'EOF'` on a line of its own (also after a plain `cd x &&`): quoted delimiter, a
+# literal file name, nothing after it.
+FILE_TEXT_RE = re.compile(
+    r"^(?P<head>(?:[A-Za-z0-9_./=@%+, -]+(?:&&|;)[ \t]*)*(?:cat[ \t]*>>?|tee(?:[ \t]+-a)?)[ \t]*(?P<file>[\w./@%+-]+))"
+    r"[ \t]*<<[ \t]*(?P<q>['\"])(?P<end>\w+)(?P=q)[ \t]*$")
+PLAIN_LINE_RE = re.compile(r"^[A-Za-z0-9_./=@%+,:;&| -]*$")
+
+
+def _without_file_text(cmd: str) -> str:
+    """cmd without here-document text that a plain `cat >` or `tee` only writes to a file: that text is not run. Only
+    while every line before it is plain (no quote, backslash, expansion or other here-document, which could change
+    what the lines mean), and only when the file is named nowhere else in the command."""
+    lines, out, files, i = cmd.split("\n"), [], [], 0
+    while i < len(lines):
+        m = FILE_TEXT_RE.match(lines[i])
+        if m and m.group("end") in lines[i + 1:]:
+            out.append(m.group("head"))
+            files.append(os.path.basename(m.group("file")))
+            i = lines.index(m.group("end"), i + 1) + 1
+        elif PLAIN_LINE_RE.match(lines[i]):
+            out.append(lines[i])
+            i += 1
+        else:
+            out += lines[i:]  # not plain: everything from here on is kept
+            break
+    text = "\n".join(out)
+    return cmd if any(text.count(f) != 1 for f in files) else text
+
+
 def _runs_as_command(seg, k) -> bool:
     """True when seg[k] is run as a command: in command position, or after wrappers such as `timeout 5` or `sudo`."""
     return all(t in RESERVED_WORDS or ASSIGNMENT_RE.match(t) or t.startswith("-") or t.isdigit()
@@ -861,6 +890,8 @@ def inspect_command(cmd: str, cwd: str, depth: int = 0, state=None):
     the command around them (bash runs them first, so their branch switches count) and again after it (so their
     pushes see every `cd` of the command)."""
     if state is None:
+        if len(cmd) > MAX_CHECKED:
+            cmd = _without_file_text(cmd)
         if len(cmd) > MAX_CHECKED and _mentions_push(cmd):
             return ("block_protected_push: this command is too long to check and mentions push; push in a separate, "
                     "shorter command.")

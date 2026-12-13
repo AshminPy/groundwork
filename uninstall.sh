@@ -13,7 +13,7 @@
 #     this is Groundwork's config, not your data, unlike telemetry/reports/investigations)
 #   - ~/.claude/hooks/block_protected_push.py, require_material_review.py,
 #     groundwork_session_snapshot.py, groundwork_telemetry.py, groundwork_shared.py,
-#     groundwork_task_gate.py, groundwork_tasks.py, groundwork_reply_check.py, groundwork_brief.py, groundwork_health.py, groundwork_guard.py, and the retired owner commands
+#     groundwork_task_gate.py, groundwork_tasks.py, groundwork_operations.py, groundwork_destructive.py, groundwork_reply_check.py, groundwork_brief.py, groundwork_health.py, groundwork_guard.py, and the retired owner commands
 #     ~/.claude/commands/gw-approve.md and gw-cancel.md that earlier builds installed
 #     (the task ledger under ~/.claude/groundwork/tasks/ is kept — it is your data)
 #   - any Groundwork hook entries an earlier install wrote into settings.json, the deny rules,
@@ -97,6 +97,9 @@ rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/hooks/groundwork_shared.py" \
       "$CLAUDE_DIR/hooks/groundwork_task_gate.py" \
       "$CLAUDE_DIR/hooks/groundwork_tasks.py" \
+      "$CLAUDE_DIR/hooks/groundwork_operations.py" \
+      "$CLAUDE_DIR/hooks/groundwork_destructive.py" \
+      "$CLAUDE_DIR/hooks/aws_read_operations.json" \
       "$CLAUDE_DIR/hooks/groundwork_reply_check.py" \
       "$CLAUDE_DIR/hooks/groundwork_brief.py" \
       "$CLAUDE_DIR/hooks/groundwork_health.py" \

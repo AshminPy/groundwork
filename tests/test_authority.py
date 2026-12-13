@@ -353,8 +353,10 @@ def test_approval_gate() -> None:
         bad = [k for k, v in allowed.items() if v is not None]
         check("after approval: edit, shell edit, commit and feature push -> no Groundwork prompt or denial", not bad,
               str({k: allowed[k] for k in bad}))
-        check("after approval: the M0 sensitive ask is unchanged (terraform apply)",
-              asked(e.bash(repo, "terraform apply")) != "")
+        check("after approval: the M0 sensitive ask is unchanged (kubectl apply)",
+              asked(e.bash(repo, "kubectl apply -f x.yaml")) != "")
+        check("after approval: a direct Terraform change with no readable provider stays denied",
+              "Spacelift" in denied(e.bash(repo, "terraform apply")))
         check("after approval: the M0 git guard is unchanged (force push still refused or asked)",
               (denied(e.bash(repo, "git push --force origin HEAD:main")) or asked(e.bash(repo, "git push --force origin HEAD:main"))) != "")
         out = e.bash(repo, "kubectl apply -f x.yaml --context prod")
@@ -452,8 +454,10 @@ def test_standard_and_worktrees() -> None:
         base = {"cwd": str(b), "session_id": "s1"}
         e.hook({"hook_event_name": "SubagentStart", **base, "agent_id": "impl1", "agent_type": "general-purpose"})
         check("a subagent bound to the approved task edits without a prompt", write(e, b, agent_id="impl1") is None)
-        out = e.pre(b, "Bash", {"command": "gcloud compute instances delete vm --project prod-x"}, agent_id="impl1")
+        out = e.pre(b, "Bash", {"command": "kubectl delete deployment web"}, agent_id="impl1")
         check("the subagent's sensitive operation keeps the M0 ask", asked(out) != "", str(out))
+        out = e.pre(b, "Bash", {"command": "gcloud compute instances delete vm --project prod-x"}, agent_id="impl1")
+        check("a subagent's GCP change is denied", "Spacelift" in denied(out), str(out))
         agent_wt = b / ".claude" / "worktrees" / "agent-impl1"
         git(b, "worktree", "add", "-q", str(agent_wt), "-b", "agent-impl1")
         check("a worktree first entered by the task's own subagent is allowed",
@@ -571,12 +575,96 @@ def test_reviews() -> None:
         st = with_cfg(e, lambda: gt.evidence_state(str(repo), gt.load_task(str(repo), "COR-350")))
         check("negative: after a code edit the review no longer counts", st["review"] is None, str(st))
 
-        # review cap: one review + one re-review; the third MUST FIX blocks
+        # rounds that show no progress: reviews that do not say whether earlier findings are resolved
         for i in range(3):
             out = e.reviewed(repo, REVIEW_BAD)
         t = e.task(repo, "COR-350")
-        check("negative: a third MUST FIX review blocks the task", t["status"] == gt.BLOCKED and "BLOCKED" in context(out),
-              t["status"] + context(out))
+        check("negative: a third MUST FIX review without progress blocks the task",
+              t["status"] == gt.BLOCKED and "BLOCKED" in context(out), t["status"] + context(out))
+    finish()
+
+
+def test_review_progress() -> None:
+    print("review findings: Claude goes on while each round makes progress, and stops for the owner when none does")
+
+    def rounds(key: str, *seen) -> list[str]:
+        """One task, one review per (must-fix, unresolved, owner decision); EXECUTING or BLOCKED after each."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            e = Env(tmp)
+            repo = make_repo(tmp)
+            material(e, repo, key)
+            write(e, repo)
+            out = []
+            for i, (must_fix, unresolved, *owner) in enumerate(seen):
+                if must_fix == "clear":
+                    e.cli(repo, "block", key, "--clear")
+                    continue
+                if must_fix == "block":
+                    e.cli(repo, "block", key, "waiting for a reason of its own", "--on", "external")
+                    continue
+                (repo / "README.md").write_text(f"round {i}\n")
+                extra = ("" if unresolved is None else f"Unresolved: {unresolved}\n") + \
+                    (f"Owner decision: {owner[0]}\n" if owner else "")
+                verdict = "changes-required" if must_fix else "approve"
+                note = context(e.reviewed(repo, f"REVIEW RESULT\nVerdict: {verdict}\nMust-fix: {must_fix}\n{extra}"
+                                                "Findings: one\n"))
+                t = e.task(repo, key)
+                assert t["reviews"][-1]["valid"], t["reviews"][-1]
+                out.append("blocked" if t["status"] == gt.BLOCKED else "goes on")
+                assert sum(b.get("kind") == "owner" for b in t.get("blockers") or []) <= 1, t["blockers"]
+                if owner and owner[0].startswith("-"):
+                    out[-1] += " asks: " + ("the question" if owner[0][2:] in json.loads(
+                        e.cli(repo, "status", key, "--json").stdout)["owner_action"] else "something else")
+                if t["status"] == gt.BLOCKED and ("BLOCKED" not in note or "No owner decision" in note):
+                    out[-1] += " silently"
+            return out
+    on, off = "goes on", "blocked"
+    for name, seen, wanted in (
+            ("fewer findings each round", [(5, None), (4, 0), (3, 0), (2, 0), (1, 0)], [on] * 5),
+            ("a round that does not lower the count is allowed once", [(7, None), (2, 0), (2, 0), (1, 0)], [on] * 4),
+            ("GW-4's own five reviews, each earlier finding resolved", [(7, None), (2, 0), (2, 0), (1, 0), (2, 0)], [on] * 5),
+            ("the same problem after one fix attempt goes on", [(1, None), (1, 1), (0, 0)], [on] * 3),
+            ("negative: the same problem after two fix attempts", [(3, None), (2, 1), (1, 1)], [on, on, off]),
+            ("negative: always new findings, never fewer", [(1, None), (1, 0), (1, 0)], [on, on, off]),
+            ("negative: more findings than before", [(2, None), (3, 0), (4, 0)], [on, on, off]),
+            ("negative: the count falls, then stalls", [(5, None), (2, 0), (3, 0), (2, 0)], [on, on, on, off]),
+            ("negative: a reviewer that does not say what is unresolved is not progress", [(5, None), (4, None), (3, None)],
+             [on, on, off]),
+            ("negative: a review that needs the owner stops at once", [(1, None, "which region to use")], [off]),
+            ("`Owner decision: none` does not stop", [(1, None, "none"), (1, "none", "None - all in scope")], [on, on]),
+            ("a pass ends the count", [(1, None), (1, 0), (0, 0), (1, 0), (1, 0)], [on] * 5),
+            ("`Owner decision: None of them is safe` does stop", [(1, None, "None of the two is safe; which one?")], [off]),
+            ("negative: another review while the task is stopped changes nothing",
+             [(1, None), (1, 0), (1, 0), (1, 0), (1, 0)], [on, on, off, off, off]),
+            ("negative: the same after the reviewer asked for the owner", [(1, None, "which one"), (1, 0)], [off, off]),
+            ("negative: the same when the task is blocked for another reason", [("block", 0), (1, None)], [off]),
+            ("negative: a question during another block still goes to the owner; clearing is their decision",
+             [("block", 0), (1, None, "- which region?"), ("clear", 0), (1, 0)],
+             [off + " asks: the question", on]),
+            ("negative: a question that starts with a list mark is a question", [(1, None, "(1) A or (2) B?")], [off]),
+            ("a review while stopped is not counted after the decision",
+             [(1, None), (1, 0), (1, 0), (1, 0), ("clear", 0), (1, 0), (1, 0), (1, 0)], [on, on, off, off, on, on, off]),
+            ("after the owner's decision the count starts again",
+             [(1, None), (1, 0), (1, 0), ("clear", 0), (1, 0), (1, 0), (1, 0)], [on, on, off, on, on, off])):
+        got = rounds("COR-351", *seen)
+        check(name, got == wanted, f"{got} wanted {wanted}")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        material(e, repo, "COR-352")
+        write(e, repo)
+        fp = e._with_cfg(lambda: gt.fingerprint(gt.repo_root(repo), {}))
+        base = {"cwd": str(repo), "session_id": e.session, "agent_id": "h1", "agent_type": "groundwork:reviewer"}
+        e.hook({"hook_event_name": "SubagentStart", **base})
+        call = {"message": f"REVIEW RESULT\nVerdict: changes-required\nMust-fix: 1\nReviewed: {fp}\n"
+                           "Owner decision: which region\nto use?\n"}
+        e.pre(repo, "SubagentHandback", call, agent_id="h1", agent_type="groundwork:reviewer")
+        e.post(repo, "SubagentHandback", call, agent_id="h1", agent_type="groundwork:reviewer")
+        note = context(e.post(repo, "Read", {"file_path": str(repo / "README.md")}))
+        check("a reviewer that hands its report back: the main session is told, and its question is kept",
+              "BLOCKED" in note and "which region" in note, note)
     finish()
 
 
@@ -858,6 +946,212 @@ def test_pr_gate_target_revision() -> None:
     finish()
 
 
+def test_explained_prompts() -> None:
+    print("rc.3 4.1: the prompt says what, where, what changes, undo and why")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        for cmd in ("aws s3 rb s3://bucket", "kubectl delete pod x", "sudo ls", "ssh host uptime"):
+            reason = asked(e.bash(repo, cmd))
+            check(f"`{cmd}`: every field is there", all(f in reason for f in (
+                "Groundwork: ", "Purpose: ", "\nWhere: ", " | Changes: ", "\nUndo: ", " | Why asked: ")), reason)
+        reason = asked(e.bash(repo, "aws s3 rb s3://bucket"))
+        check("what the command does not say reads UNKNOWN", "profile UNKNOWN" in reason or "Where: UNKNOWN" in reason,
+              reason)
+        check("no task: the purpose is UNKNOWN", "Purpose: UNKNOWN" in reason, reason)
+        secret = "ghp_" + "a" * 36
+        reason = asked(e.bash(repo, f"kubectl create secret generic x --from-literal=t={secret}"))
+        check("a secret in the command is not repeated", reason and secret not in reason, reason)
+        reason = asked(e.bash(repo, "kubectl delete pod " + " ".join(f"pod-{n}" for n in range(400))))
+        check("a long command gives a short prompt", 0 < len(reason) <= 700, str(len(reason)))
+        reason = asked(e.bash(repo, "kubectl --context prod -n web delete pod x"))
+        check("a cluster command names its context and namespace", "prod" in reason and "web" in reason, reason)
+        material(e, repo, "COR-391")
+        reason = asked(e.bash(repo, "aws s3 rb s3://bucket"))
+        check("the bound task is the purpose", "Purpose: COR-391" in reason, reason)
+    finish()
+
+
+def test_waiting_prompts() -> None:
+    print("rc.3 4.2: a waiting prompt is visible and decides nothing")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        material(e, repo, "COR-392")
+
+        def status() -> dict:
+            return json.loads(e.cli(repo, "status", "COR-392", "--json").stdout)
+
+        def event(name: str, **extra):
+            return e.hook({"hook_event_name": name, "cwd": str(repo), "session_id": e.session, "tool_name": "Bash",
+                           "tool_input": {"command": "kubectl delete pod x"}, **extra})
+        check("PermissionRequest returns no decision", event("PermissionRequest") is None)
+        check("the tracker names the waiting prompt", "kubectl delete pod x" in status()["owner_action"],
+              status()["owner_action"])
+        event("PostToolUse", agent_id="other-agent", tool_response={})
+        check("another agent's event does not clear it", "kubectl" in status()["owner_action"])
+        e.ran(repo, "kubectl delete pod x")
+        check("the next event clears it", "kubectl" not in status()["owner_action"], status()["owner_action"])
+        event("PermissionRequest")
+        e.prompt(repo, "no, leave it")
+        check("a new prompt clears it", "kubectl" not in status()["owner_action"])
+        event("PermissionRequest", tool_input={"command": "kubectl x --token ghp_" + "a" * 36})
+        check("a secret is not stored", "ghp_aaaa" not in status()["owner_action"])
+        e.session = "another"
+        event("PermissionRequest")
+        e.session = "s1"
+        e.prompt(repo, "go on")
+        check("another session's prompt is not this task's", status()["owner_action"] == "none",
+              status()["owner_action"])
+        check("PermissionDenied returns no decision", event("PermissionDenied") is None)
+        check("and is kept in the history", any(h.get("event") == "permission-denied" or "permission-denied" in str(h)
+                                               for h in e.task(repo, "COR-392")["history"]))
+    finish()
+
+
+def test_approved_repositories() -> None:
+    print("rc.3 4.3 and 5.2: an approval names its repositories; a session cannot leave its task")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, a, b, c = Env(tmp), make_repo(tmp, "a"), make_repo(tmp, "b"), make_repo(tmp, "c")
+        for r in (a, b, c):
+            add_origin(tmp, r)
+        slug = with_cfg(e, lambda: gt.origin_slug(str(b))).lower()
+        material(e, a, "COR-393", approve=False)
+        sub = tmp / "a-wt"
+        git(a, "worktree", "add", "-q", str(sub))
+
+        def forms() -> dict:
+            return {
+                "an edit": write(e, b), "an absolute path": e.pre(a, "Write", {"file_path": str(b / "x"), "content": ""}),
+                "cd": e.bash(a, f"cd {b} && git commit -m x"), "git -C": e.bash(a, f"git -C {b} commit -m x"),
+                "--git-dir": e.bash(a, f"git --git-dir={b}/.git --work-tree={b} commit -m x"),
+                "a shell write": e.bash(a, f"echo x > {b}/x"), "an unknown folder": e.bash(tmp, 'git -C "$DIR" push'),
+                "a subagent": write(e, b, agent_id="sub1", agent_type="general-purpose"),
+                "--repo": e.bash(a, f"gh pr create --repo {slug} --title x --body y"),
+            }
+        for name, out in forms().items():
+            check(f"unapproved, {name}: denied in another repository", denied(out), str(out))
+        check("unapproved, another worktree: denied", denied(write(e, sub)))
+        check("reading elsewhere is fine", e.bash(b, "git log -1") is None)
+        e.approve(a, "COR-393", plan="# Plan for COR-393\n\nGo.")
+        check("home is covered", write(e, a) is None)
+        check("a repository the plan does not name is refused", "does not declare" in denied(write(e, b)),
+              denied(write(e, b)))
+        t = e.task(a, "COR-393")
+        doc = with_cfg(e, lambda: gt.change_dir(str(a), t)) / "tasks.md"
+        doc.write_text(doc.read_text() + f"\n## Outcome\n- pr: {slug}\n")
+        check("a `pr:` line added after approval changes nothing", "does not declare" in denied(write(e, b)))
+        check("presenting a plan that leaves it out is stopped before the owner is asked",
+              slug in denied(e.approve(a, "COR-393", plan="# Plan for COR-393\n\nGo.")))
+        e.approve(a, "COR-393")
+        check("approved again with it named: allowed", write(e, b) is None, str(write(e, b)))
+        check("a third repository is still refused", denied(write(e, c)))
+        check("a subagent too", denied(write(e, c, agent_id="sub2", agent_type="general-purpose")))
+        e.new_session()
+        check("another session is not blocked there", write(e, c) is None and write(e, b) is None)
+        e.prompt(a, "continue COR-393")
+        check("a new session needs no new approval", write(e, a) is None, str(write(e, a)))
+        e.reviewed(a, REVIEW_BAD)
+        check("fixing a review finding needs none", write(e, a) is None, str(write(e, a)))
+        with_cfg(e, lambda: gt.update_task(str(a), "COR-393", lambda r: [x.pop("repos", None) for x in r["approvals"]]))
+        check("an approval recorded before rc.3 keeps its reach", write(e, c) is None, str(write(e, c)))
+    finish()
+
+
+def test_first_work() -> None:
+    print("rc.3 5.1: MATERIAL work without a key is recorded, and refused, at its first change")
+    request = "Deploy a Redis cache to the production GCP project"
+    sub = {"agent_id": "w1", "agent_type": "general-purpose"}
+    forms = {
+        "a first edit": lambda e, r: write(e, r),
+        "a shell write": lambda e, r: e.bash(r, "echo x > main.tf"),
+        "a commit": lambda e, r: e.bash(r, "git commit -m x"),
+        "a push": lambda e, r: e.bash(r, "git push origin HEAD"),
+        "a pull request": lambda e, r: e.bash(r, "gh pr create --title x --body y"),
+        "an MCP pull request": lambda e, r: e.pre(r, "mcp__github__create_pull_request", {"title": "x"}),
+        "an MCP file write": lambda e, r: e.pre(r, "mcp__github__push_files", {"branch": "x"}),
+        "a subagent's write": lambda e, r: write(e, r, **sub),
+        "a write through git -C in another folder": lambda e, r: e.bash(r.parent, f"git -C {r} commit -m x"),
+    }
+    for name, do in forms.items():
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            e, repo = Env(tmp), make_repo(tmp)
+            e.prompt(repo, request)
+            check(f"{name}: nothing is recorded before it", not e.ledgers("GW-*.json"))
+            out = do(e, repo)
+            check(f"{name}: denied", denied(out), str(out))
+            if name != "an MCP file write":  # refused for its own reason, whatever the task
+                check(f"{name}: recorded", len(e.ledgers("GW-1.json")) == 1, denied(out))
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo, other = Env(tmp), make_repo(tmp), make_repo(tmp, "other")
+        e.prompt(repo, request)
+        before = git(repo, "status", "--porcelain")
+        for cmd in ("git status", "cat README.md", "ls"):
+            e.bash(repo, cmd)
+        e.prompt(repo, "what would that cost?")
+        check("reading and questions leave no task and no OpenSpec folder",
+              not e.ledgers("GW-*.json") and git(repo, "status", "--porcelain") == before)
+        add_origin(tmp, other)
+        check("starting in another repository records it there", "GW-1" in denied(write(e, other))
+              and e.task(other, "GW-1") is not None and e.task(repo, "GW-1") is None)
+        check("and it still holds in the first one", denied(write(e, repo)))
+        e.session = "plain"
+        e.prompt(repo, "fix the typo in the docs")
+        check("small work without a key stays untracked", write(e, repo) is None and not e.ledgers("GW-2.json"))
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        e.prompt(repo, request)
+        e.approve(repo, "GW-1", plan="# Plan\n\nDeploy it.")
+        t = e.task(repo, "GW-1") or {}
+        check("presenting a plan records the task, and its approval binds", t.get("status") == gt.APPROVED, str(t)[:300])
+        check("the approved work goes on", write(e, repo) is None)
+        e.session = "s-old"
+        e.prompt(repo, "How do I deploy a Redis cache to production?")
+        e.cli(repo, "cancel", "GW-1")
+        e.session = "s-late"
+        e.prompt(repo, request)
+        for f in (e.cfg / "groundwork" / "tasks" / "_pending").iterdir():
+            p = json.loads(f.read_text())
+            f.write_text(json.dumps({**p, "ts": time.time() - 8 * 86400}))
+        check("an unused classification expires after 7 days", write(e, repo) is None)
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        mine = make_repo(tmp, "mine")
+        add_origin(tmp, mine)
+        material(e, mine, "COR-395")
+        e.new_session()
+        e.prompt(repo, request)
+        check("another session's approved task does not cover it", denied(write(e, mine)), str(write(e, mine)))
+    finish()
+
+
+def test_waiver_text() -> None:
+    print("rc.3 5.2: a waiver needs real words; a hand-back is a handover")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        e, repo = Env(tmp), make_repo(tmp)
+        plan = material(e, repo, "COR-396")
+        tasks = plan / "tasks.md"
+        tasks.write_text(tasks.read_text() + "\n## Acceptance\n- A1 seen\n  - req: R1\n  - observe: the log\n")
+        r = e.cli(repo, "waive", "COR-396", "A1", "<reason>")
+        check("the printed placeholder is refused", r.returncode != 0 and "placeholder" in r.stdout + r.stderr,
+              r.stdout + r.stderr)
+        r = e.cli(repo, "waive", "COR-396", "A1", "no staging this week")
+        check("a real reason is accepted", r.returncode == 0, r.stdout + r.stderr)
+        base = {"cwd": str(repo), "session_id": e.session, "agent_id": "h1", "agent_type": "general-purpose"}
+        e.hook({"hook_event_name": "SubagentStart", **base})
+        e.pre(repo, "SubagentHandback", {"message": "HANDOVER RESULT\nStatus: completed\nDeliverables: x"}, agent_id="h1")
+        e.hook({"hook_event_name": "SubagentStop", **base, "last_assistant_message": "Handed back."})
+        h = e.task(repo, "COR-396").get("handovers") or [{}]
+        check("a handover given through the hand-back tool is recorded", h[-1].get("status") == "completed", str(h))
+    finish()
+
+
 def test_routing_and_checkpoints() -> None:
     print("routing directive, routing record, checkpoints and the TaskCompleted guard")
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -906,8 +1200,9 @@ def test_routing_and_checkpoints() -> None:
 
 
 TESTS = (test_state_and_ledger, test_genuine_approval, test_approval_gate, test_plan_check,
-         test_standard_and_worktrees, test_reviews,
+         test_standard_and_worktrees, test_reviews, test_review_progress,
          test_pr_stop_completion, test_pr_gate_chained_commit, test_pr_gate_target_revision,
+         test_explained_prompts, test_waiting_prompts, test_approved_repositories, test_first_work, test_waiver_text,
          test_routing_and_checkpoints)
 
 if __name__ == "__main__":

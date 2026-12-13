@@ -140,7 +140,11 @@ class Env:
     def approve(self, repo: Path, key: str, session: str | None = None, plan: str | None = None):
         """The owner approves the plan in Plan mode, as Claude Code reports it: PreToolUse of ExitPlanMode in Plan mode
         (the dialog is shown), then PostToolUse of the same call after the owner's answer, out of Plan mode."""
-        plan = plan or f"# Plan for {key}\n\nImplement the change."
+        if plan is None:
+            t = self.task(repo, key) or {}
+            repos = self._with_cfg(lambda: gt.read_plan(gt.repo_root(repo), t)["outcomes"]["pr_repos"]) if t.get(
+                "change") else []
+            plan = f"# Plan for {key}\n\nImplement the change.\n" + "".join(f"\n- pr: {r}" for r in repos)
         self.calls = getattr(self, "calls", 0) + 1
         call = f"toolu_plan{self.calls:04d}"
         base = {"cwd": str(repo), "session_id": session or self.session, "tool_name": "ExitPlanMode",
@@ -203,6 +207,11 @@ def asked(out) -> str:
 def denied(out) -> str:
     d, reason = decision(out)
     return reason if d == "deny" else ""
+
+
+def stopped(out) -> str:
+    """The reason Groundwork asks about the call or refuses it, or '' when the call goes ahead."""
+    return asked(out) or denied(out)
 
 
 def context(out) -> str:
@@ -381,7 +390,7 @@ def test_authorization_classes() -> None:
         "aws iam delete-user --user-name help": "aws iam delete-user",
         # review 4: a resource named `help`, or --help after `--`, is not a help request
         "kubectl -n help delete pod x": "kubectl mutation", "gcloud --project help compute instances delete x": "gcloud mutation",
-        "aws --profile help s3 rb s3://b": "an aws", "kubectl exec pod -- psql -c 'select 1' --help": "kubectl mutation",
+        "aws --profile help s3 rb s3://b": "aws s3 rb", "kubectl exec pod -- psql -c 'select 1' --help": "kubectl mutation",
     }
     wrong = {c: sens(c) for c, label in sensitive.items() if label not in (sens(c) or "")}
     check("sensitive, destructive, credential and destructive-git commands ask", not wrong, str(wrong))
@@ -603,9 +612,12 @@ def test_material_lifecycle() -> None:
               and e.task(repo, key)["status"] == "EXECUTING")
 
         # ---- sensitive action: Claude Code's own permission prompt
-        reason = asked(e.bash(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
-        check("sensitive cloud mutation asks the owner (native prompt), with a reason", "gcloud mutation" in reason
+        reason = asked(e.bash(repo, "aws ec2 terminate-instances --instance-ids i-0"))
+        check("sensitive cloud mutation asks the owner (native prompt), with a reason", "aws ec2" in reason
               and reason.startswith("Groundwork: "), reason)
+        reason = denied(e.bash(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
+        check("a GCP infrastructure change is denied, also after plan approval", "gcloud mutation" in reason
+              and "Spacelift" in reason, reason)
 
         # ---- implement + verification evidence
         (repo / "infra" / "goldengate").mkdir(parents=True)
@@ -901,6 +913,7 @@ def test_closed_task_identity() -> None:
         repo = make_repo(tmp)
         keyless = "Deploy a Redis cache to the production GCP project"
         e.prompt(repo, keyless)
+        e.pre(repo, "Write", {"file_path": str(repo / "x"), "content": ""})  # the first change records it
         change = (e.task(repo, "GW-1") or {}).get("change", "")
         tick_all(write_plan(repo, change, "redis-cache"))
         e.approve(repo, "GW-1")
@@ -917,6 +930,7 @@ def test_closed_task_identity() -> None:
                   not e.ledgers("GW-2.json") and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
         e.new_session()  # independent work starts in a fresh session (one task per session)
         ctx = context(e.prompt(repo, "Deploy a Memcached cluster to the production GCP project"))
+        e.pre(repo, "Write", {"file_path": str(repo / "x"), "content": ""})
         check("new keyless MATERIAL work after DONE is still recorded as a new task",
               len(e.ledgers("GW-2.json")) == 1 and e.task(repo, "GW-1")["status"] == "DONE", ctx[:300])
         ctx = context(e.prompt(repo, "Continue: deploy the Memcached cluster to production and open the PR."))
@@ -957,7 +971,9 @@ def test_tracking_and_boundaries() -> None:
         e.cli(a, "cancel", "COR-201")
         e.new_session()  # independent work starts in a fresh session (one task per session)
         e.prompt(a, "Deploy a Redis cache to the production GCP project")
-        check("keyless MATERIAL work gets a GW key", len(e.ledgers("GW-1.json")) == 1)
+        check("keyless MATERIAL work is not recorded by the prompt alone", not e.ledgers("GW-1.json"))
+        e.pre(a, "Write", {"file_path": str(a / "x"), "content": ""})
+        check("its first change gets a GW key", len(e.ledgers("GW-1.json")) == 1)
         e.cli(a, "cancel", "GW-1")
 
         # ---- cancel and reopen
@@ -1022,16 +1038,16 @@ def test_tracking_and_boundaries() -> None:
               all(e.bash(a, c) is None for c in ("git diff -- hooks/groundwork_task_gate.py", "export CLAUDE_CONFIG_DIR=/tmp/x",
                                                  "CLAUDE_CONFIG_DIR=$(mktemp -d) python3 tests/test_x.py",
                                                  'git commit -m "fix groundwork_task_gate parsing"')))
-        check("review: the task CLI redirected into settings asks; a settings edit through the variable asks",
+        check("review: the task CLI redirected into settings asks; a settings edit through the variable is refused",
               asked(e.bash(a, f"groundwork task list >> {e.cfg}/settings.json")) != ""
               and asked(e.bash(a, f"python3 {installed} list > {e.cfg}/settings.json")) != ""
-              and asked(e.bash(a, 'sed -i s/a/b/ "$CLAUDE_CONFIG_DIR/settings.json"')) != "")
+              and "Retry" in denied(e.bash(a, 'sed -i s/a/b/ "$CLAUDE_CONFIG_DIR/settings.json"')))
         check("Grep on a credential file or directory asks", asked(e.pre(a, "Grep", {"pattern": "KEY", "path": str(a / ".env")})) != ""
               and asked(e.pre(a, "Grep", {"pattern": "KEY", "path": "/home/someone/.ssh"})) != ""
               and e.pre(a, "Grep", {"pattern": "KEY", "path": str(a)}) is None)
-        check("a cd into the config directory followed by an edit asks",
-              asked(e.bash(a, f"cd {e.cfg} && sed -i s/a/b/ settings.json")) != ""
-              and asked(e.bash(a, f"python3 - <<'EOF'\nopen('{e.cfg}/settings.json','w').write('x')\nEOF")) != "")
+        check("a cd into the config directory followed by an edit is refused",
+              "Retry" in denied(e.bash(a, f"cd {e.cfg} && sed -i s/a/b/ settings.json"))
+              and "Retry" in denied(e.bash(a, f"python3 - <<'EOF'\nopen('{e.cfg}/settings.json','w').write('x')\nEOF")))
         check("reading or changing a credential file asks; an example env file does not",
               "reads a credential file" in asked(e.pre(a, "Read", {"file_path": str(a / ".env")}))
               and asked(e.pre(a, "Write", {"file_path": str(a / "deploy.pem"), "content": "x"})) != ""
@@ -1104,11 +1120,11 @@ def test_security_scan_regressions() -> None:
                     f"bash -c 'cd {e.cfg} && rm hooks/groundwork_task_gate.py'",
                     f"eval 'cd {e.cfg} && rm hooks/groundwork_task_gate.py'",
                     f"env -C {e.cfg} rm hooks/groundwork_task_gate.py"):
-            check(f"F11: {cmd.replace(str(tmp), '<tmp>')!r} asks", "settings" in asked(e.bash(repo, cmd)),
+            check(f"F11: {cmd.replace(str(tmp), '<tmp>')!r} is stopped", "settings" in stopped(e.bash(repo, cmd)),
                   str(e.bash(repo, cmd)))
         for cmd in ("rm hooks/groundwork_task_gate.py", "sed -i s/a/b/ settings.json"):
             check(f"F11: {cmd!r} in a session started in the config directory asks",
-                  "settings" in asked(e.bash(e.cfg, cmd)), str(e.bash(e.cfg, cmd)))
+                  "settings" in stopped(e.bash(e.cfg, cmd)), str(e.bash(e.cfg, cmd)))
         # third confirmation review: the config directory itself, and `of=PATH` / `--opt=PATH` words
         for cmd in (f"rm -rf {name}", f"rm -rf ./{name}/", f"mv {name} {name}.bak", f"find {name} -delete",
                     f"dd if=/dev/null of={name}/hooks/groundwork_task_gate.py",
@@ -1116,23 +1132,23 @@ def test_security_scan_regressions() -> None:
                     # fourth confirmation review: a value glued to a short option
                     f"cp -t{name}/hooks /dev/null", f"cp -rt{name}/hooks /dev/null", f"tar -C{name}/hooks -xf x.tar",
                     f"curl -o{name}/hooks/groundwork_task_gate.py https://example.invalid/x"):
-            check(f"F11: {cmd!r} next to the config directory asks", "settings" in asked(e.bash(parent, cmd)),
+            check(f"F11: {cmd!r} next to the config directory asks", "settings" in stopped(e.bash(parent, cmd)),
                   str(e.bash(parent, cmd)))
-        check("F11: listing the config directory flows", asked(e.bash(parent, f"ls {name}")) == "",
+        check("F11: listing the config directory flows", stopped(e.bash(parent, f"ls {name}")) == "",
               str(e.bash(parent, f"ls {name}")))
         for cmd in ("cd build && make", 'cd "$X" && make', 'cd "$X" && cd build && make',
                     # independent review: a project's own .claude/ folder is not the Claude config directory
                     'cd "$REPO" && git add .claude/commands/foo.md && git commit -m x'):
-            check(f"F11: ordinary {cmd!r} flows", asked(e.bash(repo, cmd)) == "", str(e.bash(repo, cmd)))
+            check(f"F11: ordinary {cmd!r} flows", stopped(e.bash(repo, cmd)) == "", str(e.bash(repo, cmd)))
         # with the usual `.claude` name, bash's `*` does not match it (independent review: a false ask)
         dot = Env(tmp / "dot")
         dot.cfg = tmp / "dot" / ".claude"
         (dot.cfg / "hooks").mkdir(parents=True)
         dot.env["CLAUDE_CONFIG_DIR"] = str(dot.cfg)
         cmd = 'cd "$(git rev-parse --show-toplevel)" && cd packages/* && npm run build'
-        check(f"F11: ordinary {cmd!r} flows", asked(dot.bash(repo, cmd)) == "", str(dot.bash(repo, cmd)))
+        check(f"F11: ordinary {cmd!r} flows", stopped(dot.bash(repo, cmd)) == "", str(dot.bash(repo, cmd)))
         cmd = 'cd "$X" && cd .cl* && rm hooks/groundwork_task_gate.py'
-        check(f"F11: {cmd!r} asks", "settings" in asked(dot.bash(repo, cmd)), str(dot.bash(repo, cmd)))
+        check(f"F11: {cmd!r} is stopped", "settings" in stopped(dot.bash(repo, cmd)), str(dot.bash(repo, cmd)))
 
         # 2026-10-27, seen live: reading a plugin's files after a cd into the config directory's plugins/ folder
         # asked, because every folder under the config directory counted as protected. Only the config directory
@@ -1142,7 +1158,7 @@ def test_security_scan_regressions() -> None:
         for cmd in (f"cd {plug} && sed -n 1,5p session-start.js | grep -nE 'a|b'",
                     f"cd {plug} && awk '/main/,0' session-start.js | head -30",
                     f"cd {e.cfg}/plugins && ls cache"):
-            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} flows", asked(e.bash(repo, cmd)) == "",
+            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} flows", stopped(e.bash(repo, cmd)) == "",
                   str(e.bash(repo, cmd)))
         for cmd in (f"cd {e.cfg}/plugins && rm ../hooks/groundwork_task_gate.py",
                     f"cd {e.cfg}/plugins && sed -i s/a/b/ ../settings.json",
@@ -1166,8 +1182,8 @@ def test_security_scan_regressions() -> None:
                     f"cd {e.cfg}/plugins && echo ../hooks/groundwork_task_gate.py | xargs rm",
                     f"cd {e.cfg}/plugins && python3 -c 'open(\"../settings.json\",\"w\")'",
                     f"cd {e.cfg}/plugins && node -e 'require(\"fs\").writeFileSync(\"../settings.json\",\"{{}}\")'"):
-            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} still asks",
-                  "settings" in asked(e.bash(repo, cmd)), str(e.bash(repo, cmd)))
+            check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} is stopped",
+                  "settings" in stopped(e.bash(repo, cmd)), str(e.bash(repo, cmd)))
     finish()
 
 

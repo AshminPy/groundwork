@@ -2,15 +2,15 @@
 
 Groundwork is a plugin and set of hooks for [Claude Code](https://code.claude.com/docs/en/setup). It makes Claude plan before it changes things, ask before risky actions, prove the result with checks and an independent review, and report honestly what was not verified.
 
-**Current version: `3.0.0-rc.2`**, a release candidate for a controlled pilot. It is not a stable release.
+**Current version: `3.0.0-rc.3`**, a release candidate for a controlled pilot. It is not a stable release.
 
 - **New here?** Follow the [Quickstart](docs/QUICKSTART.md) (about 15 minutes).
 - **Already use Claude Code?** Your settings are kept and backed up: [Existing Claude Code users](docs/QUICKSTART.md#existing-claude-code-users).
 - **Already use Groundwork?** Read [Upgrade](docs/UPGRADE-ROLLBACK.md#upgrade) first.
 
-> **Do not run `groundwork update` on RC2.** It installs the latest *stable* release (2.7.0), which would downgrade you. `groundwork update --check` is safe. See [Upgrade](docs/UPGRADE-ROLLBACK.md#upgrade).
+> **Install RC3 from its tag.** `groundwork update` installs stable releases only, and refuses one older than RC3. See [Upgrade](docs/UPGRADE-ROLLBACK.md#upgrade).
 
-> **Install from the `v3.0.0-rc.2` tag, and read the documentation on `main`.** The tag was cut before this documentation was written, so the docs inside a tag checkout are older.
+> **Install from the `v3.0.0-rc.3` tag, and read the documentation on `main`.**
 
 ## Install
 
@@ -25,7 +25,7 @@ cd groundwork
 ```
 
 ```bash
-git checkout v3.0.0-rc.2
+git checkout v3.0.0-rc.3
 ```
 
 ```bash

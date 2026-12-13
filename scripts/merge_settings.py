@@ -101,6 +101,8 @@ TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
     ("PostToolUse", "", 20, "Groundwork task evidence..."),
     ("PostToolUseFailure", "Bash", 20, "Groundwork task evidence..."),
+    ("PermissionRequest", "", 10, "Groundwork waiting prompt..."),
+    ("PermissionDenied", "", 10, "Groundwork denied prompt..."),
     ("SubagentStart", None, 10, "Groundwork agent binding..."),
     ("SubagentStop", None, 20, "Groundwork review capture..."),
     ("TaskCompleted", None, 10, "Groundwork checkpoint check..."),
@@ -300,6 +302,8 @@ def has_entry(entries: list, command: str, on_failure: str | None) -> bool:
 
 
 PROFILE_OPT: dict = {"value": None}
+NOTES_OPT: dict = {"value": None}
+NOTES_ENV = ("GROUNDWORK_NOTE_VAULTS", "GROUNDWORK_NOTE_VAULT_MAP")
 
 
 def parse_args(argv: list[str]) -> tuple[bool, Path]:
@@ -311,6 +315,8 @@ def parse_args(argv: list[str]) -> tuple[bool, Path]:
             agent_teams = True
         elif arg == "--profile":
             PROFILE_OPT["value"] = next(it, None) or ""
+        elif arg == "--notes-folder":
+            NOTES_OPT["value"] = next(it, None) or ""
         elif arg.startswith("-"):
             raise SystemExit(f"unknown option: {arg}")
         elif path is not None:
@@ -322,9 +328,12 @@ def parse_args(argv: list[str]) -> tuple[bool, Path]:
     return agent_teams, path
 
 
-def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> list[str]:
+def merge(data: dict, agent_teams: bool = False, profile: str | None = None, notes: str | None = None) -> list[str]:
     """Apply Groundwork's additive merge to a settings dict in place; return the change list."""
     changed = []
+    if notes and not any(data.get("env", {}).get(k) for k in NOTES_ENV):  # never over the owner's own folders
+        data.setdefault("env", {}).update(zip(NOTES_ENV, (f"notes={notes}", "*=notes")))
+        changed.append(f"env.{NOTES_ENV[0]}=notes={notes}")
     if profile:
         env0 = data.setdefault("env", {})
         if env0.get(PROFILE_ENV) != profile:
@@ -413,7 +422,7 @@ def main() -> None:
         if text:
             data = json.loads(text)
 
-    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"])
+    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"], notes=NOTES_OPT["value"])
     write_atomic(path, json.dumps(data, indent=2) + "\n")
 
     if any(c.startswith("outputStyle=") for c in changed):

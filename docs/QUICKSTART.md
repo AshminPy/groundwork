@@ -1,6 +1,6 @@
 # Quickstart
 
-From nothing to a first engineering task with Groundwork `3.0.0-rc.2`, in about 15 minutes.
+From nothing to a first engineering task with Groundwork `3.0.0-rc.3`, in about 15 minutes.
 
 1. [Check the requirements](#1-check-the-requirements)
 2. [Install](#2-install)
@@ -10,7 +10,7 @@ From nothing to a first engineering task with Groundwork `3.0.0-rc.2`, in about 
 6. [Run your first task](#6-run-your-first-task)
 7. [Undo](#7-undo)
 
-> **Never run `groundwork update` on RC2.** It would install the older stable release 2.7.0.
+> **RC3 is installed from its tag.** `groundwork update` only installs stable releases, and refuses to replace RC3 with an older one.
 
 ## 1. Check the requirements
 
@@ -39,7 +39,7 @@ cd groundwork
 ```
 
 ```bash
-git checkout v3.0.0-rc.2
+git checkout v3.0.0-rc.3
 ```
 
 Git prints a "detached HEAD" notice. That is normal for a tag.
@@ -57,7 +57,7 @@ Setup first copies your whole `~/.claude` to `~/.claude-backups/groundwork-<time
 | Dashboard schedule | 1, Weekly. Or 5, Disabled. |
 | Optional capabilities | 1, No. You can add them later. |
 
-At the end it prints a rollback command. For RC2, prefer [uninstall](#7-undo); the [difference is explained here](UPGRADE-ROLLBACK.md#which-one-do-i-want).
+At the end it prints a rollback command. For RC3, prefer [uninstall](#7-undo); the [difference is explained here](UPGRADE-ROLLBACK.md#which-one-do-i-want).
 
 ### Existing Claude Code users
 
@@ -82,7 +82,7 @@ From the `groundwork` folder:
 
 Both are read-only. Expect:
 
-- `Groundwork version  PASS  3.0.0-rc.2`
+- `Groundwork version  PASS  3.0.0-rc.3`
 - `Overall  PASS`
 - `ADVISORY` and `NOT CONFIGURED` on optional rows are fine.
 
@@ -90,7 +90,7 @@ Any `FAIL`: run `./setup.sh` again, then see [Troubleshooting](TROUBLESHOOTING.m
 
 ## 4. Set up the notes folder
 
-**Required once.** A tracked task cannot reach DONE until it has a short written note, and Groundwork must know which folder notes live in. Any folder works; Obsidian is not needed. Setup does not ask about this yet.
+**Required once.** A tracked task cannot reach DONE until it has a short written note, and Groundwork must know which folder notes live in. Any folder works; Obsidian is not needed. Setup asks for it once; if you answered, skip this step. `groundwork doctor` shows what is set. To set it by hand:
 
 ```bash
 mkdir -p ~/groundwork-notes
@@ -113,7 +113,7 @@ Quit Claude Code completely and open it again. Hooks and settings load only at s
 groundwork version
 ```
 
-It should print `3.0.0-rc.2`. If the command is not found, run this and try again:
+It should print `3.0.0-rc.3`. If the command is not found, run this and try again:
 
 ```bash
 source ~/.claude/groundwork/env

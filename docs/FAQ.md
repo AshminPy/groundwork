@@ -14,10 +14,10 @@
 ## Installing and updating
 
 **Which version should I install?**
-The `v3.0.0-rc.2` tag. See the [Quickstart](QUICKSTART.md#2-install).
+The `v3.0.0-rc.3` tag. See the [Quickstart](QUICKSTART.md#2-install).
 
 **Why must I not run `groundwork update`?**
-It only knows stable releases. The newest is 2.7.0, so it would downgrade RC2. `groundwork update --check` changes nothing; on RC2 it prints `UNKNOWN`, which is expected. If you already ran it, [reinstall RC2](UPGRADE-ROLLBACK.md#if-you-ran-groundwork-update-by-mistake).
+It only knows stable releases, and refuses one that is older than RC3. `groundwork update --check` changes nothing. If you already ran it, [reinstall RC3](UPGRADE-ROLLBACK.md#if-you-ran-groundwork-update-by-mistake).
 
 **Why do the docs in my checkout look different?**
 The tag is older than this documentation. Read it on [`main`](https://github.com/AshminPy/groundwork).

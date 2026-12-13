@@ -575,7 +575,7 @@ def openspec_cmd(root: str, *args: str) -> str:
     return " ".join(["openspec", *args] + (["--store", store] if store else []))
 
 
-def ensure_openspec_change(root: str, change: str) -> str:
+def ensure_openspec_change(root: str, change: str, timeout: float = OPENSPEC_TIMEOUT) -> str:
     """Create the task's OpenSpec change with the OpenSpec CLI (never by hand). Returns a short status.
     In store mode the change is created in the store and the repository is never written (no `openspec init`)."""
     base, store, _prefix = openspec_location(root)
@@ -590,9 +590,9 @@ def ensure_openspec_change(root: str, change: str) -> str:
     try:
         if not store and not (Path(root) / "openspec").is_dir():
             subprocess.run([exe, "init", "--tools", "none"], cwd=root, capture_output=True, text=True,
-                           timeout=OPENSPEC_TIMEOUT, stdin=subprocess.DEVNULL)
+                           timeout=timeout, stdin=subprocess.DEVNULL)
         r = subprocess.run([exe, "new", "change", change] + (["--store", store] if store else []), cwd=root,
-                           capture_output=True, text=True, timeout=OPENSPEC_TIMEOUT, stdin=subprocess.DEVNULL)
+                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except Exception as exc:
         return f"not created: {clip(exc, 160)}"
     if target.is_dir():
@@ -627,10 +627,74 @@ def new_session_reason(root: str, owner: dict, text: str) -> str:
             "files and task records only, never credentials or cloud resources.")
 
 
-def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
-    """Classify a prompt and record a task when it is engineering work. Never blocks anything.
+PENDING_MAX = 7 * 86400  # an unused classification is forgotten after this
 
-    Returns {"action": "created"|"existing", "tasks": [...], "root": root, "openspec": status} or None."""
+
+def _pending_file(session_id: str) -> Path:
+    return tasks_root() / "_pending" / f"{_digest(session_id)}.json"
+
+
+def pending_intake(session_id: str) -> dict | None:
+    """The MATERIAL request of this session that has changed nothing yet."""
+    if not session_id:
+        return None
+    try:
+        p = json.loads(_pending_file(session_id).read_text())
+        return p if now() - float(p["ts"]) < PENDING_MAX else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_pending(root: str, session_id: str, text: str) -> None:
+    path = _pending_file(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for old in path.parent.iterdir():
+        with contextlib.suppress(OSError):
+            if now() - old.stat().st_mtime > PENDING_MAX:
+                old.unlink()
+    earlier = pending_intake(session_id)
+    mission = clip((earlier["text"] + "\n" if earlier else "") + text, MAX_MISSION)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps({"text": mission, "first": (earlier or {}).get("first") or clip(text, MAX_MISSION),
+                               "root": os.path.abspath(root), "ts": now()}))
+    os.replace(tmp, path)
+
+
+def drop_pending(session_id: str) -> None:
+    with contextlib.suppress(OSError):
+        _pending_file(session_id).unlink()
+
+
+def session_task(root: str, session_id: str) -> dict | None:
+    """The open task this session itself is bound to, here or in another repository."""
+    return next((t for t in open_tasks(root) if session_id in t.get("sessions", [])), None) if session_id else None
+
+
+def register_pending(root: str, session_id: str) -> dict | None:
+    """The session's first change: record its MATERIAL request as a task of the repository being changed. Returns the
+    intake result, or None when there is nothing to record. The OpenSpec change is created within a hook's time."""
+    p = pending_intake(session_id)
+    if p is None:
+        return None
+    if session_task(root, session_id) or session_task_elsewhere(root, session_id):
+        drop_pending(session_id)  # the session's work is recorded already
+        return None
+    cls = classify(p["first"])
+    if not cls or cls.get("tier") != MATERIAL:
+        cls = {"tier": MATERIAL, "level": "medium", "categories": ["operation"], "signals": [], "checklist": []}
+    with locked(root):
+        key = next_gw_key(root)
+        with task_locked(root, key):
+            res = _create(root, key, cls, p["text"], session_id, openspec_timeout=2.5)
+    drop_pending(session_id)
+    return res
+
+
+def intake(cwd: str, text: str, session_id: str = "", defer: bool = False) -> dict | None:
+    """Classify a prompt and record a task when it is engineering work. Never blocks anything. With `defer`, MATERIAL
+    work without a ticket key is remembered for the session and recorded at its first change (register_pending).
+
+    Returns {"action": "created"|"existing"|"pending", "tasks": [...], "root": root, "openspec": status} or None."""
     root = repo_root(cwd)
     if not root:
         return None
@@ -698,6 +762,9 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if owner:
         return {"action": "refused", "owner": owner, "root": root, "tasks": [],
                 "reason": new_session_reason(root, owner, text)}
+    if defer and session_id and not cls["keys"]:
+        save_pending(root, session_id, text)
+        return {"action": "pending", "tasks": [], "root": root}
     with locked(root):
         follows = current if current and reopen else None
         key = next_gw_key(root) if follows or not primary else primary
@@ -705,7 +772,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             return _create(root, key, cls, text, session_id, follows)
 
 
-def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows: dict | None = None) -> dict:
+def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows: dict | None = None,
+            openspec_timeout: float = OPENSPEC_TIMEOUT) -> dict:
     current = load_task(root, key)
     if current:  # created concurrently
         return {"action": "existing", "tasks": [current], "root": root}
@@ -732,7 +800,7 @@ def _create(root: str, key: str, cls: dict, text: str, session_id: str, follows:
     status = None
     if cls["tier"] == MATERIAL:
         task["change"] = _new_change_name(root, task.get("follows") or key, title)
-        status = ensure_openspec_change(root, task["change"])
+        status = ensure_openspec_change(root, task["change"], openspec_timeout)
         task["openspec_intake"] = status
     head = (git(root, "rev-parse", "HEAD") or "").strip()
     task["base_commit"] = head or EMPTY_TREE
@@ -824,6 +892,27 @@ def verification_entries(text: str) -> list[str]:
 REPO_TAG = re.compile(r"\(repo:[ \t]*([^)\s]+)[ \t]*\)", re.IGNORECASE)
 
 
+# `- `cmd` (paths: a/, b.py) (local)`: the files the command checks, and that it reads only repository files. Read from
+# the plan the owner approves, never from a later edit (check_scopes).
+PATHS_TAG = re.compile(r"\(paths:[ \t]*([^)]*)\)", re.IGNORECASE)
+LOCAL_TAG = re.compile(r"\(local\)", re.IGNORECASE)
+
+
+def verification_scopes(text: str) -> dict[str, dict]:
+    """{command: {"paths": [...], "local": bool}} for the `## Verification` lines that declare either."""
+    found: dict[str, dict] = {}
+    for m in VERIFY_HEADING.finditer(text):
+        nxt = ANY_HEADING.search(text, m.end())
+        for line in COMMAND_LINE.finditer(text[m.end():nxt.start() if nxt else len(text)]):
+            rest = line.group(0)[line.end(1) - line.start(0):]
+            paths = PATHS_TAG.search(rest)
+            scope = {"paths": [p.strip().strip("`") for p in (paths.group(1) if paths else "").split(",") if p.strip()],
+                     "local": bool(LOCAL_TAG.search(rest))}
+            if scope["paths"] or scope["local"]:
+                found.setdefault(" ".join(line.group(1).split()), scope)
+    return found
+
+
 def verification_items(text: str) -> list[tuple[str, str]]:
     """(command, repository tag or "") for each command under `## Verification` headings in one artifact."""
     found = []
@@ -838,6 +927,7 @@ def verification_items(text: str) -> list[tuple[str, str]]:
 # `## Acceptance`: what proves the task's workflow works in the real environment (rc.2). Items are not checkboxes:
 #   - A<n> <what is proven>
 #     - stage: pre | post        pre gates its repository's pull request; post (default) gates DONE
+#     - by: owner                only the owner can do it; post only, so all of them fit in one session
 #     - repo: owner/name         default: the home repository; must be the home repository or a declared `pr:` repository
 #     - env / resource: text     where it was proven (kept with each result)
 #     - each: name = v1, v2      expands `<name>` in run: into one literal item per value
@@ -851,7 +941,7 @@ ACCEPT_HEADING = re.compile(r"^#{2,3}[ \t]+acceptance(?:[ \t]+tests?)?[ \t]*#*[ 
 ACCEPT_ITEM = re.compile(r"^[-*+][ \t]+(A\d{1,4})(?![\w\[])[ \t]*[:.·—–-]?[ \t]*(.*?)[ \t]*$")
 ACCEPT_NONE = re.compile(r"^[-*+][ \t]+none:[ \t]*(.*?)[ \t]*$", re.IGNORECASE)
 ACCEPT_FIELD = re.compile(r"^[ \t]+[-*+][ \t]+([A-Za-z]+):[ \t]*(.*?)[ \t]*$")
-ACCEPT_FIELDS = ("req", "stage", "repo", "env", "resource", "needs", "each", "run", "expect", "observe", "paths",
+ACCEPT_FIELDS = ("req", "stage", "by", "repo", "env", "resource", "needs", "each", "run", "expect", "observe", "paths",
                  "after")
 NEEDS_ID = re.compile(r"^A\d{1,4}$")
 ACCEPT_COMMENT = re.compile(r"[ \t]{2,}#.*$")
@@ -940,6 +1030,14 @@ def acceptance_items(raw: list[dict], name: str, home: str, repos: list[str]) ->
         if stage not in ("pre", "post"):
             problems.append(f"{where}: `stage: {f['stage']}` is not pre or post")
             continue
+        by = (f.get("by") or "").lower()
+        if by not in ("", "owner"):
+            problems.append(f"{where}: `by: {f['by']}` is not `owner`; leave it out when Claude can do it")
+            continue
+        if by and stage == "pre":
+            problems.append(f"{where}: an item `by: owner` cannot be `stage: pre`; the owner does all of them in one "
+                            "session after the merge")
+            continue
         repo = (f.get("repo") or home).lower()
         if f.get("repo") and repo != home and repo not in repos:
             problems.append(f"{where}: `repo: {f['repo']}` is not the home repository or declared in ## Outcome as "
@@ -951,7 +1049,7 @@ def acceptance_items(raw: list[dict], name: str, home: str, repos: list[str]) ->
             if after is None:
                 problems.append(f"{where}: `after: {f['after']}` is not a UTC time such as 2026-12-10T02:00Z")
                 continue
-        common = {"base": base, "title": r["title"], "stage": stage, "repo": repo, "env": f.get("env", ""),
+        common = {"base": base, "title": r["title"], "stage": stage, "by": by, "repo": repo, "env": f.get("env", ""),
                   "resource": f.get("resource", ""), "after": after, "source": name, "req": f["req"],
                   "needs": [n.strip() for n in (f.get("needs") or "").split(",") if n.strip()],
                   "paths": [p.strip() for p in (f.get("paths") or "").split(",") if p.strip()]}
@@ -1115,7 +1213,8 @@ def home_plan(root: str, task: dict) -> dict | None:
         if not t or not is_open(t) or t.get("tier") != MATERIAL or not t.get("change"):
             continue
         p = _read_own_plan(other, t)
-        if slug in p["outcomes"]["pr_repos"] and approval_problem(other, t, inherit=False) is None:
+        if slug in p["outcomes"]["pr_repos"] and approval_problem(other, t, inherit=False) is None \
+                and repo_problem(t, root) is None:
             p["inherited"] = {"root": os.path.abspath(other), "key": key,
                               "approval": dict(current_approval(t) or {})}
             return p
@@ -1238,6 +1337,7 @@ def phase(root: str, task: dict, plan: dict | None = None) -> str:
 
 # Generated caches that running the verification itself creates; never part of the fingerprint.
 GENERATED_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+_LISTINGS: dict[str, dict[str, str]] = {}  # fingerprint -> {path: "mode object"}, for fingerprints computed in this run
 FINGERPRINT_TIMEOUT = 8  # per git call; keeps a slow tree from stalling a hook in most cases
 LARGE_UNTRACKED = 5_000_000  # untracked files above this are fingerprinted by size and mtime, not hashed
 
@@ -1292,9 +1392,45 @@ def fingerprint(root: str, task: dict) -> str:
                 _git_in(root, env, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", "openspec",
                         *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is not None:
             tree = (_git_in(root, env, "write-tree") or "").strip()
+            listing = _git_in(root, env, "ls-files", "-s", "-z")
     if not tree:
         return "unavailable-" + os.urandom(8).hex()
-    return hashlib.sha256("\0".join([tree, *sorted(big)]).encode()).hexdigest()[:16] if big else tree[:16]
+    fp = hashlib.sha256("\0".join([tree, *sorted(big)]).encode()).hexdigest()[:16] if big else tree[:16]
+    _keep_listing(fp, listing, big)
+    return fp
+
+
+def _keep_listing(fp: str, listing: str | None, big: list[str] = ()) -> None:
+    if listing is None:
+        return
+    files = {}
+    for line in listing.split("\0"):
+        meta, tab, path = line.partition("\t")
+        if tab:
+            files[path] = meta
+    files.update(b.split("\0", 1) for b in big)
+    _LISTINGS[fp] = files
+
+
+def check_scopes(task: dict, plan: dict) -> dict[str, dict]:
+    """What each declared verification covers, from the approval that is current (the home plan's when inherited)."""
+    a = (plan.get("inherited") or {}).get("approval") or current_approval(task) or {}
+    scopes = a.get("scopes")
+    return scopes if isinstance(scopes, dict) else {}
+
+
+def scoped_prints(fp: str, scopes: dict[str, dict]) -> dict[str, str]:
+    """For each check with usable paths, a hash of the files it covers and of every file no check covers, at `fp`.
+    A check is left out, so it covers the whole repository, when its paths match no file or the files are unknown."""
+    files = _LISTINGS.get(fp)
+    if files is None:
+        return {}
+    covered = {cmd: {p for p in files if _touches(s["paths"], [p])} for cmd, s in scopes.items() if s.get("paths")}
+    covered = {cmd: paths for cmd, paths in covered.items() if paths}
+    shared = set(files).difference(*covered.values()) if covered else set()
+    declared = json.dumps(sorted((cmd, sorted(scopes[cmd]["paths"])) for cmd in covered))
+    return {cmd: hashlib.sha256("\0".join([declared] + [f"{p} {files[p]}" for p in sorted(paths | shared)]).encode(
+            "utf-8", "surrogateescape")).hexdigest()[:16] for cmd, paths in covered.items()}
 
 
 def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
@@ -1315,6 +1451,9 @@ def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
                 *[f":(glob)**/{d}/**" for d in sorted(GENERATED_CACHE_DIRS)]) is None:
             return None
         tree = (_git_in(root, env, "write-tree") or "").strip()
+        listing = _git_in(root, env, "ls-files", "-s", "-z")
+    if tree:
+        _keep_listing(tree[:16], listing)
     return tree[:16] or None
 
 
@@ -1333,6 +1472,9 @@ def record_verification(root: str, key: str, cmd: str, ok: bool | None, detail: 
                  "detail": clip(detail, 200), "source": source, "attributed": ok is not None}
         if exit_code is not None:
             entry["exit"] = exit_code
+        scoped = scoped_prints(fp, check_scopes(t, read_plan(root, t) if t.get("change") else {})).get(cmd)
+        if scoped:
+            entry["scope_fp"] = scoped
         if ok is None:
             ev["unattributed"] = (ev.get("unattributed", []) + [entry])[-MAX_EVIDENCE:]
             add_history(t, "verification", f"unknown (compound command): {cmd}")
@@ -1383,11 +1525,15 @@ def redact(text: str) -> str:
     return text
 
 
-def record_operation(root: str, key: str, cmd: str) -> None:
-    """A sensitive operation ran after the user authorized it: verification must run again after it."""
+def record_operation(root: str, key: str, cmd: str, external: bool = False) -> None:
+    """A sensitive operation ran after the user authorized it: verification must run again after it. One on an external
+    system only does not change what a `(local)` check reads."""
     def apply(t):
         ev = t.setdefault("evidence", {})
+        ev.setdefault("last_local_op_ts", float(ev.get("last_op_ts") or 0))
         ev["last_op_ts"] = now()
+        if not external:
+            ev["last_local_op_ts"] = ev["last_op_ts"]
         ev["operations"] = (ev.get("operations", []) + [{"cmd": clip(cmd, 200), "ts": now()}])[-MAX_EVIDENCE:]
         add_history(t, "operation", cmd)
     update_task(root, key, apply)
@@ -1401,12 +1547,17 @@ def evidence_state(root: str, task: dict, plan: dict | None = None, fp: str | No
     plan = plan or read_plan(root, task)
     ev = task.get("evidence") or {}
     fp = fp or fingerprint(root, task)
-    last_op = float(ev.get("last_op_ts") or 0)
+    scopes = check_scopes(task, plan)
+    prints = scoped_prints(fp, scopes) if any(s.get("paths") for s in scopes.values()) else {}
     verify = {}
     for cmd in scoped_verify(plan, scope_repo(root) if repo is None else repo):
         runs = [r for r in ev.get("verifications", []) if r.get("cmd") == cmd]
-        # The latest run on the current code (after the last sensitive operation) decides.
-        current = [r for r in runs if r.get("fp") == fp and float(r.get("ts", 0)) >= last_op]
+        # The latest run on the current code it covers (after the last operation that can affect it) decides.
+        last_op = float(ev.get("last_op_ts") or 0)
+        if (scopes.get(cmd) or {}).get("local"):
+            last_op = float(ev.get("last_local_op_ts", last_op) or 0)
+        current = [r for r in runs if float(r.get("ts", 0)) >= last_op and (
+            r.get("fp") == fp or (cmd in prints and r.get("scope_fp") == prints[cmd]))]
         if current:
             verify[cmd] = "passed" if current[-1].get("ok") else "failed"
         else:
@@ -1544,6 +1695,7 @@ def acceptance_state(root: str, task: dict, plan: dict | None = None) -> list[di
         mine = [e for e in entries if e.get("accept") == it["id"]]
         last = mine[-1] if mine else None
         row = {"id": it["id"], "base": it.get("base", it["id"]), "title": it["title"], "stage": it["stage"],
+               "by": it.get("by", ""), "waits": [],
                "repo": it["repo"], "kind": it["kind"], "cmd": it["cmd"], "expect": it["expect"],
                "observe": it["observe"], "env": it["env"], "req": it.get("req", ""), "needs": it.get("needs", []),
                "why": "", "entry": last}
@@ -1588,6 +1740,8 @@ def _apply_needs(rows: list[dict]) -> list[dict]:
                 else:
                     continue
             if (row["state"], row["why"]) != new:
+                if row["waits"] or row["state"] != "pending":  # nothing but its prerequisites holds it up
+                    row["waits"] = open_
                 row["state"], row["why"] = new
                 changed = True
         if not changed:
@@ -1599,6 +1753,27 @@ def acceptance_summary(rows: list[dict]) -> dict:
     count = {s: sum(1 for r in rows if r["state"] == s) for s in
              ("passed", "observed", "waived", "failed", "stale", "pending", "untested")}
     return {"total": len(rows), "resolved": sum(count[s] for s in RESOLVED), **count}
+
+
+def owner_items(root: str, task: dict, plan: dict | None = None) -> list[dict]:
+    """The open acceptance items only the owner can do."""
+    plan = plan or (read_plan(root, task) if task.get("change") else None)
+    return [r for r in (acceptance_state(root, task, plan) if plan else []) if r["by"] == "owner"
+            and r["state"] not in RESOLVED]
+
+
+def owner_session(rows: list[dict]) -> list[str]:
+    """The ids of the owner's open items that can be done now in one sitting: the ready ones, and those that wait only
+    for each other."""
+    ready: list[dict] = []
+    while True:
+        later = {r["base"] for r in rows if r not in ready}
+        bases = {r["base"] for r in ready} - later
+        more = [r for r in rows if r not in ready
+                and (r["state"] != "pending" or (r["waits"] and bases.issuperset(r["waits"])))]
+        if not more:
+            return [r["id"] for r in rows if r in ready]
+        ready += more
 
 
 def acceptance_hint(task: dict, row: dict) -> str:
@@ -1724,8 +1899,8 @@ def waive(root: str, key: str, ident: str, reason: str) -> tuple[bool, str]:
     if not items:
         return False, f"{ident} is not an acceptance item of {key}"
     reason = clip(reason, 300)
-    if len(reason) < 5:
-        return False, "a waiver needs a reason"
+    if len(reason) < 5 or re.fullmatch(r"<.*>", reason):
+        return False, "a waiver needs a reason: replace the placeholder with why this is not proven"
     tty = ""
     with contextlib.suppress(OSError):
         tty = os.ttyname(0) if os.isatty(0) else ""
@@ -1806,6 +1981,26 @@ def presented_problem(task: dict, tool_use_id: str, session_id: str, plan_text: 
     return None
 
 
+def plan_repos(plan_text: str) -> list[str]:
+    """The other repositories a presented plan declares (`- pr: owner/name` lines)."""
+    return sorted({v.lower() for kind, v in OUTCOME_LINE.findall(plan_text)
+                   if kind.lower() == "pr" and REPO_SLUG.match(v)})
+
+
+def repo_problem(task: dict, root: str) -> str | None:
+    """Why the task's approval does not cover the repository at `root`, or None. Approvals recorded before rc.3 hold no
+    repositories and cover what they covered then."""
+    a = current_approval(task) or {}
+    if a.get("repos") is None or repo_key(root) == (a.get("repo") or {}).get("key"):
+        return None
+    slug = origin_slug(root).lower()
+    home = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", str((a.get("repo") or {}).get("origin") or ""))
+    if slug and (slug in a["repos"] or (home and slug == home.group(1).lower())):
+        return None
+    return (f"the approved plan of {task.get('key')} does not declare {slug or root}. Add `- pr: "
+            f"{slug or '<owner>/<repository>'}` under ## Outcome in the plan and present it again")
+
+
 def record_approval(root: str, key: str, source: str, session_id: str = "", permission_mode: str = "",
                     plan_text: str = "") -> tuple[bool, str]:
     """Record the owner's approval of the task's plan; moves the task to APPROVED. The plan digest is kept for audit;
@@ -1813,6 +2008,11 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
     def apply(t):
         if not is_open(t) or t.get("status") in (DONE, CANCELLED_STATUS):
             return (False, f"{key} is {t.get('status')}; nothing to approve")
+        repos = plan_repos(plan_text) if plan_text else (
+            _read_own_plan(root, t)["outcomes"]["pr_repos"] if t.get("change") else [])
+        scopes = verification_scopes(plan_text) if plan_text else {
+            c: s for n in ("tasks.md", "design.md", "proposal.md") if t.get("change")
+            for c, s in verification_scopes(_md(change_dir(root, t) / n)).items()}
         if t.get("tier") != MATERIAL:
             return (False, f"{key} is a STANDARD task: the request authorizes it; no plan approval is recorded")
         ts = now()
@@ -1821,7 +2021,8 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
         t["approvals"].append({"source": source, "ts": ts, "session": session_id,
                                "revision": _digest(f"{source}|{ts}|{digest}"), "plan_digest": digest,
                                "worktree": os.path.abspath(root), "branch": current_branch(root),
-                               "repo": repo_identity(root), "permission_mode": permission_mode, "schema": SCHEMA})
+                               "repo": repo_identity(root), "permission_mode": permission_mode, "schema": SCHEMA,
+                               "repos": repos, "scopes": scopes})
         t.pop("plan_presented", None)
         _bind_session(t, session_id)
         if t.get("status") in (PLANNING, APPROVED):
@@ -1830,6 +2031,37 @@ def record_approval(root: str, key: str, source: str, session_id: str = "", perm
         return (True, f"{key}: plan approved ({source}); implementation may start")
     res = update_task(root, key, apply)
     return res if isinstance(res, tuple) else (False, f"no task {key} in this repository's ledger")
+
+
+def add_exception(root: str, key: str, command: str, cwd: str) -> tuple[bool, str]:
+    """Owner only (the CLI refuses inside Claude Code): let this exact command run once in this folder although the
+    GCP policy refuses it. Kept on the current approval, so it ends with it."""
+    command = command.strip()
+
+    def apply(t):
+        a = current_approval(t)
+        if not a:
+            return (False, f"{key} has no current approval to add an exception to")
+        if not command:
+            return (False, "give the exact command")
+        a.setdefault("exceptions", []).append({"command": command, "cwd": os.path.realpath(cwd), "ts": now(),
+                                               "used": None})
+        add_history(t, "exception", command)
+        return (True, f"{key}: one exception recorded for this exact command in {os.path.realpath(cwd)}: {clip(command, 200)}")
+    res = update_task(root, key, apply)
+    return res if isinstance(res, tuple) else (False, f"no task {key} in this repository's ledger")
+
+
+def take_exception(root: str, key: str, command: str, cwd: str) -> bool:
+    """Use up an unused exception for exactly this command in this folder."""
+    def apply(t):
+        for e in (current_approval(t) or {}).get("exceptions", []):
+            if not e.get("used") and e.get("command") == command.strip() and e.get("cwd") == os.path.realpath(cwd):
+                e["used"] = now()
+                add_history(t, "exception-used", command)
+                return True
+        return False
+    return update_task(root, key, apply) is True
 
 
 def revoke_approval(root: str, key: str, source: str) -> tuple[bool, str]:
@@ -1883,7 +2115,7 @@ def session_task_elsewhere(root: str, session_id: str, agent_id: str = "") -> di
     decision 5 and multi-repository scopes). Its `_ledger_root` names where it is recorded."""
     if not session_id and not agent_id:
         return None
-    here = repo_key(root)
+    here = repo_key(root) if root else ""
     for other in _all_roots():
         if not os.path.isdir(other) or repo_key(other) == here:
             continue
@@ -2163,7 +2395,7 @@ def mark_executing(root: str, key: str) -> None:
 
 DEFAULT_REVIEWERS = ("groundwork:reviewer",)
 READ_ONLY_TOOLS = {"Read", "Grep", "Glob"}
-MAX_REVIEW_ROUNDS = 2  # one review and one re-review per plan revision; a third MUST FIX blocks the task
+REVIEW_TRIES = 2  # rounds of MUST FIX in a row without progress before the owner decides (review_stop)
 
 
 def reviewer_types() -> tuple[str, ...]:
@@ -2224,6 +2456,8 @@ def record_subagent_review(root: str, key: str, agent_id: str, agent_type: str, 
         a = current_approval(t) or {}
         rec = {"agent_id": agent_id, "agent_type": clip(agent_type, 80), "source": source, "ts": now(), "fp": fp,
                "must_fix": mf, "verdict": result.get("verdict"), "valid": not problems,
+               "unresolved": result.get("unresolved"), "findings": clip(redact(result.get("findings", "")), 300),
+               "owner_decision": clip(redact(result.get("owner_decision", "")), 160),
                "reason": "; ".join(problems), "revision": a.get("revision", ""), "digest": _digest(text or "")}
         t["reviews"].append(rec)
         if rec["valid"] and (mf or 0) > 0:
@@ -2433,6 +2667,9 @@ def write_review_packet(root: str, key: str, agent_id: str, fp: str) -> str | No
     lines += ["", "## Outcome", "", "The plan's `## Outcome` lines (`pr:`, `check:`) are external outcomes that Groundwork "
               "checks after the pull request is opened. They are not met at review time and an unmet one is not a "
               "review finding."]
+    lines += ["", "## Earlier reviews", ""] + [
+        f"- {iso(r.get('ts'))}, fingerprint {r.get('fp')}: Must-fix {r.get('must_fix')} - {r.get('findings') or 'not named'}"
+        for r in t.get("reviews", []) if r.get("valid")]
     lines += ["", "## First-pass failures", ""] + [f"- {json.dumps(e, sort_keys=True)}" for e in t.get("first_pass", [])]
     lines += ["", "## Pull requests", ""] + [f"- {json.dumps(p, sort_keys=True)}" for p in t.get("prs", [])]
     lines += ["", "## PR read-backs", ""] + [f"- {json.dumps(r, sort_keys=True)}" for r in t.get("pr_readbacks", [])]
@@ -2458,10 +2695,45 @@ def is_recorded_reviewer(root: str, target: str) -> bool:
                for t in load_tasks(root) for a in t.get("agents", []))
 
 
-def review_rounds(task: dict) -> int:
+def review_stop(task: dict) -> str | None:
+    """Why the latest MUST FIX review needs the owner, or None while fixing them makes progress. Counted over the
+    valid reviews of the approved plan since the last clean one, or the last one that stopped the task. A re-review that
+    does not say what is unresolved counts as one that left the same problem."""
     rev = (current_approval(task) or {}).get("revision", "")
-    return sum(1 for r in task.get("reviews", []) if r.get("valid") and r.get("revision", "") == rev
-               and (r.get("must_fix") or 0) > 0)
+    rounds: list[dict] = []
+    for r in task.get("reviews", []):
+        if not r.get("valid") or r.get("revision", "") != rev or r.get("must_fix") is None:
+            continue
+        rounds = rounds + [r] if r["must_fix"] > 0 else []
+        if r is not task["reviews"][-1] and r.get("stopped"):
+            rounds = []
+    if not rounds:
+        return None
+    if rounds[-1].get("owner_decision"):
+        return f"the reviewer needs the owner's decision: {rounds[-1]['owner_decision']}"
+    again = [i > 0 and r.get("unresolved") != 0 for i, r in enumerate(rounds)]
+    if len(rounds) > REVIEW_TRIES and all(again[-REVIEW_TRIES:]):
+        return f"the same review problem remains after {REVIEW_TRIES} fix attempts; owner decision needed"
+    counts = [r["must_fix"] for r in rounds]
+    if len(rounds) > REVIEW_TRIES and min(counts[-REVIEW_TRIES:]) >= min(counts[:-REVIEW_TRIES]):
+        return f"{REVIEW_TRIES} more reviews did not lower the MUST FIX count ({counts[-1]}); owner decision needed"
+    return None
+
+
+def stop_reviews(root: str, key: str) -> str | None:
+    """Why the task waits for the owner after its latest MUST FIX review, or None. Blocks the task when that review calls
+    for it; a task that is already blocked stays so. The count starts again with the review after the owner's decision."""
+    task = load_task(root, key)
+    held = [b for b in task.get("blockers") or [] if b.get("kind") == "owner"] if task.get("status") == BLOCKED else []
+    why = held[-1].get("reason") or "blocked" if held else review_stop(task)
+    if why:
+        if not held:
+            set_blocker(root, key, why, kind="owner")
+        update_task(root, key, lambda t: t["reviews"][-1].update(stopped=True))
+        return why
+    if task.get("status") == BLOCKED:  # blocked for another reason: this review still counts after it is cleared
+        return (task.get("blockers") or [{}])[-1].get("reason") or "blocked"
+    return None
 
 
 # Verification failures per check (decision 16): a fix attempt is a failing run at a new fingerprint.
@@ -3047,17 +3319,57 @@ def acceptance_part(root: str, task: dict, plan: dict | None) -> str:
     return f", accept {s['resolved']}/{s['total']}" + (f" ({', '.join(parts)})" if parts else "")
 
 
+WAITING_MAX = 24 * 3600  # a prompt recorded longer ago than this was left by a session that ended
+
+
+def _waiting_file(session_id: str) -> Path:
+    return tasks_root() / "_waiting" / f"{_digest(session_id)}.json"
+
+
+def set_waiting(session_id: str, agent_id: str, what: str) -> None:
+    """A permission prompt is on the owner's screen in this session."""
+    path = _waiting_file(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps({"agent_id": agent_id, "what": clip(redact(what), 160), "ts": now()}))
+    os.replace(tmp, path)
+
+
+def clear_waiting(session_id: str, agent_id: str = "") -> None:
+    """The session's next event: the prompt was answered. Another agent's event says nothing about it."""
+    w = waiting(session_id)
+    if w is not None and w.get("agent_id", "") == agent_id:
+        with contextlib.suppress(OSError):
+            _waiting_file(session_id).unlink()
+
+
+def waiting(session_id: str) -> dict | None:
+    try:
+        w = json.loads(_waiting_file(session_id).read_text())
+        return w if now() - float(w["ts"]) < WAITING_MAX else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def owner_action(root: str, task: dict) -> str:
     """What only the owner can do next for this task, or "none"."""
+    for sid in task.get("sessions", []) if is_open(task) else []:
+        w = waiting(sid)
+        if w:
+            return f"answer the permission prompt: {w.get('what')}"
     st = task.get("status")
     if st == PLANNING and task.get("tier") == MATERIAL:
         return "approve the plan when it is presented in Plan mode"
     if st == BLOCKED:
         last = (task.get("blockers") or [{}])[-1]
         return ("resolve the blocker: " + clip(last.get("reason"), 160)) if last.get("kind") == "owner" else "none"
-    if st == AWAITING_EXTERNAL:
-        left = outcome_state(root, task)[0]
-        return ("review and merge the pull request(s), or complete the declared deployment" if left else "none")
+    if st == AWAITING_EXTERNAL and outcome_state(root, task)[0]:
+        return "review and merge the pull request(s), or complete the declared deployment"
+    if st in (AWAITING_EXTERNAL, VERIFYING, DOCUMENTING) and task.get("change"):
+        plan = read_plan(root, task)
+        ready = owner_session(owner_items(root, task, plan)) if acceptance_gated(task, plan) else []
+        if ready:
+            return f"one test session: {', '.join(ready)} (`{task_cli()} show {task.get('key')}` says what to do)"
     return "none"
 
 
@@ -3079,6 +3391,9 @@ def status_lines(root: str, task: dict) -> list[str]:
                      f"(use {task_cli()} check {task.get('key')} -- <command>)")
     if task.get("tier") == MATERIAL and is_open(task) and task.get("change") and current_approval(task):
         plan = read_plan(root, task)
+        mine = owner_items(root, task, plan)
+        if mine:
+            lines.append(f"  one test session with the owner, after the merge: {', '.join(r['id'] for r in mine)}")
         if not acceptance_gated(task, plan):
             lines.append("  acceptance gate: not active for this task (its plan was approved before schema 5); "
                          "re-approve the plan to enable it")
@@ -3097,6 +3412,8 @@ def acceptance_lines(root: str, task: dict, plan: dict) -> list[str]:
         why = f" — {r['why']}" if r["why"] else ""
         out.append(f"  accept {r['id']} ({r.get('req') or '-'}) · {r['stage']} · {r['state']} · {when} · {src} · "
                    f"{clip(r['title'], 70)}{why}")
+        if r["by"] == "owner" and r["state"] not in RESOLVED:
+            out.append(f"    for the owner: {clip(r['observe'] or r['cmd'], 400)}")
     return out
 
 
@@ -3108,7 +3425,7 @@ def acceptance_json(root: str, task: dict, plan: dict | None) -> dict:
             "declared": bool(plan and plan.get("acceptance_declared")),
             "none": (plan or {}).get("acceptance_none"),
             "items": [{"id": r["id"], "title": r["title"], "req": r.get("req", ""), "needs": r.get("needs", []),
-                       "stage": r["stage"], "repo": r["repo"], "kind": r["kind"],
+                       "stage": r["stage"], "by": r["by"], "repo": r["repo"], "kind": r["kind"],
                        "state": r["state"], "why": r["why"], "ts": (r["entry"] or {}).get("ts"),
                        "revision": (r["entry"] or {}).get("revision")} for r in rows]}
 
@@ -3342,6 +3659,17 @@ def assignment_frame(task: dict) -> str:
             "Status: completed|partial|blocked|failed; Step: N.M (the tasks.md step, if the assignment names one); "
             "Deliverables; Files; Verification (commands run and their results); Risks; Next. Your verification is "
             "a report: the task's declared checks decide.")
+
+
+def note_handback(root: str, key: str, agent_id: str, text: str) -> None:
+    """What an agent handed back through the hand-back tool, for its handover record."""
+    i = text.rfind("HANDOVER RESULT")
+
+    def apply(t):
+        a = agent_record(t, agent_id)
+        if a is not None and i >= 0:
+            a["handback"] = clip(redact(text[i:]), 3000)
+    update_task(root, key, apply)
 
 
 def record_handover(root: str, key: str, agent_id: str, agent_type: str, text: str) -> dict:
@@ -3672,6 +4000,38 @@ def _all_roots() -> list[str]:
     return roots
 
 
+def guard_main(argv: list[str]) -> int:
+    """`groundwork task guard prepare KEY -- CMD` and `guard run KEY ID` (groundwork_destructive)."""
+    import groundwork_destructive as destructive
+    usage = "usage: groundwork task guard prepare KEY -- COMMAND | groundwork task guard run KEY ID"
+    root = repo_root(os.getcwd())
+    key = argv[1].upper() if len(argv) > 1 else ""
+    ok = argv[:1] == ["prepare"] and argv[2:3] == ["--"] and len(argv) > 3 or argv[:1] == ["run"] and len(argv) == 3
+    if not ok or not KEY_SAFE.match(key):
+        print(usage, file=sys.stderr)
+        return 2
+    task = load_task(root, key) if root else None
+    if not task or not is_open(task):
+        print(f"no open task {key} in this repository's ledger", file=sys.stderr)
+        return 2
+    try:
+        if argv[0] == "run":
+            rc = destructive.run(tasks_root(), key, argv[2], bool(os.environ.get("CLAUDECODE")))
+            update_task(root, key, lambda t: add_history(t, "guard-run", f"{argv[2]} exit {rc}"))
+            return rc
+        rec = destructive.prepare(tasks_root(), claude_dir(), key, argv[3:], os.getcwd())
+    except destructive.Refused as exc:
+        print(f"groundwork: refused: {exc}.", file=sys.stderr)
+        return 2
+    update_task(root, key, lambda t: add_history(t, "guard-prepared", f"{rec['id']}: {' '.join(rec['argv'])}"))
+    print(f"Prepared {rec['id']}: {' '.join(rec['argv'])}")
+    for name in rec["targets"]:
+        print(f"  target: {name}")
+    print(f"  backup: {rec['backup']['path']} (checked)" if rec["backup"] else "  backup: not needed, nothing exists only here")
+    print(f"Nothing has run yet. To ask the owner and run it: {task_cli()} guard run {key} {rec['id']}")
+    return 0
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["routing"]:
@@ -3683,6 +4043,8 @@ def main(argv=None) -> int:
             print("usage: groundwork task check KEY -- COMMAND (inside the task's repository)", file=sys.stderr)
             return 2
         return run_check(root, head[1].upper(), cmd)
+    if argv[:1] == ["guard"]:
+        return guard_main(argv[1:])
     p = argparse.ArgumentParser(prog="groundwork task", description="Groundwork task tracking around native "
                                 "OpenSpec: intake, status, evidence and evidence-based completion.")
     sub = p.add_subparsers(dest="cmd")
@@ -3736,11 +4098,15 @@ def main(argv=None) -> int:
     s = sub.add_parser("approve", help="owner only, from the owner's own terminal: approve the task's current plan")
     s.add_argument("key")
     s.add_argument("--revoke", action="store_true")
+    s.add_argument("--exception", metavar="COMMAND", help="instead of approving the plan: let this exact command, "
+                   "which the GCP policy refuses, run once in this folder (Claude Code still asks)")
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
     sub.add_parser("routing", help="model routing profile: --json, --agent TYPE [--model M] [--fork], --record JSON",
                    add_help=False)
+    sub.add_parser("guard", help="destructive command: `guard prepare KEY -- CMD` fixes the targets and backs up, "
+                   "`guard run KEY ID` asks and runs it once", add_help=False)
     sub.add_parser("vaults", help="read-only: the configured note vaults and the vaults Obsidian has registered")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")
@@ -3888,7 +4254,10 @@ def main(argv=None) -> int:
         if os.environ.get("CLAUDECODE"):
             print("approve runs only in the owner's own terminal, not inside a Claude Code session", file=sys.stderr)
             return 2
-        ok, msg = revoke_approval(root, key, "owner-cli") if a.revoke else record_approval(root, key, "owner-cli")
+        if a.exception is not None and not a.revoke:
+            ok, msg = add_exception(root, key, a.exception, os.getcwd())
+        else:
+            ok, msg = revoke_approval(root, key, "owner-cli") if a.revoke else record_approval(root, key, "owner-cli")
     else:
         if not a.clear and not a.reason:
             print("give a reason, or --clear", file=sys.stderr)

@@ -20,8 +20,8 @@ This is a controlled pilot.
 
 | Step | Who | What Groundwork does |
 |---|---|---|
-| Intake | the prompt hook | A ticket key (`COR-123`) or MATERIAL engineering work becomes a task. Questions, slash commands and keyless STANDARD work do not. MATERIAL when cloud, infrastructure, data, security, production or deployment words appear. MATERIAL tasks get a native OpenSpec change (`openspec new change <key>-<slug>`). Claude is told to plan and implement it the native way. |
-| Approve | the owner, in native Plan mode | Claude presents the plan with `ExitPlanMode` naming the key. The approval is recorded only when the owner approves that same call in Plan mode (same `tool_use_id`, session and plan text). Until then, edits outside the task's own OpenSpec change, shell edits, commits, pushes and pull requests are denied. Fallback: `groundwork task approve <KEY>` in the owner's own terminal; Claude cannot run it. The approval lasts until the task is cancelled, revoked or approved again. |
+| Intake | the prompt hook, then the first change | Material work without a key is recorded at its first change (edit, shell write, commit, push, pull request or a helper's write) or when a plan is presented, so a question or a summary leaves no task. That first change is refused until the plan is approved. A ticket key (`COR-123`) or MATERIAL engineering work becomes a task. Questions, slash commands and keyless STANDARD work do not. MATERIAL when cloud, infrastructure, data, security, production or deployment words appear. MATERIAL tasks get a native OpenSpec change (`openspec new change <key>-<slug>`). Claude is told to plan and implement it the native way. |
+| Approve | the owner, in native Plan mode | Claude presents the plan with `ExitPlanMode` naming the key. The approval is recorded only when the owner approves that same call in Plan mode (same `tool_use_id`, session and plan text). Until then, edits outside the task's own OpenSpec change, shell edits, commits, pushes and pull requests are denied. Fallback: `groundwork task approve <KEY>` in the owner's own terminal; Claude cannot run it. The approval lasts until the task is cancelled, revoked or approved again: fixes, review findings and a new session need no new one. It covers the repositories the plan lists; adding a repository needs a new approval. |
 | Plan | Claude, with the owner | The native OpenSpec artifacts are the plan. Add an un-numbered `## Verification` section (in `design.md`, `proposal.md` or `tasks.md`) with one line per command, each starting with the command in backticks (`` - `pytest -q` — unit tests ``). Revise any artifact at any time. Groundwork reads them fresh on every check. |
 | Implement | Claude | Ordinary edits, builds, tests, commits and pushes run without prompts. Sensitive actions show Claude Code's permission prompt (below). |
 | Evidence | the hook | Records each run of a declared verification command, run on its own (passed or failed, on which version of the code), each `groundwork:reviewer` result captured at SubagentStop (foreground or background), and each sensitive operation that ran. |
@@ -35,15 +35,16 @@ Phase comes from the native artifacts: **planning** (no `tasks.md` yet), **imple
 Evidence follows the content of the code, not the plan:
 - Editing the proposal, design, specs or tasks, syncing specs, archiving, staging and committing never make a passed verification stale.
 - Changing a file does.
+- A check can name what it covers: `` - `pytest api` (paths: api/, shared/) ``. It then goes stale only when those files, or files no check covers, change. Without `(paths: …)` any change makes it stale, and so does anything uncertain. A stale check needs no rerun until the pull request.
+- A cloud change makes every check stale, except one marked `(local)`, which reads only repository files. Reading the cloud or deleting scratch files makes nothing stale.
 - The latest run on the current code decides. In one command, a verification counts only when it ran after any sensitive operation in that command.
 
 ## What asks for authorization
 
 Groundwork returns Claude Code's native `ask` decision, which shows the usual permission prompt. It does this in every repository, task or no task, for:
 
-- cloud, cluster, Terraform and Helm changes (`gcloud … create`, `kubectl apply`, `terraform apply`, …), database clients, `ssh`, and HTTP requests that send data;
-- recursive deletes of, or outside, the working directory (`rm -rf .`, `rm -rf ~/x`, `rm -rf "$VAR"`, `cd /other && rm -rf data`). Deletes inside it and in temporary directories do not ask;
-- destructive Git, also behind `git -C dir` or `-c k=v`: forced or deleting push, `reset --hard`, `clean -f`, `branch -D`, `stash drop`/`clear`, `checkout .`/`restore .`, `checkout -f`/`switch -f`, `filter-branch`, `update-ref -d`, `reflog expire`;
+- cloud, cluster, Terraform and Helm changes, database clients, `ssh`, and HTTP requests that send data. Google Cloud infrastructure changes are refused rather than asked: [Permissions](PERMISSIONS.md#hard-deny);
+- destructive commands outside the [guarded list](PERMISSIONS.md#destructive-commands), such as `checkout -f`/`switch -f`, `filter-branch`, `update-ref -d` and `reflog expire`. Those on the list run through `groundwork task guard`;
 - credential access: `.env`, SSH keys, cloud credential files, `gh auth`, `aws configure`, `kubectl get secret`, `vault`, and similar;
 - `sudo`, `doas`, `su` and `pkexec` (also behind `env`, `time`, `timeout`, `xargs`), commands that cannot be checked (piped into a shell, computed, PowerShell), and changes to Claude Code settings, Groundwork's hooks or the task ledger. Running the task CLI never asks, unless its output is redirected into one of those files.
 
@@ -63,6 +64,8 @@ groundwork task fingerprint     # the content fingerprint a reviewer reports as 
 groundwork task check COR-123 -- <command>                      # run a declared check or acceptance command
 groundwork task check COR-123 --observe A2 --evidence "<source + what was seen>"   # record an observation
 groundwork task waive COR-123 A12 "<reason>"                    # owner only, from your own terminal
+groundwork task guard prepare COR-123 -- <command>              # destructive command: fix targets, back up
+groundwork task guard run COR-123 <id>                          # ask, check again, run it once
 groundwork task status COR-123 --json                           # versioned read-only projection: steps, evidence, acceptance
 groundwork task step COR-123 2.1 start                          # step checkpoint: start | done | block "<reason>"
 groundwork task acceptance-report COR-123                       # redacted report under ~/.claude/groundwork/reports/
@@ -88,6 +91,7 @@ new prompt in that session is:
   - Housekeeping of the finished task (archive, commit, push, pull) passes as in rc.1.
   - While another MATERIAL task is open in the same worktree, its covered operations outside its own OpenSpec change are denied. A task in another worktree never affects it.
 - **Before rc.2:** a session bound to several tasks keeps the rc.1 resolution (newest bound task).
+- **Repositories:** a task blocks other sessions only in the repositories its plan lists. The session that owns the task cannot leave it by changing folder, worktree or repository, or by using a helper agent.
 - **Isolation:** a separate session or worktree isolates files and task records only, never credentials or cloud resources.
 
 ## Subagent handover
@@ -95,7 +99,7 @@ new prompt in that session is:
 - **Assignment frame:** a subagent bound to a task (other than a reviewer) is told its task and the handover format at SubagentStart.
 - **Handover:** the agent ends with `HANDOVER RESULT` and one field per line: Status (completed, partial, blocked or failed), Step `N.M`, Deliverables, Files, Verification, Risks, Next.
   - SubagentStop records it in `handovers[]`. A completed step becomes REPORTED COMPLETE, and a blocked step becomes BLOCKED with the agent's reason.
-  - Without the block, the outcome is `unknown`.
+  - Without the block, the hand-back message is read instead; without that too, the outcome is `unknown`.
   - The agent's verification is a report; only the declared checks are evidence.
 - **Step assignment:** an Agent prompt with a line `Step: N.M` starts that step for the agent type. Assigning a step that is already running or reported complete is warned, not refused.
 - **Follow-up:** a finished agent is messaged again only with `Follow-up: <reason>`; new work goes to a fresh agent. Reviewers are never resumed.
@@ -113,6 +117,7 @@ Acceptance tests prove the task's workflow works in the real environment. Code-l
 - **Where:** a `## Acceptance` section in the change's `tasks.md` or `design.md`, items `A<n>` (format: the plan skill) each with `req:` (the requirement it proves), or `- none: <reason>`. Items never count as tasks.
 - **Recording:** `run:` items only through `groundwork task check KEY -- <command>`, so the gate classifies the real command; PASS needs exit 0 and the `expect:` match, and only the matched line is kept, redacted. `observe:` items with `--observe … --evidence …`, which runs nothing and needs a source.
 - **States:** passed, observed, waived, failed, stale, pending (a `post` item before the merge read-back, an `after:` item before its time, an item whose `needs:` prerequisites are not resolved) and untested. A result recorded before its prerequisites were resolved is stale. A result goes stale when its item text changes, the plan is re-approved, or a newer merged change of its repository touches its `paths:` (default: the files the task changed there). Unrelated commits do not invalidate it.
+- **The owner's items:** `by: owner` marks one only the owner can do. It cannot be `stage: pre`, so it never holds up a pull request; `show` lists all of them as one test session after the merge, and they still stand between the task and DONE. An item without the mark is not recognized as the owner's.
 - **Completion gate:** a MATERIAL task approved under schema 5 needs the section and every item passed, observed or waived. Waivers are owner-only. Tasks approved earlier show a warning in `status` until they are re-approved.
 - **How it completed:** DONE records an outcome, shown by `complete`, `status`, `status --json`, the pane and the usage report: `VERIFIED` (every item passed or observed, or `- none: <reason>`), `EXCEPTIONS` (one or more items waived by the owner; each is listed with its reason) or `UNGATED` (a MATERIAL plan approved before schema 5, so acceptance was not checked). Only `VERIFIED` means the acceptance criteria were proven.
 - **Limitation:** a manual cloud change made outside git does not invalidate a result; `env:` and `resource:` are kept for audit.
@@ -164,6 +169,7 @@ Set `"GROUNDWORK_TASK_GATE": "off"` in the `env` of `~/.claude/settings.json`. E
 ## Limits
 
 - **Evidence freshness.** The evidence fingerprint covers the repository's files only. It does not see installed copies (`~/.claude`), cloud or cluster state, environment variables, credentials or external services, so a change there does not make a check or acceptance result stale. `observe:` evidence is a point-in-time observation and is not re-checked; a waiver is never re-validated. Re-run the relevant check or observation after such a change.
+- **Desktop cleanup.** Archiving a session or cleaning up a worktree in the Desktop app cannot be intercepted.
 - **Headless runs.** In a non-interactive `claude -p` run nobody can answer the prompt, so sensitive actions are denied, and Claude sees the reason. Run them interactively.
 - **Not a sandbox.** Programs such as Python or Node are not inspected. A script Claude writes can call a cloud API that the shell check cannot see. MCP tools are left to Claude Code's own permission rules.
 - **Intake is keyword-based.** It can miss MATERIAL work or flag harmless work. Use `groundwork task intake` or `groundwork task cancel`.
@@ -180,6 +186,7 @@ Set `"GROUNDWORK_TASK_GATE": "off"` in the `env` of `~/.claude/settings.json`. E
   at run time other than through a `cd` (a glob, a brace expansion, `$(…)`), names read from stdin (`xargs rm`),
   and deleting a directory above the config directory, which the delete checks cover (2026-10-12 security scan,
   F7, F8, F11, F12).
+- **Review rounds.** Claude fixes findings and gets a new review without asking while that makes progress. The task is blocked for the owner when the same problem remains after two fix attempts, two more reviews do not lower the Must-fix count, or the reviewer names an owner decision. The reviewer reports this in its `Unresolved:` and `Owner decision:` lines; a re-review without `Unresolved:` counts as no progress. A clean review, or the owner's decision, starts the count again.
 - **Reviews** count only from the `groundwork:reviewer` agent, ending with a `REVIEW RESULT` block naming the fingerprint. A verification run inside a compound command (`cmd; other`, `cmd | tail`) is not recorded: run each declared command on its own.
 - **Approval gate reads shell edits conservatively.** `sed -i ''` and `perl -pi -e` can be denied before approval even for a file outside the repository, and credential reads are denied before approval (after approval, the usual ask applies).
 - **Evidence fingerprint.** Untracked, non-ignored files count, so an untracked folder (`docs/`) makes the working tree differ from the commit a PR carries. The PR gate then names the paths: commit them, or exclude them locally in `.git/info/exclude`, then re-run the checks and one review. Untracked files larger than 5 MB count by size and modification time, not content, so staging such a file changes the fingerprint once. A change inside a git submodule's working tree is not seen until the submodule's commit changes.

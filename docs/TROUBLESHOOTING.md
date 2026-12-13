@@ -23,10 +23,12 @@ groundwork task status
 | **Setup says prerequisites are missing** | Answer `y` to install them. It cannot install Claude Code ([install it](https://code.claude.com/docs/en/setup)) or Homebrew (run the printed command). Update an old Node with your version manager. Then open a new terminal. |
 | **`--verify` shows FAIL** | Run `./setup.sh` again; it is safe to repeat. |
 | **`--verify` shows NOT CONFIGURED or ADVISORY** | Optional. Nothing to fix. |
-| **Version shows 2.7.0** | `groundwork update` was run. [Reinstall RC2](UPGRADE-ROLLBACK.md#if-you-ran-groundwork-update-by-mistake). |
-| **Version shows something else** | You installed without the tag. `git checkout v3.0.0-rc.2`, then `./setup.sh`. |
+| **Version shows 2.7.0** | `groundwork update` was run. [Reinstall RC3](UPGRADE-ROLLBACK.md#if-you-ran-groundwork-update-by-mistake). |
+| **Version shows something else** | You installed without the tag. `git checkout v3.0.0-rc.3`, then `./setup.sh`. |
 | **`git checkout` says the tag is unknown** | `git fetch --tags origin`. |
-| **`groundwork update --check` says UNKNOWN** | Expected on RC2. Do not run `groundwork update`. |
+| **`groundwork update` refuses: "older than the installed"** | Expected on RC3 until a newer stable release exists. Nothing was changed. |
+| **`doctor` shows Notes folder NOT CONFIGURED or INVALID** | Run `./setup.sh` in a terminal and answer the folder question, or [set it by hand](QUICKSTART.md#4-set-up-the-notes-folder). |
+| **`doctor` shows Bash rule ADVISORY** | Your `permissions.allow` has a bare `Bash`. [What it means](PERMISSIONS.md#auto-mode). Groundwork does not change it. |
 | **`--rollback` refuses** | No usable backup, two with the same time, or one from another folder. Nothing was changed. Pass the folder you mean. |
 
 ## Commands and hooks
@@ -58,6 +60,16 @@ export NODE_USE_SYSTEM_CA=0
 ## Tasks and approvals
 
 **Edits are refused: "has no plan approval yet".** Approve the plan in Plan mode, or run `groundwork task approve KEY` in your own terminal. See [Approvals](FAQ.md#approvals).
+
+**A Google Cloud command is refused.** Google Cloud changes go through Terraform, Git, a pull request and Spacelift. For one exception, see [Google Cloud exception](PERMISSIONS.md#google-cloud-exception).
+
+**A delete or a Git command is refused and names `task guard`.** It can lose work. Claude runs the two commands shown; you get one prompt. [How it works](PERMISSIONS.md#destructive-commands).
+
+**`guard run` refuses: a target changed.** Something changed after it was prepared. Claude prepares it again.
+
+**An approved task is refused in another repository.** The plan did not list that repository. Approve a plan that does.
+
+**A prompt is still shown for routine work.** Read its first words. If it does not start with `Groundwork:`, it comes from your own rules, Claude Code or another plugin.
 
 **A prompt is blocked: "one engineering task per session".** Open a new session with the command shown.
 

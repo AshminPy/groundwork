@@ -56,6 +56,7 @@ SCHEDULE=""       # weekly | daily | monthly | yearly | disabled | ""
 ROLLBACK_DIR=""
 ROUTINE_NAME=""
 BACKUP_PATH=""
+NOTES=""
 CONFIG_PY="$CLAUDE_DIR/groundwork/bin/groundwork_config.py"
 ROUTINES_PY="$CLAUDE_DIR/groundwork/bin/groundwork_routines.py"
 INTEGRATIONS_PY="$CLAUDE_DIR/groundwork/bin/groundwork_integrations.py"
@@ -330,6 +331,21 @@ choose_schedule() {
   say "  5. Disabled"
   local c=""; ask c "Choice" "1"
   case "$c" in 1) SCHEDULE=weekly ;; 2) SCHEDULE=daily ;; 3) SCHEDULE=monthly ;; 4) SCHEDULE=yearly ;; 5) SCHEDULE=disabled ;; *) die "invalid choice: $c" ;; esac
+}
+
+choose_notes() {  # the task notes folder, asked once: only when none is configured
+  [ -z "${GROUNDWORK_NOTE_VAULTS:-}$(settings_env GROUNDWORK_NOTE_VAULTS)" ] || return 0
+  if [ "$NONINT" = 1 ]; then
+    say "Notes folder: not set. Tasks cannot be completed without one; see docs/QUICKSTART.md, or run ./setup.sh in a terminal."
+    return 0
+  fi
+  say ""
+  say "Which folder should hold task notes? (an existing folder, such as an Obsidian vault; Enter to skip)"
+  local dir=""; ask dir "Folder" ""
+  [ -n "$dir" ] || return 0
+  case "$dir" in "~") dir="$HOME" ;; "~/"*) dir="$HOME/${dir#"~/"}" ;; esac
+  case "$dir" in *";"*) say "Not set: a folder name cannot contain ';'."; return 0 ;; esac
+  if [ -d "$dir" ]; then NOTES="$(cd "$dir" && pwd)"; else say "Not set: $dir is not a folder."; fi
 }
 
 pick_cap_profile() {  # just the profile menu — shared by first-time setup and --configure option 1
@@ -669,7 +685,7 @@ verify_install() {
   local skills=0 s
   for s in clarify plan reason validate debug status; do [ -f "$CLAUDE_DIR/groundwork/plugin/skills/$s/SKILL.md" ] && skills=$((skills + 1)); done
   local rtools rbad=""
-  rtools="$(sed -n 's/^tools:[[:space:]]*//p' "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" 2>/dev/null | head -1)"
+  rtools="$(sed -n 's/^tools:[[:space:]]*//p' "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" 2>/dev/null | head -1 || true)"
   for s in $(printf '%s' "$rtools" | tr ',' ' '); do case "$s" in Read|Grep|Glob) ;; *) rbad="$rbad $s" ;; esac; done
   if [ -n "$rbad" ] || { [ -f "$CLAUDE_DIR/groundwork/plugin/agents/reviewer.md" ] && [ -z "$rtools" ]; }; then
     line "Plugin" FAIL "the reviewer agent is not read-only (tools: ${rtools:-not listed}); its reviews would not count"
@@ -691,6 +707,9 @@ verify_install() {
     fi
   else
     line "Hook health" FAIL "no $CLAUDE_DIR/hooks/groundwork_health.py"
+  fi
+  if [ -f "$CLAUDE_DIR/hooks/groundwork_health.py" ]; then  # reported, never failed and never changed
+    python3 "$CLAUDE_DIR/hooks/groundwork_health.py" --advisories --config-dir "$CLAUDE_DIR" 2>/dev/null || true
   fi
   # ECC is not a Groundwork dependency. When it is enabled its hooks run beside Groundwork's: reported, never failed.
   if command -v claude >/dev/null 2>&1; then
@@ -819,6 +838,11 @@ run_setup() {
     say ""
     say "-- Capabilities and Routines --"
     apply_capabilities
+  fi
+  choose_notes
+  if [ -n "$NOTES" ]; then
+    python3 "$HERE/scripts/merge_settings.py" --notes-folder "$NOTES" "$CLAUDE_DIR/settings.json" >/dev/null
+    say "Notes folder:  $NOTES"
   fi
   say ""
   say "-- Reporting schedule: $SCHEDULE --"

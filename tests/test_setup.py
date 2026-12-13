@@ -188,7 +188,7 @@ def test_setup() -> None:
         # ---- verify success, then failure
         r = a.run("--verify")
         check("verify: PASS overall, exit 0, all rows present, no ECC row without ECC", r.returncode == 0 and "Overall             PASS" in r.stdout and all(x in r.stdout for x in ("Groundwork version", "Core rule", "Plugin", "Hooks", "Hook health", "OpenSpec", "Telemetry", "Dashboard", "Reporting schedule")) and "ECC" not in r.stdout, r.stdout)
-        check("verify: hooks counted from the plugin's registration", "17 registered by the Groundwork plugin" in r.stdout, r.stdout)
+        check("verify: hooks counted from the plugin's registration", "19 registered by the Groundwork plugin" in r.stdout, r.stdout)
         check("verify changes nothing", len(a.backup_dirs()) == 1)
         (a.cfg / "groundwork" / "VERSION").unlink()
         shutil.rmtree(a.cfg / "groundwork" / "plugin" / "skills" / "debug")
@@ -309,7 +309,7 @@ def test_setup() -> None:
         check("rollback: current setup kept in a disabled copy with its telemetry and reports", len(disabled) == 1 and (disabled[0] / "groundwork" / "reports" / "dashboard.html").is_file() and len((disabled[0] / "groundwork" / "telemetry" / "events.jsonl").read_text().splitlines()) == 2)
         check("rollback: backup itself untouched, launchd job removed", (g.backup_dirs()[0] / "claude" / "my-notes.md").is_file() and not list(g.agents.glob("*.plist")))
         r = g.run("--verify")
-        check("verify after rollback: NOT CONFIGURED, exit 1", r.returncode == 1 and "NOT CONFIGURED" in r.stdout)
+        check("verify after rollback: NOT CONFIGURED, exit 1", r.returncode == 1 and "NOT CONFIGURED" in r.stdout, r.stdout + r.stderr)
 
         # ---- rollback with no prior config: current moved aside, config dir left absent
         h = Box(tmp / "h")
@@ -737,6 +737,53 @@ def test_profile_driven_wizard_fires_on_both_entry_points() -> None:
     finish()
 
 
+def test_notes_folder_and_advisories() -> None:
+    print("setup.sh: the notes folder is asked for once; doctor reports it and the permission settings, changing nothing")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        box = Box(tmp / "n")
+        for k in ("GROUNDWORK_NOTE_VAULTS", "GROUNDWORK_NOTE_VAULT_MAP"):
+            box.env.pop(k, None)
+        notes = tmp / "My Notes"
+        notes.mkdir()
+        r = box.run("--non-interactive")
+        check("non-interactive: not asked, the missing folder is named", r.returncode == 0 and "Notes folder: not set" in r.stdout
+              and "GROUNDWORK_NOTE_VAULTS" not in box.settings().get("env", {}), r.stdout[-900:])
+        r = box.run("--doctor")
+        check("doctor: notes folder not configured, with the fix, and the verdict unaffected",
+              "Notes folder        NOT CONFIGURED" in r.stdout and "QUICKSTART" in r.stdout and r.returncode == 0, r.stdout)
+        r = box.run(stdin=f"1\n1\n1\n1\n{tmp / 'absent'}\n")
+        check("a folder that does not exist is refused, not created", r.returncode == 0 and "is not a folder" in r.stdout
+              and not (tmp / "absent").exists() and "GROUNDWORK_NOTE_VAULTS" not in box.settings().get("env", {}), r.stdout[-900:])
+        r = box.run(stdin=f"1\n1\n1\n1\n{notes}\n")
+        env = box.settings().get("env", {})
+        check("the answer is saved as the folder for every repository", r.returncode == 0
+              and env.get("GROUNDWORK_NOTE_VAULTS") == f"notes={notes}"
+              and env.get("GROUNDWORK_NOTE_VAULT_MAP") == "*=notes", json.dumps(env) + r.stdout[-900:])
+        r = box.run(stdin="1\n1\n1\n1\n")
+        check("a configured folder is not asked about again", "Which folder should hold task notes" not in r.stdout
+              and box.settings()["env"].get("GROUNDWORK_NOTE_VAULT_MAP") == "*=notes", r.stdout[-900:])
+        s = box.settings()
+        s["permissions"] = {"defaultMode": "auto", "allow": ["Bash", "Bash(git status)"]}
+        s["disableAutoMode"] = "disable"
+        (box.cfg / "settings.json").write_text(json.dumps(s))
+        before = (box.cfg / "settings.json").read_bytes()
+        r = box.run("--doctor")
+        check("doctor: folder, permission mode, Auto mode switch and bare Bash rule are reported",
+              all(x in r.stdout for x in ("Notes folder        PASS", "Permission mode     INFO            default: auto",
+                                          "switched off by disableAutoMode", "Bash rule           ADVISORY")), r.stdout)
+        check("doctor changes no setting", (box.cfg / "settings.json").read_bytes() == before)
+        s["permissions"] = {"allow": ["Bash(git status)", "Bash(npm *)"]}
+        del s["disableAutoMode"]
+        s["env"]["GROUNDWORK_NOTE_VAULTS"] = f"notes={tmp / 'gone'}"
+        (box.cfg / "settings.json").write_text(json.dumps(s))
+        r = box.run("--doctor")
+        check("doctor: a missing folder is INVALID with the fix; narrow Bash rules are not reported",
+              "Notes folder        INVALID" in r.stdout and "does not exist" in r.stdout and "Bash rule" not in r.stdout
+              and "Auto mode" not in r.stdout, r.stdout)
+    finish()
+
+
 def test_isolated_profile_changes_nothing_outside() -> None:
     """An install into a config dir other than $HOME/.claude leaves $HOME (shell rc files, ~/.claude, LaunchAgents,
     backups), global npm packages and launchd alone, for setup.sh, install.sh and uninstall.sh. The Groundwork plugin is
@@ -835,7 +882,8 @@ def test_isolated_profile_changes_nothing_outside() -> None:
 
 if __name__ == "__main__":
     for t in (test_setup, test_ecc_advisory, test_capabilities_and_routines, test_routine_configuration_wizard,
-              test_profile_driven_wizard_fires_on_both_entry_points, test_isolated_profile_changes_nothing_outside):
+              test_profile_driven_wizard_fires_on_both_entry_points, test_notes_folder_and_advisories,
+              test_isolated_profile_changes_nothing_outside):
         try:
             t()
         except AssertionError:

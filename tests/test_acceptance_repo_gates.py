@@ -561,11 +561,117 @@ def test_schema5_rollback_to_rc1() -> None:
         check("rc.1 read compatibility: marking the record schema 4 keeps every rc.2 field",
               {k: v for k, v in json.loads(path.read_text()).items() if k != "schema"}
               == {k: v for k, v in rec5.items() if k != "schema"})
+        path.write_text(json.dumps(rec5))
+    finish()
+
+
+def test_rc2_reads_rc3_records() -> None:
+    print("rc.2 reads what rc.3 writes: same schema, the added fields and folders are ignored")
+    import io
+    import tarfile
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        r = subprocess.run(["git", "-C", str(Path(gt.__file__).resolve().parent.parent), "archive", "v3.0.0-rc.2", "hooks"],
+                           capture_output=True)
+        check("v3.0.0-rc.2 is available for the rollback test", r.returncode == 0, r.stderr.decode(errors="replace"))
+        if r.returncode != 0:
+            finish()
+            return
+        tarfile.open(fileobj=io.BytesIO(r.stdout)).extractall(tmp / "rc2", filter="data")
+        rc2 = tmp / "rc2" / "hooks" / "groundwork_tasks.py"
+        ready_task(e, tmp, repo, "COR-796", marker=tmp / "rc2-ready")
+        path = e._with_cfg(lambda: gt.task_file(gt.repo_root(repo), "COR-796"))
+        before = path.read_bytes()
+        rec = json.loads(before)
+        check("the record holds rc.3 fields", "scopes" in json.dumps(rec) and "\"repos\"" in json.dumps(rec), str(sorted(rec)))
+        for folder in ("_waiting", "_pending"):
+            extra = e.cfg / "groundwork" / "tasks" / folder
+            extra.mkdir(parents=True, exist_ok=True)
+            (extra / "s1.json").write_text('{"ts": 1}')
+        for cmd in (("show", "COR-796"), ("list", "--all")):
+            r = subprocess.run([sys.executable, str(rc2), *cmd], cwd=repo, capture_output=True, text=True, timeout=60,
+                               env=e.env)
+            check(f"rc.2 `{cmd[0]}` reads the record", r.returncode == 0 and "COR-796" in r.stdout
+                  and "not known" not in r.stdout + r.stderr, r.stdout + r.stderr)
+        check("rc.2 reading changes nothing", path.read_bytes() == before)
     finish()
 
 
 
 # --------------------------------------------------------------------------- linked requirement and prerequisites
+
+def test_owner_session() -> None:
+    print("acceptance items that need the owner: found in the plan, one session, after delivery")
+    items = ("- A1 The prompt reads well\n  - req: R1\n  - by: owner\n  - observe: the owner reads it\n"
+             "- A2 The delete runs\n  - req: R2\n  - by: owner\n  - observe: the owner approves it\n"
+             "- A3 The probe answers\n  - req: R3\n  - stage: pre\n  - run: `python3 rt.py`\n  - expect: /state: ready/\n")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        marker = tmp / "up"
+        marker.write_text("")
+        ready_task(e, tmp, repo, "COR-690", acceptance=items, marker=marker, outcome="- pr: merged")
+        plan = plan_of(e, repo, "COR-690")
+        check("the plan is valid and names the owner's items", not plan["problems"]
+              and [i["id"] for i in plan["acceptance"] if i.get("by") == "owner"] == ["A1", "A2"], str(plan["problems"]))
+        gate = " ".join(problems_at(e, repo, "COR-690"))
+        check("only the item Claude can prove stands before the pull request", "A3" in gate and "A1" not in gate
+              and "A2" not in gate, gate)
+        e.cli(repo, "check", "COR-690", "--", "python3", "rt.py")
+        check("the pull request then waits for nothing of the owner's", problems_at(e, repo, "COR-690") == [],
+              str(problems_at(e, repo, "COR-690")))
+        shown = e.cli(repo, "show", "COR-690").stdout
+        check("status lists them as one session", "one test session with the owner, after the merge: A1, A2" in shown, shown)
+        data = json.loads(e.cli(repo, "status", "COR-690", "--json").stdout)
+        check("the projection marks them", [i["by"] for i in data["acceptance"]["items"]] == ["owner", "owner", ""],
+              str(data["acceptance"]["items"]))
+        check("negative: they still stand between the task and DONE",
+              e.cli(repo, "complete", "COR-690").returncode == 1 and e.task(repo, "COR-690")["status"] != gt.DONE)
+        for n, (text, wanted) in enumerate((
+                (items.replace("  - by: owner\n", "  - by: owner\n  - stage: pre\n", 1), "one session after the merge"),
+                (items.replace("by: owner", "by: Claude", 1), "is not `owner`"))):
+            other = make_repo(tmp, f"bad{n}")
+            ready_task(e, tmp, other, f"COR-69{n + 1}", acceptance=text, marker=marker, origin=False)
+            probs = " ".join(plan_of(e, other, f"COR-69{n + 1}")["problems"])
+            check(f"negative: {wanted}", wanted in probs, probs)
+    finish()
+
+
+def test_owner_session_after_merge() -> None:
+    print("after the merge the owner is asked once, for every open item")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        repo = make_repo(tmp)
+        ready_task(e, tmp, repo, "COR-695", origin=False, acceptance=(
+            "- A1 First\n  - req: R1\n  - by: owner\n  - observe: x\n- A2 Second\n  - req: R2\n  - by: owner\n  - observe: y\n"))
+
+        def asks() -> str:
+            return json.loads(e.cli(repo, "status", "COR-695", "--json").stdout)["owner_action"]
+        e.cli(repo, "check", "COR-695")
+        check("both items in one request", "test session" in asks() and "A1, A2" in asks(), asks())
+        e.cli(repo, "check", "COR-695", "--observe", "A1", "--evidence", "the owner's screenshot, notes.md:3, reads well")
+        check("a recorded item leaves the list", "A2" in asks() and "A1" not in asks(), asks())
+        e.cli(repo, "check", "COR-695", "--observe", "A2", "--evidence", "the owner's screenshot, notes.md:4, ran")
+        check("nothing is asked when all are recorded", "test session" not in asks(), asks())
+        ordered = make_repo(tmp, "ordered")
+        ready_task(e, tmp, ordered, "COR-696", origin=False, acceptance=(
+            "- A1 First\n  - req: R1\n  - by: owner\n  - observe: press the red button\n"
+            "- A2 Second\n  - req: R2\n  - by: owner\n  - needs: A1\n  - observe: y\n"
+            "- A3 Third\n  - req: R3\n  - by: owner\n  - needs: A2\n  - observe: z\n"
+            "- A4 Later\n  - req: R4\n  - by: owner\n  - needs: A1\n  - after: 2999-01-01\n  - observe: later\n"
+            "- A5 After Claude's\n  - req: R5\n  - by: owner\n  - needs: A6\n  - observe: w\n"
+            "- A6 Claude's\n  - req: R6\n  - observe: v\n"))
+        e.cli(ordered, "check", "COR-696")
+        got = json.loads(e.cli(ordered, "status", "COR-696", "--json").stdout)["owner_action"]
+        check("items that wait only for each other are asked for together, others are not yet", "A1, A2, A3 " in got, got)
+        shown = e.cli(ordered, "show", "COR-696").stdout
+        check("show says what to do", "press the red button" in shown, shown)
+    finish()
+
 
 def test_req_and_needs() -> None:
     print("acceptance items carry a linked requirement; needs: orders items and invalidates early results")
@@ -616,7 +722,8 @@ def test_req_and_needs() -> None:
 
 TESTS = (test_cross_repo_scoping, test_placeholder_items_and_runtime_pre, test_untracked_only_refusal,
          test_evidence_invalidation, test_completion_gate, test_pending_events, test_runner_and_waiver_bypass,
-         test_reporting, test_schema5_rollback_to_rc1, test_req_and_needs)
+         test_reporting, test_schema5_rollback_to_rc1, test_rc2_reads_rc3_records, test_owner_session,
+         test_owner_session_after_merge, test_req_and_needs)
 
 if __name__ == "__main__":
     started = time.time()

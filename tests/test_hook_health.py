@@ -139,7 +139,7 @@ def test_plugin_hooks_and_merge():
         cmds = [h["command"] for ev in s["hooks"].values() for g in ev for h in g["hooks"]]
         run = '"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh" '
         check("every plugin hook command starts with the pinned-interpreter launcher",
-              len(cmds) == 17 and all(c.startswith(run) for c in cmds), cmds[:2])
+              len(cmds) == 19 and all(c.startswith(run) for c in cmds), cmds[:2])
         check("every hook script is reached in <config dir>/hooks through the plugin root",
               all('"${CLAUDE_PLUGIN_ROOT}/../../hooks/' in c for c in cmds) and not any("~/.claude" in c for c in cmds),
               cmds[:2])
@@ -552,7 +552,7 @@ def test_python_resolver():
         stubs.mkdir()
         old = stubs / "python3"  # stands in for a Python older than 3.10
         old.write_text("#!/bin/sh\nexit 1\n")
-        new = stubs / "python3.12"
+        new = stubs / "python3.19"  # newer than any real one beside it
         new.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
         for f in (old, new):
             f.chmod(0o755)
