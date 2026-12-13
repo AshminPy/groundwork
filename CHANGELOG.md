@@ -656,3 +656,15 @@ Initial release, extracted from a real personal-harness migration onto ECC 2.2.1
 - `install.sh` / `uninstall.sh`, `scripts/merge_settings.py` / `unmerge_settings.py` — idempotent, additive-only `settings.json` handling; never overwrites unrelated configuration.
 
 See [docs/VALIDATION.md](docs/VALIDATION.md) for the test evidence this release is based on, including the fixes that came out of live testing (a `git status` untracked-directory edge case in the review gate; the removal of a generic MATERIAL-tier approval stop that contradicted the autonomy rule).
+
+## Historical records
+
+Kept as evidence; they describe older versions.
+
+- Release reports: [2.0](docs/RELEASE-REPORT-2.0.md), [2.1](docs/RELEASE-REPORT-2.1.md), [2.2](docs/RELEASE-REPORT-2.2.md), [2.3](docs/RELEASE-REPORT-2.3.md), [2.4](docs/RELEASE-REPORT-2.4.md), [2.5](docs/RELEASE-REPORT-2.5.md), [2.6](docs/RELEASE-REPORT-2.6.md)
+- 3.0 exit reports: [M0](docs/GW3-M0-EXIT-REPORT.md), [M1](docs/GW3-M1-EXIT-REPORT.md), [M2](docs/GW3-M2-EXIT-REPORT.md), [M3](docs/GW3-M3-EXIT-REPORT.md), [M4A](docs/GW3-M4A-EXIT-REPORT.md)
+- [3.0 blueprint](docs/GW-3.0.md)
+- [Validation log](docs/VALIDATION.md)
+- [Future scope](docs/FUTURE-SCOPE.md)
+- [Context engineering](docs/CONTEXT-ENGINEERING.md)
+- [macOS smoke test](docs/MACOS-SMOKE-TEST.md)
