@@ -439,6 +439,97 @@ def test_review_gate_must_fix_strengthening() -> None:
     finish()
 
 
+LAUNCHED = "Async agent launched successfully. The agent is working in the background."
+
+
+def write_background_review(tmp: Path, name: str, sub_lines: list | None, raw: str | None = None) -> Path:
+    """A main transcript with one background reviewer call (its tool_result only says it launched),
+    plus the subagent transcript Claude Code writes for it under <session>/subagents/, linked by the
+    .meta.json toolUseId. `sub_lines` are the subagent's assistant content lists, in order; `raw`
+    replaces the subagent transcript with literal text."""
+    main = write_review_events(tmp, f"{name}.jsonl", [{"kind": "review", "id": "bg1", "review_name": "Agent",
+                               "input": {"name": "gw-reviewer", "subagent_type": "general-purpose"},
+                               "result": LAUNCHED}])
+    sub_dir = tmp / name / "subagents"
+    sub_dir.mkdir(parents=True)
+    (sub_dir / "agent-a1.meta.json").write_text(json.dumps({"toolUseId": "bg1"}))
+    if raw is not None:
+        body = raw
+    else:
+        body = "\n".join(json.dumps({"type": "assistant", "message": {"content": c}}) for c in sub_lines or []) + "\n"
+    (sub_dir / "agent-a1.jsonl").write_text(body)
+    return main
+
+
+def handback(message: str) -> list:
+    return [{"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": message}}]
+
+
+def plain(text: str) -> list:
+    return [{"type": "text", "text": text}]
+
+
+def test_review_gate_background_handback() -> None:
+    print("require_material_review.py — background reviewer reports delivered by SubagentHandback")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        repo = make_repo(tmp)
+        write_tasks(repo, done=True)
+        fp = repo_fp(repo)
+        approve = f"All met.\n\nREVIEW RESULT\nVerdict: approve\nMust-fix: 0\nReviewed: {fp}\n"
+        must_fix = f"Two problems.\n\nREVIEW RESULT\nVerdict: changes-required\nMust-fix: 2\nReviewed: {fp}\n"
+        one_left = f"REVIEW RESULT\nVerdict: changes-required\nMust-fix: 1\nReviewed: {fp}\n"
+        stale = "REVIEW RESULT\nVerdict: approve\nMust-fix: 0\nReviewed: 0123456789abcdef\n"
+
+        def gate(t: Path) -> str:
+            return run_hook(REVIEW_HOOK, {"cwd": str(repo), "transcript_path": str(t)})
+
+        # 1. Approval only in the hand-back report -> allow.
+        out = gate(write_background_review(tmp, "hb-approve", [plain("Reviewing."), handback(approve)]))
+        check("hand-back approve on current fingerprint -> allow", out == "", out)
+
+        # 2. Hand-back report with MUST FIX findings -> block.
+        out = gate(write_background_review(tmp, "hb-mustfix", [handback(must_fix)]))
+        check("hand-back Must-fix 2 -> block", '"decision": "block"' in out and "2 unresolved MUST FIX" in out, out)
+
+        # 3. Hand-back report on a stale fingerprint -> block.
+        out = gate(write_background_review(tmp, "hb-stale", [handback(stale)]))
+        check("hand-back stale fingerprint -> block", '"decision": "block"' in out, out)
+
+        # 4. Plain-text approval followed by a later hand-back with a finding -> the later report wins.
+        out = gate(write_background_review(tmp, "hb-later-wins", [plain(approve), handback(one_left)]))
+        check("plain approve then later hand-back Must-fix 1 -> block",
+              '"decision": "block"' in out and "1 unresolved MUST FIX" in out, out)
+
+        # 5. Resumed reviewer: an earlier hand-back with a finding, then a later hand-back approving -> allow.
+        out = gate(write_background_review(tmp, "hb-resumed", [handback(must_fix), handback(approve)]))
+        check("resumed reviewer: later hand-back approve -> allow", out == "", out)
+
+        # 6. Existing behaviour kept: plain-text approval with no hand-back -> allow.
+        out = gate(write_background_review(tmp, "plain-only", [plain(approve)]))
+        check("plain-text approve, no hand-back -> allow (unchanged)", out == "", out)
+
+        # 7. Hand-back with an empty or non-string message does not hide an earlier plain-text block -> no false pass on garbage.
+        out = gate(write_background_review(tmp, "hb-empty", [handback("")]))
+        check("empty hand-back message -> block", '"decision": "block"' in out, out)
+        bad = [{"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": {"x": 1}}}]
+        out = gate(write_background_review(tmp, "hb-nonstring", [bad]))
+        check("non-string hand-back message -> block", '"decision": "block"' in out, out)
+
+        # 8. Malformed subagent transcript -> block.
+        out = gate(write_background_review(tmp, "hb-malformed", None, raw="{not json\n[1,2]\n"))
+        check("malformed subagent transcript -> block", '"decision": "block"' in out, out)
+
+        # 9. A SubagentHandback from a different (non-reviewer) subagent is never read.
+        main = write_background_review(tmp, "hb-other-agent", [plain("Reviewing, no verdict yet.")])
+        other = tmp / "hb-other-agent" / "subagents"
+        (other / "agent-b2.meta.json").write_text(json.dumps({"toolUseId": "someone-else"}))
+        (other / "agent-b2.jsonl").write_text(json.dumps({"type": "assistant", "message": {"content": handback(approve)}}) + "\n")
+        out = gate(main)
+        check("another subagent's hand-back approval is not used -> block", '"decision": "block"' in out, out)
+    finish()
+
+
 # --------------------------------------------------------------------------- push guard
 
 def test_push_guard() -> None:
@@ -1840,7 +1931,7 @@ if __name__ == "__main__":
     if shutil.which("git") is None:
         print("git not found on PATH — cannot run these tests")
         sys.exit(1)
-    for test in (test_review_gate, test_review_gate_must_fix_strengthening, test_push_guard, test_session_snapshot, test_snapshot_worktrees, test_snapshot_worktrees_edge_cases, test_investigation_continuity, test_settings_merge, test_legacy_migration):
+    for test in (test_review_gate, test_review_gate_must_fix_strengthening, test_review_gate_background_handback, test_push_guard, test_session_snapshot, test_snapshot_worktrees, test_snapshot_worktrees_edge_cases, test_investigation_continuity, test_settings_merge, test_legacy_migration):
         try:
             test()
         except AssertionError:
