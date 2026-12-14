@@ -277,9 +277,16 @@ def scan_transcript(transcript_path: str):
     return reviews, edit_after, test_after
 
 
+HANDBACK_TOOL = "SubagentHandback"
+HANDBACK_FIELD = "message"
+
+
 def subagent_final_text(transcript_path: str, tool_use_id: str) -> str:
-    """The last assistant text of the subagent launched by `tool_use_id`, read from the transcript Claude Code
-    writes for it (<session>/subagents/agent-<id>.jsonl, matched through its .meta.json toolUseId), or ""."""
+    """The latest final report of the subagent launched by `tool_use_id`, read from the transcript Claude Code
+    writes for it (<session>/subagents/agent-<id>.jsonl, matched through its .meta.json toolUseId), or "".
+    A report is either the text of an assistant message or the string `message` input of a SubagentHandback
+    tool call; within one message the hand-back counts as the later of the two. A hand-back whose message is
+    missing, empty or not a string is still the latest report and yields "", so no earlier verdict survives it."""
     try:
         sub_dir = Path(transcript_path).with_suffix("") / "subagents"
         if not tool_use_id or not sub_dir.is_dir():
@@ -301,11 +308,25 @@ def subagent_final_text(transcript_path: str, tool_use_id: str) -> str:
                         continue
                     if not isinstance(entry, dict) or entry.get("type") != "assistant":
                         continue
-                    content = (entry.get("message") or {}).get("content")
-                    texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"] \
-                        if isinstance(content, list) else []
+                    message = entry.get("message")
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if not isinstance(content, list):
+                        continue
+                    texts: list[str] = []
+                    handback = None
+                    for b in content:
+                        if not isinstance(b, dict):
+                            continue
+                        if b.get("type") == "text" and isinstance(b.get("text"), str):
+                            texts.append(b["text"])
+                        elif b.get("type") == "tool_use" and b.get("name") == HANDBACK_TOOL:
+                            tool_input = b.get("input")
+                            report = tool_input.get(HANDBACK_FIELD) if isinstance(tool_input, dict) else None
+                            handback = report if isinstance(report, str) and report.strip() else ""
                     if any(t.strip() for t in texts):
                         last = "\n".join(texts)
+                    if handback is not None:
+                        last = handback
             return last
     except Exception:
         return ""
