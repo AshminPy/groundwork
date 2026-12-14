@@ -509,12 +509,25 @@ def test_review_gate_background_handback() -> None:
         out = gate(write_background_review(tmp, "plain-only", [plain(approve)]))
         check("plain-text approve, no hand-back -> allow (unchanged)", out == "", out)
 
-        # 7. Hand-back with an empty or non-string message does not hide an earlier plain-text block -> no false pass on garbage.
+        # 7. A hand-back with an empty or non-string message is not a verdict -> block.
         out = gate(write_background_review(tmp, "hb-empty", [handback("")]))
         check("empty hand-back message -> block", '"decision": "block"' in out, out)
         bad = [{"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": {"x": 1}}}]
         out = gate(write_background_review(tmp, "hb-nonstring", [bad]))
         check("non-string hand-back message -> block", '"decision": "block"' in out, out)
+
+        # 7b. An earlier approval followed by an invalid latest hand-back must not keep the approval.
+        no_input = [{"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": "not a dict"}]
+        for label, latest in (("empty", handback("")), ("whitespace", handback("  \n")),
+                              ("non-string", bad), ("non-dict input", no_input)):
+            out = gate(write_background_review(tmp, f"hb-approve-then-{label.replace(' ', '-')}",
+                                               [plain(approve), latest]))
+            check(f"plain approve then {label} hand-back -> block", '"decision": "block"' in out, out)
+            out = gate(write_background_review(tmp, f"hb-hb-approve-then-{label.replace(' ', '-')}",
+                                               [handback(approve), latest]))
+            check(f"hand-back approve then {label} hand-back -> block", '"decision": "block"' in out, out)
+        out = gate(write_background_review(tmp, "hb-same-message", [plain(approve) + handback("")]))
+        check("approve text and empty hand-back in one message -> block", '"decision": "block"' in out, out)
 
         # 8. Malformed subagent transcript -> block.
         out = gate(write_background_review(tmp, "hb-malformed", None, raw="{not json\n[1,2]\n"))

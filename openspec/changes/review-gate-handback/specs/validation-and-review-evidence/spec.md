@@ -19,6 +19,10 @@ The review gate SHALL read a background reviewer's final report from the latest 
 - **WHEN** a plain-text message approves and a later hand-back report says `Must-fix: 1`
 - **THEN** the gate blocks finishing
 
+#### Scenario: Invalid latest hand-back after an approval
+- **WHEN** an approval is followed by a later hand-back whose message is missing, empty, whitespace or not a string
+- **THEN** the gate blocks finishing
+
 #### Scenario: Unreadable reviewer transcript
 - **WHEN** the reviewer's transcript is malformed or its hand-back report has no text
 - **THEN** the gate blocks finishing

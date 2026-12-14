@@ -285,7 +285,8 @@ def subagent_final_text(transcript_path: str, tool_use_id: str) -> str:
     """The latest final report of the subagent launched by `tool_use_id`, read from the transcript Claude Code
     writes for it (<session>/subagents/agent-<id>.jsonl, matched through its .meta.json toolUseId), or "".
     A report is either the text of an assistant message or the string `message` input of a SubagentHandback
-    tool call; within one message the hand-back counts as the later of the two."""
+    tool call; within one message the hand-back counts as the later of the two. A hand-back whose message is
+    missing, empty or not a string is still the latest report and yields "", so no earlier verdict survives it."""
     try:
         sub_dir = Path(transcript_path).with_suffix("") / "subagents"
         if not tool_use_id or not sub_dir.is_dir():
@@ -312,19 +313,19 @@ def subagent_final_text(transcript_path: str, tool_use_id: str) -> str:
                     if not isinstance(content, list):
                         continue
                     texts: list[str] = []
-                    handback = ""
+                    handback = None
                     for b in content:
                         if not isinstance(b, dict):
                             continue
                         if b.get("type") == "text" and isinstance(b.get("text"), str):
                             texts.append(b["text"])
                         elif b.get("type") == "tool_use" and b.get("name") == HANDBACK_TOOL:
-                            report = (b.get("input") or {}).get(HANDBACK_FIELD) if isinstance(b.get("input"), dict) else None
-                            if isinstance(report, str) and report.strip():
-                                handback = report
+                            tool_input = b.get("input")
+                            report = tool_input.get(HANDBACK_FIELD) if isinstance(tool_input, dict) else None
+                            handback = report if isinstance(report, str) and report.strip() else ""
                     if any(t.strip() for t in texts):
                         last = "\n".join(texts)
-                    if handback:
+                    if handback is not None:
                         last = handback
             return last
     except Exception:
