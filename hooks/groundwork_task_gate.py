@@ -648,8 +648,7 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
         if _is_stdin_path(words[0]):
             return "commands piped into a shell (they cannot be checked)"
         return _script_sensitive(words[0], cwd, depth, sourced=True, base=base)
-    if name == "claude" and args not in CLAUDE_READ_ONLY and not (args[:2] == ["plugin", "validate"] and len(args) == 3
-                                                               and not args[2].startswith("-")):
+    if name == "claude" and args not in CLAUDE_READ_ONLY and not _claude_plugin_check(args):
         return "a nested Claude Code session"
     if name == "find" and depth < MAX_DEPTH:
         k0 = 0
@@ -769,6 +768,14 @@ CREDENTIAL_STATUS = {"gh": (["auth", "status"],), "gcloud": (["auth", "list"],),
 TOKEN_FLAGS = ("--show-token", "--json")  # --json is left to an ask: its fields are not checked here
 # Read-only forms of the claude CLI; any other form, or any extra flag, may start a session or change configuration.
 CLAUDE_READ_ONLY = (["--version"], ["-v"], ["--help"], ["-h"], ["plugin", "list"], ["plugin", "list", "--json"])
+
+
+def _claude_plugin_check(args: list[str]) -> bool:
+    """`claude plugin validate <dir>` and `claude plugin test [dir]`: they check or test a mod and start no session,
+    like any project test run."""
+    if args[:2] == ["plugin", "validate"]:
+        return len(args) == 3 and not args[2].startswith("-")
+    return args[:2] == ["plugin", "test"] and len(args) <= 3 and not any(a.startswith("-") for a in args[2:])
 
 
 def _credential_access(name: str, words: list[str], args: list[str]) -> str | None:
