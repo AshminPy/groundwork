@@ -861,12 +861,12 @@ def test_native_first_permissions() -> None:
         def sens(cmd):
             return gate.command_sensitive(cmd, str(a))
         status = ("claude --version", "claude -v", "claude --help", "claude plugin list", "claude plugin list --json",
-                  "claude plugin validate .", "gh auth status", "gh auth status --hostname github.com", "gcloud auth list",
+                  "claude plugin validate .", "claude plugin test", "claude plugin test ./mods/x", "gh auth status", "gh auth status --hostname github.com", "gcloud auth list",
                   "gcloud auth list --format='value(account)'", "aws configure list", "aws configure list-profiles",
                   "gh auth status 2>&1 | grep Logged")
         check("read-only claude, gh/gcloud/aws auth status commands get no decision",
               not [c for c in status if sens(c)], str([(c, sens(c)) for c in status if sens(c)]))
-        still = {"claude -p hi": "nested", "claude": "nested", "claude plugin test x": "nested", "claude --version -p hi": "nested",
+        still = {"claude -p hi": "nested", "claude": "nested", "claude plugin test x y": "nested", "claude plugin test --x": "nested", "claude -p plugin test": "nested", "claude --version -p hi": "nested",
                  "claude plugin install x": "nested", "claude --dangerously-skip-permissions --version": "nested",
                  "gh auth status -t": "credential", "gh auth status --show-token": "credential", "gh auth token": "credential",
                  "gh auth switch --user x": "credential", "gh auth login": "credential", "gcloud auth print-access-token": "credential",
