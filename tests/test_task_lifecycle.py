@@ -823,6 +823,71 @@ def test_tracking_and_boundaries() -> None:
     finish()
 
 
+def test_native_first_permissions() -> None:
+    """Routine reads and status commands get no Groundwork decision, so Claude Code's own permission flow (auto
+    mode, rules) decides; writes to Groundwork's controls, credentials, nested sessions and unchecked code still ask,
+    and every ask explains itself."""
+    print("native-first permissions")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        a = make_repo(tmp, "a")
+        hooks, cfg = e.cfg / "hooks", e.cfg
+        reads = (f"sed -n 145,160p {hooks}/require_material_review.py", f"sed -n '1,20p;40,60p' {hooks}/x.py",
+                 f"find {hooks} -name '*.py'", f"cmp {hooks}/a.py /tmp/b.py", f"cut -c1-80 {cfg}/settings.json",
+                 f"sort {cfg}/settings.json", f"shasum -a 256 {cfg}/settings.json", f"du -sh {hooks}",
+                 f"git -C {cfg} status", f"git -C {cfg} log -1 --oneline", f"git -C {cfg} log --stat --format=%h", f"cd {hooks} && sed -n 1,5p x.py | head",
+                 f"ls {hooks} && grep -n ask {hooks}/x.py; wc -l {hooks}/x.py")
+        flowing = [c for c in reads if e.bash(a, c) is not None]
+        check("read-only commands on Groundwork's files get no decision (native flow decides)", not flowing, str(flowing))
+        writes = (f"sed -i s/a/b/ {hooks}/x.py", f"sed -n 1,5p {hooks}/x.py > {hooks}/y.py", f"sed -n 'w {hooks}/y' {hooks}/x.py",
+                  f"sed -n 1,5w{hooks}/y {hooks}/x.py", f"sed -e 1d {hooks}/x.py", f"find {hooks} -name x.py -delete",
+                  f"find {hooks} -exec rm {{}} +", f"find {hooks} -fprint {hooks}/list", f"sort -o {cfg}/settings.json {cfg}/settings.json",
+                  f"sort {cfg}/settings.json --output={cfg}/settings.json", f"git -C {cfg} checkout -- .",
+                  f"git -C {cfg} diff --output={hooks}/x.py", f"cat {hooks}/a.py | tee {hooks}/x.py", f"/usr/bin/sed -i s/a/b/ {hooks}/x.py",
+                  f"bash -c 'sed -i s/a/b/ {hooks}/x.py'", f"python3 -c \"print(open('{cfg}/settings.json').read())\"",
+                  f"cp /tmp/x {hooks}/x.py", f"awk 1 {hooks}/x.py", f"S=sed; $S -i s/a/b/ {hooks}/x.py",
+                  # independent review: writers and program runners hidden in reader-looking commands
+                  f"uniq /tmp/a {cfg}/settings.json", f"sort -uo {cfg}/settings.json /tmp/x", f"sort -ro{cfg}/settings.json x",
+                  f"sort --compress-program=sh {cfg}/settings.json", f"git -c core.fsmonitor=x -C {cfg} status",
+                  f"git -C {cfg} -c core.pager=sh log", f"git -C {cfg} diff --ext-diff", f"git -C {cfg} log --textconv",
+                  f"git --exec-path=/tmp -C {cfg} status",
+                  # re-review: abbreviated long options are the same options
+                  f"sort --out={cfg}/settings.json /tmp/x", f"sort --compress=sh {cfg}/settings.json",
+                  f"git -C {cfg} diff --outp={hooks}/x.py", f"git -C {cfg} diff --ext-d")
+        silent = [c for c in writes if not asked(e.bash(a, c))]
+        check("writes, risky flags, interpreters and bypass forms on Groundwork's files still ask", not silent, str(silent))
+
+        def sens(cmd):
+            return gate.command_sensitive(cmd, str(a))
+        status = ("claude --version", "claude -v", "claude --help", "claude plugin list", "claude plugin list --json",
+                  "claude plugin validate .", "gh auth status", "gh auth status --hostname github.com", "gcloud auth list",
+                  "gcloud auth list --format='value(account)'", "aws configure list", "aws configure list-profiles",
+                  "gh auth status 2>&1 | grep Logged")
+        check("read-only claude, gh/gcloud/aws auth status commands get no decision",
+              not [c for c in status if sens(c)], str([(c, sens(c)) for c in status if sens(c)]))
+        still = {"claude -p hi": "nested", "claude": "nested", "claude plugin test x": "nested", "claude --version -p hi": "nested",
+                 "claude plugin install x": "nested", "claude --dangerously-skip-permissions --version": "nested",
+                 "gh auth status -t": "credential", "gh auth status --show-token": "credential", "gh auth token": "credential",
+                 "gh auth switch --user x": "credential", "gh auth login": "credential", "gcloud auth print-access-token": "credential",
+                 "gcloud auth login": "credential", "aws configure set region x": "credential", "aws configure": "credential",
+                 "gh auth status && gh auth token": "credential", "aws configure list ~/.aws/credentials": "credential",
+                 "gh auth status -at": "credential", "gh auth status -ta": "credential", "gh auth status --json hosts": "credential",
+                 "gh auth status --show-token=true": "credential"}
+        wrong = {c: sens(c) for c, lab in still.items() if lab not in (sens(c) or "")}
+        check("session launches, token printing, logins and account switches still ask", not wrong, str(wrong))
+
+        reason = asked(e.bash(a, "terraform destroy"))
+        check("an approval prompt names what, target, expected change, risk and why approval is required",
+              all(k in reason for k in ("Target:", "Expected change:", "Risk:", "Approval required:")) and "UNKNOWN" not in reason, reason)
+        reason = asked(e.pre(a, "Edit", {"file_path": str(hooks / "x.py")}))
+        check("a file-tool prompt explains itself and names the file",
+              all(k in reason for k in ("Target:", "Expected change:", "Risk:", "Approval required:")) and "x.py" in reason, reason)
+        reason = asked(e.bash(a, f"sed -i s/a/b/ {hooks}/x.py"))
+        check("a protected-file prompt explains itself", "Risk:" in reason and "Approval required:" in reason, reason)
+    finish()
+
+
 def test_security_scan_regressions() -> None:
     """2026-10-12 Claude Security scan, M1 release (design D2): each proof of concept asks now, and the ordinary
     forms next to it still flow. F7, F8, F12 and F6 are release blockers; F11 ships with them."""
@@ -1033,7 +1098,7 @@ def test_openspec_store() -> None:
 
 if __name__ == "__main__":
     for test in (test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
-                 test_security_scan_regressions, test_material_lifecycle,
+                 test_security_scan_regressions, test_native_first_permissions, test_material_lifecycle,
                  test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store):
         try:
             test()
