@@ -648,7 +648,8 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
         if _is_stdin_path(words[0]):
             return "commands piped into a shell (they cannot be checked)"
         return _script_sensitive(words[0], cwd, depth, sourced=True, base=base)
-    if name == "claude":
+    if name == "claude" and args not in CLAUDE_READ_ONLY and not (args[:2] == ["plugin", "validate"] and len(args) == 3
+                                                               and not args[2].startswith("-")):
         return "a nested Claude Code session"
     if name == "find" and depth < MAX_DEPTH:
         k0 = 0
@@ -763,10 +764,19 @@ CREDENTIAL_COMMANDS = {  # name -> subcommand word sequences that read, print, s
 }
 
 
+CREDENTIAL_STATUS = {"gh": (["auth", "status"],), "gcloud": (["auth", "list"],),
+                     "aws": (["configure", "list"], ["configure", "list-profiles"])}
+TOKEN_FLAGS = ("--show-token", "--json")  # --json is left to an ask: its fields are not checked here
+# Read-only forms of the claude CLI; any other form, or any extra flag, may start a session or change configuration.
+CLAUDE_READ_ONLY = (["--version"], ["-v"], ["--help"], ["-h"], ["plugin", "list"], ["plugin", "list", "--json"])
+
+
 def _credential_access(name: str, words: list[str], args: list[str]) -> str | None:
     """Reading, printing, storing or changing credentials (found as a requirement: credential-related actions need
-    explicit authorization)."""
-    for seq in CREDENTIAL_COMMANDS.get(name, ()):
+    explicit authorization). Status and list forms that print no secret are not credential access."""
+    status = words[:2] in CREDENTIAL_STATUS.get(name, ()) and not any(
+        a.split("=")[0] in TOKEN_FLAGS or (a[:1] == "-" and a[1:2] != "-" and "t" in a) for a in args)
+    for seq in () if status else CREDENTIAL_COMMANDS.get(name, ()):
         n = len(seq)
         # A one-word sequence is the subcommand; a longer one may follow global options' values
         # (`kubectl -n ns get secret`, `aws --profile p secretsmanager ...`; found by review).
@@ -1086,11 +1096,57 @@ def emit(obj) -> None:
     sys.exit(0)
 
 
-def ask(reason: str) -> None:
+# (words in the reason, expected change, risk, why approval is required); the first match explains the prompt.
+EXPLANATIONS = (
+    (("settings", "hooks", "ledger"), "may change Claude Code settings, Groundwork's hooks or its task records",
+     "it can weaken or switch off the safety checks", "changes to the safety controls are the owner's decision"),
+    (("credential",), "reads, prints, stores or changes credentials", "a secret can be exposed or an identity changed",
+     "credential access needs explicit authorization"),
+    (("recursive delete",), "deletes files recursively", "files outside the working tree can be lost for good",
+     "deletes outside the working tree need the owner"),
+    (("git", "discards", "stash drop", "force-delete", "rewrites", "--force"), "discards or rewrites Git work or history",
+     "uncommitted or published work can be lost", "destructive Git operations need the owner"),
+    (("elevated",), "runs with elevated privileges", "it can change the whole system",
+     "elevated privileges need explicit authorization"),
+    (("nested Claude",), "starts another Claude Code session",
+     "that session runs with its own permissions, outside these checks",
+     "launching agents outside this session needs the owner"),
+    (("database", "ssh", "HTTP POST"), "acts on a remote system or database", "remote data or services can change",
+     "remote changes need explicit authorization"),
+    (("terraform", "gcloud", "aws", "kubectl", "helm", "ansible", "flux", "vault", "docker", "mutation", "deploy"),
+     "changes cloud, cluster or production resources",
+     "live infrastructure can change; it may cost money or be hard to undo",
+     "infrastructure changes need explicit owner authorization"),
+    (("cannot", "parsed", "piped", "eval", "script", "PowerShell", "internal error", "substitution", "nested"),
+     "unknown: Groundwork cannot see what this code does", "unchecked commands may change anything",
+     "commands that cannot be checked need the owner"),
+)
+
+
+def explain(reason: str, target: str = "") -> str:
+    """The prompt text: what Groundwork found, the target, the expected change, the risk and why approval is
+    required. A field Groundwork cannot know is left out rather than guessed."""
+    change, risk, why = next(((c, r, w) for words, c, r, w in EXPLANATIONS if any(x in reason for x in words)),
+                             ("may change something outside routine work", "it may not be reversible",
+                              "company policy requires the owner's approval"))
+    parts = ["Groundwork: " + reason.rstrip(".") + "."]
+    if target:
+        parts.append(f"Target: {target[:160]}.")
+    parts += [f"Expected change: {change}.", f"Risk: {risk}.", f"Approval required: {why}."]
+    return " ".join(parts)
+
+
+def _target(argv: list[str], cwd: str) -> str:
+    """What a command acts on: its non-option arguments after the command name, else the working directory."""
+    words = [w for w in argv[1:] if not w.startswith("-")]
+    return " ".join(words[:6]) if words else f"the working directory {cwd}"
+
+
+def ask(reason: str, target: str = "") -> None:
     """Claude Code's own permission prompt: the user authorizes or declines (in a -p run with no one to answer, the
     call is denied and Claude reads the reason)."""
     emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                                 "permissionDecisionReason": "Groundwork: " + reason}})
+                                 "permissionDecisionReason": explain(reason, target)}})
 
 
 def deny(reason: str) -> None:
@@ -1172,9 +1228,9 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
-        ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).")
+        ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", path)
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
-        ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).")
+        ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).", path)
 
 
 PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "groundwork/tasks")
@@ -1243,16 +1299,66 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     check_pr_review(segs, cwd, transcript_path)
     for _s, _argv, label in checked_segments(segs, cwd):
         if label:
-            ask(f"{label}.")
+            ask(f"{label}.", _target(_argv, cwd))
     label = embedded_sensitive(cmd, segs, cwd)
     if label:
-        ask(f"{label}.")
+        ask(f"{label}.", f"the working directory {cwd}")
     if _touches_protected(segs, cmd, cwd):
-        ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.")
+        ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.", str(gt.claude_dir()))
 
 
 PROTECTED_READERS = {"cat", "ls", "grep", "rg", "head", "tail", "jq", "less", "wc", "diff", "stat", "file", "echo",
-                     "printf", "test", "[", "realpath", "readlink", "dirname", "basename"}
+                     "printf", "test", "[", "realpath", "readlink", "dirname", "basename", "pwd", "which", "du", "cmp",
+                     "cut", "shasum", "sha256sum", "md5", "nl"}
+FIND_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
+GIT_READ_SUBCOMMANDS = {"status", "log", "show", "diff", "rev-parse", "ls-files", "ls-tree", "cat-file", "merge-base",
+                        "rev-list", "blame", "describe"}
+SED_PRINT_RE = re.compile(r"^(?:\d+|\$)(?:,(?:\d+|\$))?p(?:;(?:\d+|\$)(?:,(?:\d+|\$))?p)*$")
+
+
+def _long_option(arg: str, names: tuple[str, ...]) -> bool:
+    """`arg` is one of the long options `names`, also abbreviated to a prefix (GNU getopt_long and git accept unique
+    prefixes: `--out` is `--output`)."""
+    opt = arg[2:].split("=", 1)[0] if arg.startswith("--") else ""
+    return bool(opt) and any(n.startswith(opt) for n in names)
+
+
+def _reads_only(argv: list[str]) -> bool:
+    """The command only reads: a fixed reader, `sed -n` with line-print scripts only, `find` without actions that
+    run, delete or write, `sort` without -o, or a read-only git subcommand without --output. Anything else may write."""
+    name, args = os.path.basename(argv[0]) if argv else "", argv[1:]
+    if name in PROTECTED_READERS:
+        return True
+    if name == "find":
+        return not FIND_ACTIONS.intersection(args)
+    if name == "sort":  # -o (also inside a short-flag group) writes; --compress-program runs a program
+        return not any(_long_option(a, ("output", "compress-program")) or (a[:1] == "-" and a[1:2] != "-" and "o" in a)
+                       for a in args)
+    if name == "sed":
+        scripts, i, quiet = [], 0, False
+        while i < len(args):
+            a = args[i]
+            if a in ("-n", "--quiet", "--silent"):
+                quiet = True
+            elif a in ("-E", "-r"):
+                pass
+            elif a == "-e" and i + 1 < len(args):
+                scripts.append(args[i + 1])
+                i += 1
+            elif a.startswith("-"):
+                return False  # -i, -f, -s and any other option
+            elif not scripts:
+                scripts.append(a)
+            i += 1
+        return quiet and bool(scripts) and all(SED_PRINT_RE.match(s) for s in scripts)
+    if name == "git":  # -c and other global options can set a pager, fsmonitor or diff program that runs
+        i = 0
+        while i < len(args) and args[i] in ("-C", "--no-pager"):
+            i += 1 if args[i] == "--no-pager" else 2
+        return (i < len(args) and args[i] in GIT_READ_SUBCOMMANDS
+                and not any(a.startswith("-o") or _long_option(a, ("output", "ext-diff", "textconv"))
+                            for a in args[i + 1:]))
+    return False
 
 
 def _task_cli(argv: list[str]) -> bool:
@@ -1401,7 +1507,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True
-        if named and (s["writes"] or (name not in PROTECTED_READERS and not _task_cli(argv))):
+        if named and (s["writes"] or (not _reads_only(argv) and not _task_cli(argv))):
             return True
     return False
 
