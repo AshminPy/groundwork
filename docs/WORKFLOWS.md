@@ -131,7 +131,8 @@ GitHub's `user.type`; a bot whose login starts with `copilot` is `copilot`. Bots
 - `publish` re-reads the account and the PR first. With a fix: the worktree is clean, local HEAD is a new commit,
   and the PR head on GitHub equals it (`not_pushed`, `head_moved` otherwise). Without a fix: the PR head is still
   the one recorded at start. A feedback list that reached the read limit stops it before any state change or
-  write (`feedback_partial`).
+  write (`feedback_partial`). A second `publish` of the same workflow while one runs is refused
+  (`publish_in_progress`) with no write and no state change.
 - Fixed endpoints only: an inline item gets `POST repos/O/R/pulls/N/comments/<id>/replies`; a conversation or
   review-summary item gets `POST repos/O/R/issues/N/comments`, starting with the link to the original.
 - Every reply ends with `<!-- gw-workflow:<ID>:<kind>:<item id>:<run> -->`. `<run>` is 8 random hex characters per
@@ -149,10 +150,11 @@ GitHub's `user.type`; a bot whose login starts with `copilot` is `copilot`. Bots
 | One non-terminal workflow per PR, across every ledger | a global lock plus the ledger lock in `start` |
 | Comment bodies are untrusted data, printed only by `context`, never stored | module; the first message says so |
 | GitHub calls: one function, argument list, no shell, timeouts, an allowlist of 5 GET and 2 POST shapes | `gh()` in the module |
-| Direct `gh` writes ask the owner (everyone, workflow or not) | `hooks/groundwork_task_gate.py` |
-| While a workflow is active in the repository: direct `gh` writes are denied; `git push` asks, naming the workflow and branch | task gate |
+| The gate is workflow-scoped: with no active workflow every command gets the same decision as without workflows | `hooks/groundwork_task_gate.py` |
+| While a workflow is active in the repository: direct `gh` writes are denied, in any part of a command; `git push` asks, naming the workflow and branch | task gate |
 | `groundwork workflow publish` asks, showing `N push-confirmed replies to <repo>#<n>` | task gate |
-| Workflows module unreadable but the ledger marker `.workflow-active` exists: treated as active | task gate |
+| Workflows module or workflow record unreadable but the ledger marker `.workflow-active` exists: treated as active | task gate |
+| One `publish` per workflow at a time (exclusive lock); each reply is recorded as soon as it is posted | module |
 
 Direct `gh` writes are `gh pr comment|review|merge|close|reopen|ready|lock|unlock|update-branch`,
 `gh issue comment|close|reopen|lock|unlock`, `gh api` with a method other than GET, `gh api` with fields or
@@ -166,14 +168,14 @@ scripts. `tests/test_permission_boundaries.py` probes each through the real hook
   section above to turn it on.
 - Uninstall: `uninstall.sh` removes the module; the ledger (`groundwork/tasks/`) is kept as your data.
 - Mixed versions: a client calls `discover` first. Without the module, `groundwork workflow` reports that it is not
-  installed, and the gate still asks before direct `gh` writes.
+  installed, and the gate behaves as without workflows unless a ledger marker says a workflow is active.
 
 ## Known limits
 
 - Not a sandbox: a program that calls the GitHub API itself (`python -c`, `curl` with a token, a `gh` alias or
   extension) is not recognised as a `gh` write. `curl` requests that send data still ask, as before.
 - The active-workflow check reads the ledger of the session's working directory; a command that first changes to
-  another repository still gets the everyone-level prompt, not a denial.
+  another repository gets that directory's decision (no workflow: unchanged behaviour), not a denial.
 - A command name held in a variable from outside the command (`$GH pr comment`) is not resolved.
 - `gh pr edit`, `gh issue create|edit|delete`, `gh release`, `gh repo` and similar writes are not classified here.
 - Live GitHub writes have been validated only against a fixture `gh`; validation against a disposable test PR is

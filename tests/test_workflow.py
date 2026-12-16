@@ -93,6 +93,8 @@ if method == "POST" and table in ("issue_comments", "review_comments"):
         fail(502, "Bad Gateway")
     if mode == "sleep":
         time.sleep(5)
+    if state.get("post_delay"):
+        time.sleep(float(state["post_delay"]))
     state["next_id"] = state.get("next_id", 9000) + 1
     row = {"id": state["next_id"], "user": {"login": state["login"], "type": "User"}, "body": body["body"],
            "html_url": f"https://github.com/{m.group(1)}/pull/{m.group(3)}#c{state['next_id']}",
@@ -661,6 +663,38 @@ def test_partial_resume_and_lost_reply() -> None:
     finish()
 
 
+def test_concurrent_publish() -> None:
+    print("publish: two processes at once with a slow POST post each reply exactly once")
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        _started(fx)
+        fx.wf("context", "GW-1")
+        for item in ("conversation:101", "inline:201", "review:301"):
+            fx.wf("record", "GW-1", "--item", item, "--outcome", "invalid", "--evidence", "app.py:1",
+                  "--reply-file", reply_file(fx, f"Evidence for {item}."))
+        fx.wf("record", "GW-1", "--item", "conversation:102", "--outcome", "informational")
+        fx.wf("stage", "GW-1", "awaiting_approval")
+        fx.load()
+        fx.state["post_delay"] = 0.5
+        fx.save()
+        procs = [subprocess.Popen([sys.executable, str(WF), "publish", "GW-1", "--json"], cwd=fx.repo, env=fx.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        outs = [json.loads(p.communicate(timeout=120)[0]) for p in procs]
+        oks = [o for o in outs if o.get("ok")]
+        losers = [o for o in outs if not o.get("ok")]
+        check("race: one publish succeeds, the other is refused with publish_in_progress",
+              len(oks) == 1 and len(losers) == 1 and losers[0].get("code") == "publish_in_progress", outs)
+        check("race: POSTs equal the planned replies (3), no duplicates",
+              len(fx.posts()) == 3 and bool(oks) and oks[0]["results"]["posted"] == 3, len(fx.posts()))
+        fx.load()
+        rows = fx.state["issue_comments"]["acme/app#5"] + fx.state["review_comments"]["acme/app#5"]
+        marks = [r["body"].rsplit("<!--", 1)[1] for r in rows if "gw-workflow:" in r.get("body", "")]
+        check("race: each workflow marker appears once on GitHub", len(marks) == 3 and len(set(marks)) == 3, marks)
+        rc, out = fx.wf("publish", "GW-1")
+        check("a later publish posts nothing again", len(fx.posts()) == 3, (out, len(fx.posts())))
+    finish()
+
+
 def test_review_fixes() -> None:
     print("review fixes: unreadable ledger blocks start; partial lists block publish before any state change")
     with tempfile.TemporaryDirectory() as d:
@@ -716,7 +750,8 @@ def test_cli_pass_through() -> None:
 if __name__ == "__main__":
     for test in (test_discover_and_config, test_start_rejections, test_start_projection_and_reservation,
                  test_concurrent_start, test_context_classify_and_finish_no_code, test_fix_publish_and_resume,
-                 test_partial_resume_and_lost_reply, test_review_fixes, test_cli_pass_through):
+                 test_partial_resume_and_lost_reply, test_concurrent_publish, test_review_fixes,
+                 test_cli_pass_through):
         try:
             test()
         except AssertionError:

@@ -237,7 +237,7 @@ A prompt with a ticket key (`COR-123`), or MATERIAL engineering work, becomes a 
 
 Ordinary work never prompts. Sensitive actions show Claude Code's normal permission prompt, in every repository. This is a controlled pilot. Use the normal permission modes (default or `acceptEdits`, not `bypassPermissions`). Do not let unattended runs (`claude -p`, scheduled Routines, background agents) perform production, destructive or credential-related actions. In a headless run nobody can answer the prompt, so such an action is denied. It is not a sandbox. Full detail and limits: [docs/TASK-LIFECYCLE.md](docs/TASK-LIFECYCLE.md).
 
-An optional `pr-feedback` workflow runs one batch of review feedback on your own pull request as a ledger task: verified just in time, one run per PR, replies posted only through `groundwork workflow publish` after the owner approves. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
+An optional `pr-feedback` workflow runs one batch of review feedback on your own pull request as a ledger task: verified just in time, one run per PR, replies posted only through `groundwork workflow publish` after the owner approves. Its permission rules apply only while a workflow is active; outside one, nothing changes. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
 
 ## How Claude chooses main session, subagents, or an Agent Team
 
