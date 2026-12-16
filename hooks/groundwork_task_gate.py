@@ -729,9 +729,17 @@ def _workflow_publish(argv: list[str]) -> str | None:
         return None
     if program.startswith("python") or (name in SHELLS and _shell_invocation(rest)[0] != "c") or name == "xargs":
         text = " ".join(argv)
-        if "publish" in text and re.search(r"groundwork(?:_workflows|_cli)?\b", text):
+        if _names_workflow_publish(text):
             return "?"  # names the workflow CLI and publish in a form that cannot be checked: ask
     return None
+
+
+def _names_workflow_publish(text: str) -> bool:
+    """`publish` as a word together with the workflow CLI: groundwork_workflows or groundwork_cli, or the words
+    groundwork and workflow."""
+    return bool(re.search(r"\bpublish\b", text)) and bool(
+        re.search(r"\bgroundwork_(?:workflows|cli)\b", text)
+        or (re.search(r"\bgroundwork\b", text) and re.search(r"\bworkflow\b", text)))
 
 
 def _python_reads_stdin(argv: list[str]) -> bool:
@@ -1207,7 +1215,7 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
             if k and s.get("prev") in ("|", "|&"):
                 text += segs[k - 1]["argv"]
             text = " ".join(text)
-            if "publish" in text and re.search(r"groundwork(?:_workflows|_cli)?\b", text):
+            if _names_workflow_publish(text):
                 target = gwf.publish_target("?", cwd) if gwf else "the replies of workflow ?"
                 found = f"{WORKFLOW_PUBLISH} ({target}) (in the program python reads from stdin)"
                 if _ACTIVE is None:

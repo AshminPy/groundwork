@@ -160,6 +160,16 @@ WORKFLOW_TABLE = ([(c, "allow", "deny") for c in GH_WRITES] + [(c, "allow", "all
         "python3 <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX",
         "python3 - <<< \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
         "echo \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\" | python3 -")] + [
+    (c, "ask", "ask") for c in (  # more real publish forms
+        "groundwork --verbose workflow publish GW-1", "python3 ~/.local/x/groundwork_workflows.py publish GW-1",
+        "sh -c 'groundwork workflow publish GW-1'", "echo GW-1 | xargs groundwork workflow publish",
+        "xargs -n1 python3 /x/groundwork_workflows.py publish < ids.txt",
+        "python3 - <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX")] + [
+    (c, "allow", "allow") for c in (  # ordinary commands that mention publish and groundwork: not a publish
+        "python3 tools/publish_notes.py ~/src/groundwork/docs", "python3 manage.py publish --site groundwork",
+        "bash scripts/publish.sh groundwork", "xargs -n1 echo publish groundwork < list.txt",
+        "python3 - <<'X'\nprint(\"publish groundwork notes\")\nX", "python3 - <<< 'print(\"publish groundwork notes\")'",
+        "echo 'print(\"publish groundwork notes\")' | python3 -")] + [
     (c, "allow", "allow") for c in ("python3 -X utf8 /x/groundwork_workflows.py status GW-1",
                                     "python3 - <<'X'\nimport groundwork_workflows as w; w.main(['status', 'GW-1'])\nX",
                                     "python3 - <<< \"print('publish notes')\"",
