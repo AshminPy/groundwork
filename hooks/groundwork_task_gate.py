@@ -439,23 +439,25 @@ def split_segments(cmd: str):
         tokens = [part for tok in lex for part in _split_operators(tok)]
     except ValueError:
         return None
-    segments, cur, writes, targets, docs, prev, n_docs = [], [], False, [], [], None, 0
+    segments, cur, writes, targets, docs, strings, prev, n_docs = [], [], False, [], [], [], None, 0
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in SEPARATORS:
             if cur or writes or docs:
-                segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                                 "next": tok})
+                segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs,
+                                 "herestrings": strings, "prev": prev, "next": tok})
                 prev = tok
             elif tok != "\n" or prev is None:
                 prev = tok
-            cur, writes, targets, docs = [], False, [], []
+            cur, writes, targets, docs, strings = [], False, [], [], []
         elif REDIRECT_RE.match(tok):
             target = (tokens[i + 1] if i + 1 < len(tokens) else "").translate(_DECODE)
             if tok == "<<" and target.startswith(HEREDOC_MARK):
                 docs.append(n_docs)  # index into _prepare_command's bodies
                 n_docs += 1
+            if tok == "<<<":
+                strings.append(target)
             if (tok.startswith((">", "&>")) or tok == "<>") and not (tok == ">&" and target.isdigit()) \
                     and target not in DEV_SINKS:
                 writes = True
@@ -467,8 +469,8 @@ def split_segments(cmd: str):
             cur.append(tok.translate(_DECODE))
         i += 1
     if cur or writes or docs:
-        segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                         "next": None})
+        segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs,
+                         "herestrings": strings, "prev": prev, "next": None})
     return segments
 
 
@@ -730,6 +732,24 @@ def _workflow_publish(argv: list[str]) -> str | None:
         if "publish" in text and re.search(r"groundwork(?:_workflows|_cli)?\b", text):
             return "?"  # names the workflow CLI and publish in a form that cannot be checked: ask
     return None
+
+
+def _python_reads_stdin(argv: list[str]) -> bool:
+    """True when argv runs python with its program read from stdin (`python3`, `python3 -`, options only)."""
+    if not argv or not os.path.basename(argv[0]).startswith("python"):
+        return False
+    rest, i = argv[1:], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-X", "-W", "--check-hash-based-pycs"):
+            i += 2
+            continue
+        if a == "-":
+            return True
+        if not a.startswith("-") or (not a.startswith("--") and a[-1:] in ("c", "m")):
+            return False
+        i += 1
+    return True
 
 
 def _push_branch(args: list[str], cwd: str) -> str:
@@ -1182,8 +1202,19 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
                 return f"{found} (in a command substitution)"
             first = first or f"{found} (in a command substitution)"
     bodies = heredoc_bodies(cmd)
-    for s in segs:
+    for k, s in enumerate(segs):
         receiver = unwrap_run(s["argv"])
+        if _python_reads_stdin(receiver):
+            text = [bodies[d] for d in s.get("heredocs", []) if d < len(bodies)] + s.get("herestrings", [])
+            if k and s.get("prev") in ("|", "|&"):
+                text += segs[k - 1]["argv"]
+            text = " ".join(text)
+            if "publish" in text and re.search(r"groundwork(?:_workflows|_cli)?\b", text):
+                target = gwf.publish_target("?", cwd) if gwf else "the replies of workflow ?"
+                found = f"{WORKFLOW_PUBLISH} ({target}) (in the program python reads from stdin)"
+                if _ACTIVE is None:
+                    return found
+                first = first or found
         rname = os.path.basename(receiver[0]) if receiver else ""
         if not s.get("heredocs") or rname in HEREDOC_DATA_READERS or (
                 rname in CONTAINER_RUNNERS and not set(_words(receiver[1:])) & {"exec", "run", "attach", "debug"}):

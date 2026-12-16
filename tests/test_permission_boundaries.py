@@ -151,8 +151,15 @@ WORKFLOW_TABLE = ([(c, "ask", "deny") for c in GH_WRITES] + [(c, "allow", "allow
         "python3 -X utf8 /x/groundwork_workflows.py publish GW-1", "python3 -W ignore /x/groundwork_workflows.py publish GW-1",
         "python3 -c \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
         "python3 -I -m groundwork_workflows publish GW-1", "python3 /x/groundwork_cli.py workflow publish GW-1",
-        "bash run.sh groundwork workflow publish GW-1")] + [
+        "bash run.sh groundwork workflow publish GW-1",
+        # python reading its program from stdin: here-document, here-string, pipe
+        "python3 - <<'X'\nimport groundwork_workflows as w; w.main(['publish', 'GW-1'])\nX",
+        "python3 <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX",
+        "python3 - <<< \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
+        "echo \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\" | python3 -")] + [
     (c, "allow", "allow") for c in ("python3 -X utf8 /x/groundwork_workflows.py status GW-1",
+                                    "python3 - <<'X'\nimport groundwork_workflows as w; w.main(['status', 'GW-1'])\nX",
+                                    "python3 - <<< \"print('publish notes')\"",
                                     "python3 -W ignore /x/groundwork_workflows.py record GW-1 --item inline:7 "
                                     "--outcome invalid")])
 
