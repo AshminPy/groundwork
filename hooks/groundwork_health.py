@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Groundwork hook health: run every Groundwork hook command the Groundwork plugin registers (and any left in
-settings.json) the way Claude Code runs it (`sh -c <command>`, JSON on stdin), with a harmless input, and report the
-ones that do not work.
+"""Groundwork hook health: run every Groundwork hook command registered in settings.json the way Claude Code runs
+it (`sh -c <command>`, JSON on stdin), with a harmless input, and report the ones that do not work.
 
 A hook that cannot start, crashes or prints invalid JSON is otherwise easy to miss: Claude Code shows a short
 "hook failed" notice and carries on. This check makes the state explicit:
-  - the Groundwork plugin is staged at <config dir>/groundwork/plugin/ and enabled, and no Groundwork hook is also
-    registered in settings.json (a plugin copy and a settings copy of a handler both run);
   - every registered Groundwork hook command runs and exits 0 with empty or valid JSON output;
-  - plugin hook commands start through groundwork_run.sh, whose pin <config dir>/groundwork/PYTHON names an absolute
-    Python 3.10 or newer;
   - its interpreter is an absolute path to Python 3.10 or newer (a bare `python3` resolves through the session's
     PATH, which in the desktop app can be an older system Python);
   - the mandatory controls are registered and fail closed: the PreToolUse entries of block_protected_push.py and
@@ -29,7 +24,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -47,8 +41,6 @@ MANDATORY = {("PreToolUse", "block_protected_push.py"): "onFailure",
              ("PreToolUse", "groundwork_task_gate.py"): "onFailure",
              ("Stop", "require_material_review.py"): "fallback"}
 PROBE_TIMEOUT = 10
-PLUGIN_ID = "groundwork@groundwork"
-LAUNCHER = "groundwork_run.sh"
 
 
 def script_of(command) -> str | None:
@@ -63,23 +55,6 @@ def script_of(command) -> str | None:
         if name in SCRIPTS and os.path.basename(os.path.dirname(w)) == "hooks":
             return name
     return None
-
-
-def plugin_root(config_dir: Path) -> Path:
-    return config_dir / "groundwork" / "plugin"
-
-
-def plugin_registered(config_dir: Path) -> list[dict] | None:
-    """Entries from the staged plugin's hooks/hooks.json, or None when the plugin is not staged."""
-    path = plugin_root(config_dir) / "hooks" / "hooks.json"
-    if not path.is_file():
-        return None
-    try:
-        doc = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return [{"event": "-", "script": "hooks.json", "command": "", "onFailure": None, "timeout": None,
-                 "source": "plugin", "unreadable": True}]
-    return [dict(e, source="plugin") for e in registered(doc)]
 
 
 def registered(settings: dict) -> list[dict]:
@@ -114,29 +89,11 @@ def payload(event: str, cwd: str) -> dict:
     return data
 
 
-def pinned_python(config_dir: Path) -> tuple[str | None, str | None]:
-    """(interpreter, problem) from <config dir>/groundwork/PYTHON."""
-    pin = config_dir / "groundwork" / "PYTHON"
-    try:
-        py = pin.read_text().splitlines()[0].strip()
-    except (OSError, IndexError):
-        return None, f"the interpreter pin {pin} is missing or empty; re-run setup.sh"
-    if not os.path.isabs(py):
-        return None, f"the interpreter pin {pin} holds `{py}`, not an absolute path; re-run setup.sh"
-    return py, None
-
-
-def interpreter_problem(command: str, cache: dict, config_dir: Path | None = None) -> str | None:
+def interpreter_problem(command: str, cache: dict) -> str | None:
     try:
         py = shlex.split(command)[0]
     except (ValueError, IndexError):
         return "the command cannot be parsed"
-    if os.path.basename(py) == LAUNCHER:
-        if config_dir is None:
-            return "the launcher's interpreter pin cannot be located"
-        py, problem = pinned_python(config_dir)
-        if problem:
-            return problem
     if not os.path.isabs(os.path.expanduser(py)):
         return (f"the interpreter `{py}` is not an absolute path, so it depends on the session's PATH (the desktop "
                 "app may find an older system Python); re-run setup.sh to pin it")
@@ -150,9 +107,6 @@ def interpreter_problem(command: str, cache: dict, config_dir: Path | None = Non
     version = cache[py]
     if version is None:
         return f"the interpreter `{py}` does not run"
-    if not re.fullmatch(r"\d+\.\d+", version):
-        return (f"the interpreter `{py}` is not Python (it did not report a Python version), so mandatory controls "
-                "are blocked and advisory hooks do not run; re-run setup.sh to pin Python 3.10+")
     if tuple(int(x) for x in version.split(".")) < MIN_PYTHON:
         return f"the interpreter `{py}` is Python {version}; Groundwork needs {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer"
     return None
@@ -190,27 +144,7 @@ def check(config_dir: Path) -> dict:
         settings = json.loads(settings_path.read_text())
     except (OSError, ValueError) as exc:
         return {"ok": False, "ran": 0, "problems": [f"{settings_path} cannot be read ({type(exc).__name__})"]}
-    in_settings = [dict(e, source="settings") for e in registered(settings)]
-    from_plugin = plugin_registered(config_dir)
-    enabled = isinstance(settings.get("enabledPlugins"), dict) and settings["enabledPlugins"].get(PLUGIN_ID) is True
-    entries = list(in_settings)
-    if from_plugin is None:
-        problems.append(f"the Groundwork plugin is not staged at {plugin_root(config_dir)}; re-run setup.sh")
-    elif any(e.get("unreadable") for e in from_plugin):
-        problems.append(f"{plugin_root(config_dir)}/hooks/hooks.json cannot be read; re-run setup.sh")
-    elif not enabled:
-        problems.append(f"the Groundwork plugin ({PLUGIN_ID}) is not enabled, so its hooks do not run; "
-                        "re-run setup.sh or `claude plugin enable groundwork@groundwork`")
-    else:
-        entries += from_plugin
-        plugin_keys = {(e["event"], e["script"]) for e in from_plugin}
-        for e in in_settings:
-            if (e["event"], e["script"]) in plugin_keys:
-                problems.append(f"{e['event']} {e['script']}: registered twice (plugin and settings.json), so it "
-                                "runs twice; re-run setup.sh to remove the settings.json entry")
-    if in_settings and from_plugin is not None and not any("registered twice" in p for p in problems):
-        problems.append(f"{len(in_settings)} Groundwork hook entries remain in settings.json from an earlier "
-                        "install; re-run setup.sh to remove them")
+    entries = registered(settings)
     present = {(e["event"], e["script"]) for e in entries}
     for key, how in MANDATORY.items():
         if key not in present:
@@ -226,7 +160,7 @@ def check(config_dir: Path) -> dict:
             problems.append(f"{e['event']} {e['script']}: does not fail closed (no block fallback on Stop)")
     cache: dict = {}
     for cmd in sorted({e["command"] for e in entries}):
-        p = interpreter_problem(cmd, cache, config_dir)
+        p = interpreter_problem(cmd, cache)
         if p:
             names = sorted({e["script"] for e in entries if e["command"] == cmd})
             problems.append(f"{', '.join(names)}: {p}")
@@ -239,7 +173,6 @@ def check(config_dir: Path) -> dict:
         # File-path overrides are dropped so probe records land in the throwaway config dir.
         env = {k: v for k, v in os.environ.items() if not (k.startswith("GROUNDWORK_") and k.endswith("_PATH"))}
         env["CLAUDE_CONFIG_DIR"] = cfg
-        env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root(config_dir))
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda e: probe(e, cwd, env), targets))
     for e, p in zip(targets, results):
@@ -250,36 +183,6 @@ def check(config_dir: Path) -> dict:
 
 def default_config_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
-
-
-def advisories(config_dir: Path) -> list[tuple[str, str, str]]:
-    """(label, state, detail) rows about the owner's own settings: where task notes go, and how permissions are set.
-    Reported only; Groundwork changes none of them."""
-    try:
-        settings = json.loads((config_dir / "settings.json").read_text())
-    except (OSError, ValueError):
-        return []
-    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
-    values = {k: str(os.environ.get(k) or env.get(k) or "") for k in ("GROUNDWORK_NOTE_VAULTS",
-                                                                     "GROUNDWORK_NOTE_VAULT_MAP")}
-    fix = "run ./setup.sh, or see docs/QUICKSTART.md"
-    if not any(values.values()):
-        rows = [("Notes folder", "NOT CONFIGURED", f"tasks cannot be completed without one; {fix}")]
-    else:
-        os.environ.update(values)
-        import groundwork_tasks as gt
-        vaults, _mapping, problems = gt.note_vaults()
-        rows = [("Notes folder", "INVALID", "; ".join(problems) + f"; {fix}") if problems else
-                ("Notes folder", "PASS", ", ".join(f"{n}: {p}" for n, p in vaults.items()))]
-    perms = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
-    rows.append(("Permission mode", "INFO", f"default: {perms.get('defaultMode') or 'default'}"))
-    if "disable" in (perms.get("disableAutoMode"), settings.get("disableAutoMode")):
-        rows.append(("Auto mode", "INFO", "switched off by disableAutoMode in settings.json"))
-    allow = perms.get("allow") if isinstance(perms.get("allow"), list) else []
-    if any(rule in ("Bash", "Bash(*)", "Bash(:*)") for rule in allow):
-        rows.append(("Bash rule", "ADVISORY", "permissions.allow has a bare Bash rule: outside Auto mode, a command "
-                     "Groundwork does not question runs without any prompt"))
-    return rows
 
 
 def session_start() -> None:
@@ -313,10 +216,6 @@ def main(argv: list[str]) -> int:
             print("--config-dir needs a directory", file=sys.stderr)
             return 2
         config_dir = Path(os.path.expanduser(argv[i + 1]))
-    if "--advisories" in argv:
-        for label, state, detail in advisories(config_dir):
-            print(f"  {label:<19} {state:<15} {detail}")
-        return 0
     report = check(config_dir)
     if "--json" in argv:
         print(json.dumps(report, indent=2))

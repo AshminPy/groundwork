@@ -1,5 +1,0 @@
-schema_version: "1.1"
-name: planted-defect
-description: "Planted defect: loop first, root cause, regression test"
-context:
-  scaffold_script: fixture.sh

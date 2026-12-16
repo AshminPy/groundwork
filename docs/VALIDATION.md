@@ -1,7 +1,5 @@
 # Validation — real tests, real transcripts, including the failures
 
-> **Historical document.** It describes test evidence from earlier versions (apart from the GW-3.0 testing standards), and its commands and features may no longer apply. For the current version, start at the [README](../README.md).
-
 This is the actual evidence Groundwork's hooks and rules were built and fixed against. Deterministic test evidence (a command and its exact result) is kept separate from model-behaviour observations (what an agent did in a real session), because they prove different things — see `rules/evidence-policy.md` §6.
 
 ---
@@ -21,10 +19,6 @@ Owner-approved on 2026-12-06. They apply to every GW-3.0 milestone and are input
 9. Reuse evidence that is still valid. Repeat expensive runtime sessions only when the behaviour they cover changes.
 10. Record avoidable test mistakes and unnecessary reruns as quality and efficiency findings.
 11. Report a test matrix with these columns: requirement, scenario, expected result, actual result, status and evidence reference.
-
-### Acceptance tests (3.0.0-rc.2)
-
-Code-level tests are `## Verification`. What only the running system can show is `## Acceptance` (format: `skills/plan/SKILL.md`). A `run:` result needs exit 0 and its `expect:` match; an `observe:` result needs a cited source and is labelled observed; a waiver is the owner's. Pending (waiting for a merge or a time) is never failed or done. Report acceptance results in the test matrix with their state, revision and evidence reference; `groundwork task acceptance-report <KEY>` writes them.
 
 ---
 

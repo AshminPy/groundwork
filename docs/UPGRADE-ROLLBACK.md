@@ -1,123 +1,88 @@
-# Upgrade, rollback and uninstall
+# Upgrade and rollback
 
-- [Which one do I want?](#which-one-do-i-want)
-- [Upgrade](#upgrade)
-- [Rollback](#rollback)
-- [Uninstall](#uninstall)
-
-## Which one do I want?
-
-| Situation | Use | Keeps your sessions and task records active? |
-|---|---|---|
-| First install, or reinstall of RC3 | [Quickstart](QUICKSTART.md#2-install) | Yes |
-| Move to RC3 from an older Groundwork | [Upgrade](#upgrade) | Yes |
-| Stop using Groundwork | [Uninstall](#uninstall) | Yes |
-| Go back from RC3 to RC2 or RC1 | [Rollback](#rollback-to-rc2-or-rc1) | Yes |
-| Restore `~/.claude` exactly as it was at a backup | [Full restore](#full-restore) | **No.** They move to a side folder |
-
-## Upgrade
-
-> **Do not use `groundwork update` to reach RC3.** It installs only stable releases. On RC3 it refuses an older release; on RC2 and earlier it does not, and would install 2.7.0.
-
-From any earlier version, in your existing clone:
+## Upgrading
 
 ```bash
-git fetch --tags origin
-```
+# ECC
+claude plugin update ecc@ecc
+# then restart Claude Code, or run /reload-plugins in an active session
 
-```bash
-git checkout v3.0.0-rc.3
-```
-
-```bash
-./setup.sh
-```
-
-Then restart Claude Code and [verify](QUICKSTART.md#3-verify-the-install). No clone? Follow the [Quickstart](QUICKSTART.md#2-install).
-
-- Setup takes a new full backup first and asks its questions again.
-- **From 2.x:** the old rule files and playbooks move to `~/.claude/backups/`. ECC is no longer installed or needed; if you have it, it keeps running until you remove it. Set up the [notes folder](QUICKSTART.md#4-set-up-the-notes-folder).
-- **From RC2:** nothing to migrate. A task approved on RC2 keeps its approval.
-- **From RC1:** task records are migrated the first time each one is saved. Tasks approved earlier finish as `UNGATED`.
-- `claude plugin list` may still show the earlier plugin version. The installed files decide; `claude plugin update groundwork@groundwork` refreshes the label.
-
-### If you ran `groundwork update` by mistake
-
-Check with `groundwork version`. If it shows 2.7.0, do not complete or change tasks with it. Reinstall RC3 with the three commands above; your task records are kept.
-
-### OpenSpec
-
-```bash
+# OpenSpec CLI (global)
 npm install -g @fission-ai/openspec@latest
+# then, per project that uses it:
+cd your-project && openspec update
+
+# Groundwork itself — preferred: no repo clone needed, works from any installed Groundwork
+groundwork update --check              # non-mutating: current vs. latest published release
+groundwork update                      # installs the latest published, stable GitHub Release
+groundwork update --version 2.3.0      # installs that exact published release
+
+# or, from a repo clone — the wrapper backs up ~/.claude first, then re-installs and verifies
+cd groundwork && git pull
+./setup.sh                   # asks profile / Agent Teams / schedule again (answers are idempotent)
+./setup.sh --non-interactive --profile work --schedule weekly   # scripted; add --agent-teams if you use it
+
+# or the installer alone (no backup, no questions)
+./install.sh                 # idempotent — re-copies rules/hooks/playbooks/generator, re-merges settings.json
+./install.sh --agent-teams   # same, plus opt in to Claude Code's experimental Agent Teams
 ```
 
-Then run `openspec update` in each project that uses it.
+`groundwork update` never invents an installer of its own: it fetches the target release's source
+from GitHub (never `origin/main`, a branch, or an arbitrary commit — always a real, published,
+non-draft, non-prerelease release) and then runs *that* release's own `setup.sh --non-interactive`,
+explicitly re-passing the installation's current profile, report schedule, and Agent-Teams setting
+so they survive the non-interactive run unchanged. It never installs OS packages itself
+(`--no-install-prereqs` is always passed) and stores no credential of any kind.
 
-## Rollback
+Every `./setup.sh` run — whether invoked directly or via `groundwork update` — leaves a new complete backup under `~/.claude-backups/groundwork-<timestamp>/` (owner-only, never overwritten). Check the result any time with `./setup.sh --verify` or `groundwork doctor`. Prerequisites that went missing (git, Node 20.19+, npm, Python 3.10+) are offered for installation by `setup.sh` when run directly; Claude Code itself is never installed by it.
 
-### Rollback to RC2 or RC1
+After upgrading ECC specifically, check `claude plugin details ecc@ecc` for changes to its hook list or context cost before assuming nothing else needs attention — see [docs/VALIDATION.md](VALIDATION.md) for what "normal" looks like.
 
-**Groundwork code only.** `scripts/rollback_kit.sh` puts the earlier hooks, plugin and commands back from the backup `setup.sh` made, and leaves sessions, task records, telemetry and settings alone. (`setup.sh --rollback` replaces the whole config folder instead.)
+### Upgrading from 1.0.0 (or from the pre-Groundwork personal harness)
 
-Quit every Claude Code session. From your Groundwork clone:
+`install.sh` now looks for the pre-Groundwork copy of the two rules under `~/.claude/rules/harness/`. If found, they are **moved, not deleted**, to `~/.claude/backups/groundwork-legacy-<timestamp>/`, because Claude Code loads every `*.md` under `~/.claude/rules/` recursively and would otherwise load each rule twice. The installer prints a notice if `~/.claude/CLAUDE.md` still points at `rules/harness` — update that pointer yourself to `~/.claude/rules/groundwork/`; the installer never edits a user-authored file.
 
+Nothing else changes for a 1.0.0 install: the same keys are merged, plus the `hooks.SessionStart` snapshot entry (1.1.0), the `hooks.Stop` telemetry entry (1.3.0), the report generator and its launchd schedule (1.4.0), and `env.GROUNDWORK_PROFILE` when a profile is chosen (1.5.0).
+
+## Rolling back
+
+**Back to exactly the `~/.claude` you had before Groundwork** (time machine):
 ```bash
-bash scripts/rollback_kit.sh ~/.claude
+groundwork rollback                    # preferred — no repo clone needed
+groundwork rollback --version 2.2.0    # restores the backup taken right before 2.2.0 was installed
+
+# equivalent, from a repo clone:
+cd groundwork && ./setup.sh --rollback                                   # latest setup.sh backup
+cd groundwork && ./setup.sh --rollback ~/.claude-backups/groundwork-20260921-144500   # a specific one
 ```
+`groundwork rollback` dispatches to the same `setup.sh --rollback` mechanism described below — it
+introduces no new backup format or restore logic. `--version VERSION` looks up the specific backup
+whose `BACKUP-INFO.txt` records it was taken immediately before that version was installed (every
+`setup.sh`/`groundwork update` run already writes this); if no such backup exists, it refuses
+rather than restoring a different one.
 
-For RC1, add the version:
+The current `~/.claude` is moved to `~/.claude-groundwork-disabled-<timestamp>/` first (never deleted), the launchd report job is removed, the backup is copied back and checked for readability, and the script prints exactly what it restored. It refuses to guess when two backups share a timestamp or when a backup was taken from a different config directory. Restart Claude Code afterwards. Anything written to `~/.claude` after the backup — newer telemetry, session history — is in the disabled copy, not lost.
 
+**Groundwork only, keep everything else as it is now** (eraser):
 ```bash
-bash scripts/rollback_kit.sh ~/.claude 3.0.0-rc.1
+cd groundwork && ./setup.sh --uninstall           # same as ./uninstall.sh
+cd groundwork && ./uninstall.sh                   # removes rules/groundwork, playbooks, the 4 hooks, the report generator and its launchd job, our settings entries
+cd groundwork && ./uninstall.sh --agent-teams     # also removes CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS when it is "1"
 ```
+Removes `~/.claude/rules/groundwork/`, `~/.claude/groundwork/playbooks/`, `bin/` and `VERSION`, the four hook files, the `com.groundwork.report` launchd job, and the specific `settings.json` entries `install.sh`/`setup.sh` added (including `env.GROUNDWORK_PROFILE`); keeps `~/.claude/groundwork/telemetry/` and `reports/` (your data) — leaves everything else in `settings.json` untouched (see `scripts/unmerge_settings.py`). One documented limitation: a value you had set yourself that equals the installer's default — a `permissions.deny` rule that is also one of Groundwork's (for example `Bash(sudo *)`), an env default with the same value, or `pluginConfigs["ecc@ecc"].options.hook_profile: "standard"` — is removed too, because the unmerge is stateless; re-add it afterwards. A migrated legacy copy is not restored automatically — it is in `~/.claude/backups/`.
 
-Then restart Claude Code. To rehearse first, copy the folder and name the copy instead of `~/.claude`.
-
-- It checks that the backup is complete before it changes anything, and puts the current code back if a step fails.
-- Backups are read from `GROUNDWORK_BACKUP_DIR`, or `~/.claude-backups`. The replaced code is kept in `pre-rollback-<timestamp>/` there; running RC3's `./setup.sh` again undoes the rollback.
-- **RC2** reads RC3's task records as they are. Checks limited with `(paths: …)` run again, and RC3's guarded commands, Google Cloud rules and repository limits no longer apply. RC2 does not know `by: owner` in a plan: remove that line before working on such a task.
-- **RC1** needs task records marked schema 4, which the kit does, keeping each record as it was in `<KEY>.schema5.bak`. Do not restore an older `.schema4.bak`: it lacks later work. RC1 has no acceptance gate, so reinstall before completing a task that has acceptance items.
-
-### Full restore
-
-> **This replaces your whole `~/.claude`.** Every session, task record and setting made since the backup leaves active use. The current folder is moved to `~/.claude-groundwork-disabled-<timestamp>/`, not deleted. To remove Groundwork, use [Uninstall](#uninstall) instead.
-
-Quit every Claude Code session. List the backups; `BACKUP-INFO.txt` in each says what it holds:
-
+**Everything** (ECC and OpenSpec too):
 ```bash
-ls -d ~/.claude-backups/groundwork-*
+./uninstall.sh
+claude plugin uninstall ecc@ecc
+claude plugin marketplace remove ecc
+npm uninstall -g @fission-ai/openspec
 ```
 
-Name the one you want. Without a folder, the newest is used, which may already contain Groundwork:
+None of this touches your projects' own `openspec/` directories or their committed history — those are ordinary files in your repos, not managed by any of the above.
 
-```bash
-./setup.sh --rollback ~/.claude-backups/groundwork-<timestamp>
-```
+## If something's actually broken, not just unwanted
 
-`groundwork rollback` does the same as `./setup.sh --rollback`.
-
-## Uninstall
-
-From the `groundwork` folder, with Claude Code closed:
-
-```bash
-./setup.sh --uninstall
-```
-
-| Removed | Kept |
-|---|---|
-| The rule file, hooks, plugin, `groundwork` command, report job and scheduled Routines | Session history, `CLAUDE.md`, your own skills, plugins and MCP servers |
-| Groundwork's entries in `settings.json` | Every other entry in `settings.json` |
-| `~/.claude/groundwork/config.json` (Routines choices) | `telemetry`, `reports`, `investigations`, `tasks` and `briefs` under `~/.claude/groundwork/` |
-| | Backups in `~/.claude-backups/`, OpenSpec, and `openspec/` folders in your projects |
-
-- A setting of yours identical to one Groundwork adds (such as a `Bash(sudo *)` deny rule) is removed too. Add it back if you want it.
-- If you turned on Agent Teams, run `./uninstall.sh --agent-teams` instead to remove that setting as well.
-- Installed into a separate folder? Put the same `CLAUDE_CONFIG_DIR=…` before the command.
-- To remove OpenSpec too: `npm uninstall -g @fission-ai/openspec`.
-
-Restart Claude Code afterwards.
-
-## If something is broken rather than unwanted
-
-Start with [Troubleshooting](TROUBLESHOOTING.md). To switch one part off without uninstalling, see [Turning things off](USER-GUIDE.md#turning-things-off).
+1. Confirm which layer is responsible: `claude --debug` shows `Registered N hooks from M plugins` at startup — Groundwork's four hooks appear as plain `settings.json` entries (not attributed to a plugin), ECC's appear attributed to the `ecc` plugin.
+2. Temporarily disable just one Groundwork hook without uninstalling: remove its entry from `hooks.PreToolUse` / `hooks.Stop` / `hooks.SessionStart` / `hooks.PostToolUse` / `hooks.PostToolUseFailure` in `settings.json` by hand (the telemetry hook is registered on `Stop`, `PostToolUse` and `PostToolUseFailure` — remove all three, or just set `GROUNDWORK_TELEMETRY=off`), or set `GROUNDWORK_SNAPSHOT=off` for the snapshot hook. If the issue is actually an ECC hook, use `ECC_DISABLED_HOOKS` (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — the two projects' hooks are easy to mistake for each other).
+3. File Groundwork-specific issues (rules/hooks/scripts/docs under this repo) against this repository. File ECC or OpenSpec issues against their own repositories — this project has no ability to fix bugs upstream.

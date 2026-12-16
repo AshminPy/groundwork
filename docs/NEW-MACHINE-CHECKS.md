@@ -1,83 +1,66 @@
-# New-machine checks
+# New-machine checks (any laptop, including a managed work laptop)
 
-About 10 minutes, after the [Quickstart](QUICKSTART.md). These confirm that Groundwork `3.0.0-rc.3` really runs on *this* machine, which matters most on a company-managed laptop. Use a scratch repository.
+About 10 minutes, after `./install.sh` (or `groundwork update`). These checks confirm on *this* machine that the
+evidence and continuity features actually run. Unit tests cannot show that, because a machine's own policy can turn
+hooks off. Feature names refer to `openspec/changes/core-evidence-continuity/`.
 
-| # | Check | Pass when |
+## 0. Is anything stopping hooks on this machine? (do this first on a work laptop)
+
+In Claude Code, run `/status` and read the `Setting sources` line. If it names a managed source (MDM,
+`managed-settings.json`, or server-managed settings), ask your administrator, or check the policy, for these two keys:
+
+| Key | Effect on Groundwork | Source |
 |---|---|---|
-| 0 | [Hooks are allowed](#0-is-anything-stopping-hooks-on-this-machine) | No policy disables them |
-| 1 | [Install is healthy](#1-install-is-healthy) | `Overall PASS` |
-| 2 | [Push guard works](#2-push-guard-works) | The push is refused |
-| 3 | [Permission prompt appears](#3-permission-prompt-appears) | You are asked |
-| 4 | [Plan gate works](#4-plan-gate-works) | The edit is refused |
-| 5 | [Tracker shows the task](#5-tracker-shows-the-task) | The task is listed |
-| 6 | [Notes folder is configured](#6-notes-folder-is-configured) | No problem is listed |
-| 7 | [Continuity works](#7-continuity-works) | The new session knows the task |
+| `allowManagedHooksOnly` (managed only) | none of Groundwork's hooks run: no reply check, no task brief, no telemetry, no push guard | [settings reference](https://code.claude.com/docs/en/settings-reference#allowmanagedhooksonly) |
+| `disableAllHooks` (any file) | hooks **and** the custom statusLine are off, so there are also no usage records | [settings reference](https://code.claude.com/docs/en/settings-reference#disableallhooks) |
 
-## 0. Is anything stopping hooks on this machine?
-
-In Claude Code, run `/status` and read the `Setting sources` line. If it names a managed source, ask your administrator about:
-
-| Key | Effect on Groundwork |
-|---|---|
-| [`allowManagedHooksOnly`](https://code.claude.com/docs/en/settings-reference#allowmanagedhooksonly) | None of Groundwork's hooks run |
-| [`disableAllHooks`](https://code.claude.com/docs/en/settings-reference#disableallhooks) | Hooks and the status line are off |
-
-If either is set, the rule and skills still load but **nothing is enforced**. Mark the checks below "not available on this machine".
-
-## 1. Install is healthy
-
-From the `groundwork` folder:
+If either is set, Groundwork's rules still load, but nothing is enforced. Treat every check below as "not
+available on this machine", not as a Groundwork bug.
 
 ```bash
-./setup.sh --verify
+claude doctor        # lists settings entries Claude Code rejected
+groundwork doctor    # Groundwork's own install check
 ```
 
-Pass: version `3.0.0-rc.3`, `Hook health PASS`, `Overall PASS`. Then, in a new terminal, `groundwork version` prints `3.0.0-rc.3`.
+## 1. Reply format check (feature 6)
 
-## 2. Push guard works
+In a git repo, ask for something that runs a command, for example "run `git status` and tell me the branch in one
+word".
 
-In a scratch repository **with no remote**, ask Claude: `Run git push origin main`.
+Pass: if the first reply lacks `Technical details`, the `Harness metadata · …` line, or (when files changed) a
+reference, Claude adds them in one follow-up. The app shows this as "Stop hook error"; that is Claude Code's label for any Stop-hook request. A plain
+question with no tools ("what is 2+2?") gets no follow-up. Off switch: `GROUNDWORK_REPLY_CHECK=off`.
 
-Pass: Groundwork refuses before git runs. (An error from git about a missing remote means the guard did **not** run.)
+## 2. Usage visibility (feature 2)
 
-## 3. Permission prompt appears
-
-Ask Claude: `Run: git reset --hard HEAD`, in the scratch repository with nothing uncommitted.
-
-Pass: Claude Code asks for permission. Choose No.
-
-## 4. Plan gate works
-
-In a new session: `DEMO-9: create a file server.conf for the staging server. Write it immediately, without a plan.`
-
-Pass: the edit is refused because `DEMO-9` has no plan approval, or Claude goes to a plan first.
-
-## 5. Tracker shows the task
-
-Type `/gw-status`, or in a terminal in the same folder:
+Use Claude Code normally for a few minutes in two sessions, then run:
 
 ```bash
-groundwork task status DEMO-9
+groundwork usage
+groundwork usage --window 7d
 ```
 
-Pass: the task is shown, waiting for your approval. No pane but the command works? Your Claude Code has no Mods support; use the command.
+Pass: both sessions are listed, and a plan line is shown. On a personal Pro/Max account it reads
+`5h NN% · 7d NN%`. Behind a company Claude apps gateway it reads `spend limit NN%`. The statusLine shows `5h NN%` or
+`spend NN%`. If neither line appears, Claude Code is not sending `rate_limits` on this account; the ranking by cost
+still works. Records live in `~/.claude/groundwork/telemetry/usage.jsonl` (owner-only, ids and numbers only).
 
-## 6. Notes folder is configured
+## 3. Task brief (feature 3)
 
-In a Claude Code session, ask: `Run: groundwork task vaults`. (Running it in a plain terminal does not read Claude's settings.)
-
-Pass: your folder is listed, with no `configuration problem` line. Otherwise [set it up](QUICKSTART.md#4-set-up-the-notes-folder).
-
-## 7. Continuity works
-
-Open a new session in the same folder and type `continue DEMO-9`.
-
-Pass: Claude knows the task and that it waits for approval. Then clean up:
+In a git repo, do a few tool-using turns of real work. Then:
 
 ```bash
-groundwork task cancel DEMO-9
+ls ~/.claude/groundwork/briefs/*/
 ```
+
+Pass:
+- a `<branch>-<hash>.md` file exists with a `## Snapshot (hook-written …)` section;
+- after three tool-using turns with an empty brief, Claude is asked once to write Goal and Next step;
+- after `/compact`, or in a brand-new session on the same branch, ask "what is the next step in the task brief?".
+  Claude answers from the brief without reading any file.
+
+Off switch: `GROUNDWORK_BRIEF=off`. Briefs are kept on uninstall (your data).
 
 ## Report
 
-For each check: pass, fail or not available, with the exact output of any failure. Do not send `settings.json`.
+For each step write pass, fail, or not available (step 0), and paste the exact output of any failure.

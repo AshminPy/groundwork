@@ -33,7 +33,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
-    live_claude_md_exclude,
     AGENT_TEAMS_ENV,
     PROFILE_ENV,
     GROUNDWORK_DENY,
@@ -43,9 +42,6 @@ from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
     SNAPSHOT_CMD,
     OUTPUT_STYLE_VALUE,
     STATUSLINE_VALUE,
-    LEGACY_STATUSLINE_VALUE,
-    PLUGIN_ID,
-    MARKETPLACE_NAME,
     RETIRED_TASK_GATE_EVENTS,
     REPLY_CHECK_CMD,
     REPLY_CHECK_EVENTS,
@@ -119,27 +115,9 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
     if "env" in data and not env:
         del data["env"]
 
-    if data.get("statusLine") in (STATUSLINE_VALUE, LEGACY_STATUSLINE_VALUE):
+    if data.get("statusLine") == STATUSLINE_VALUE:
         del data["statusLine"]
         removed.append("statusLine")
-
-    # The plugin registration `claude plugin install` and `marketplace add` record; uninstall.sh removes them through
-    # the CLI first, and this covers a profile where the CLI could not run. A container emptied here is dropped.
-    for key, name in (("enabledPlugins", PLUGIN_ID), ("extraKnownMarketplaces", MARKETPLACE_NAME)):
-        container = data.get(key)
-        if isinstance(container, dict) and name in container:
-            del container[name]
-            removed.append(f"{key}['{name}']")
-            if not container:
-                del data[key]
-
-    exclude = live_claude_md_exclude()
-    excludes = data.get("claudeMdExcludes")
-    if exclude and isinstance(excludes, list) and exclude in excludes:
-        excludes.remove(exclude)
-        removed.append(f"claudeMdExcludes: {exclude}")
-        if not excludes:
-            del data["claudeMdExcludes"]
 
     if owns_output_style and data.get("outputStyle") == OUTPUT_STYLE_VALUE:
         del data["outputStyle"]

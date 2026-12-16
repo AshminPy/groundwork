@@ -4,11 +4,16 @@ settings file, without touching anything else the user has configured.
 
 Idempotent: safe to run repeatedly (on install, update, or re-run). Never overwrites
 the file wholesale — only adds/updates the specific keys Groundwork owns:
-  - hooks: Groundwork hooks are registered by the Groundwork plugin (hooks/hooks.json, staged into
-    <config dir>/groundwork/plugin/), never in settings.json. Every Groundwork hook entry found in settings.json,
-    whatever interpreter, prefix or event it was written with, is removed, so a hook never runs twice (a plugin's
-    copy of a handler and a settings copy both run). `--print-plugin-hooks` prints the plugin's hooks.json, built
-    from desired_hooks(); tests/test_hook_health.py checks the committed file matches.
+  - hooks.PreToolUse / hooks.Stop / hooks.SessionStart / hooks.PostToolUse /
+    hooks.PostToolUseFailure / hooks.UserPromptSubmit:
+    appends Groundwork's fifteen hook entries (seven hook scripts;
+    groundwork_telemetry.py is registered three times — Stop for its per-turn
+    record, PostToolUse/PostToolUseFailure for its per-tool-call record —
+    groundwork_task_gate.py four times, see TASK_GATE_EVENTS,
+    groundwork_reply_check.py twice, see REPLY_CHECK_EVENTS, and
+    groundwork_brief.py three times, see BRIEF_EVENTS) if not already
+    present (matched by command string, so re-running never duplicates). A task-gate
+    entry left by an older install under an event no longer listed is removed.
   - permissions.deny: adds Groundwork's destructive-command deny patterns, skipping
     any already present.
   - env.GATEGUARD_EXEMPT_GLOBS / env.NODE_USE_SYSTEM_CA: set only if the user hasn't
@@ -16,8 +21,9 @@ the file wholesale — only adds/updates the specific keys Groundwork owns:
   - env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: ONLY with --agent-teams, and only if
     the key is absent (Agent Teams are experimental and change how ordinary
     delegation behaves — see docs/en/agent-teams — so they are opt-in, never silent).
-  - statusLine: set to Groundwork's statusline script (pinned interpreter, active config directory) ONLY if the
-    key is entirely absent or still holds an earlier Groundwork value — a user's own statusLine is never replaced.
+  - pluginConfigs["ecc@ecc"].options.hook_profile: set to "standard" only if unset.
+  - statusLine: set to Groundwork's statusline script ONLY if the key is entirely
+    absent — a user's own configured statusLine is never touched or replaced.
   - outputStyle: set to the built-in "Concise" style ONLY if the key is entirely
     absent — a user's own configured outputStyle (any value) is never touched.
 
@@ -32,8 +38,7 @@ unmerge_settings.py only removes outputStyle when this sidecar confirms Groundwo
 AND the current value still matches — never from value-equality alone. This is not a
 general settings-ownership framework: it exists for this one collision-prone key.
 
-Usage: python3 merge_settings.py [--agent-teams] [--profile NAME] [path to settings.json]
-       python3 merge_settings.py --print-plugin-hooks
+Usage: python3 merge_settings.py [--agent-teams] [path to settings.json]
        (default path: ~/.claude/settings.json)
 """
 from __future__ import annotations
@@ -66,70 +71,48 @@ def config_prefix() -> str:
 
 PY = shlex.quote(hook_python())
 P = config_prefix()
-# Plugin hook commands. The plugin is staged at <config dir>/groundwork/plugin/; hook scripts are installed to
-# <config dir>/hooks/ and started by groundwork_run.sh with the interpreter pinned in <config dir>/groundwork/PYTHON.
-RUN = '"${CLAUDE_PLUGIN_ROOT}/hooks/groundwork_run.sh"'
-
-
-def hook_path(name: str) -> str:
-    return f'"${{CLAUDE_PLUGIN_ROOT}}/../../hooks/{name}"'
-
-
 # The mandatory controls run through groundwork_guard.py, which blocks when a control prints output that is not a
 # JSON object (onFailure "block" does not cover malformed output with exit 0, and does not apply on Stop).
-GUARD = f"{RUN} {hook_path('groundwork_guard.py')}"
-PUSH_CMD = f"{GUARD} {hook_path('block_protected_push.py')}"
+GUARD = f"{PY} {P}/hooks/groundwork_guard.py"
+PUSH_CMD = f"{GUARD} {P}/hooks/block_protected_push.py"
 # The Stop review gate cannot use onFailure (Claude Code ignores it on Stop), so a hook that fails to run is turned
 # into a block decision by the shell.
 REVIEW_FALLBACK = (" || { rc=$?; printf '{\"decision\":\"block\",\"reason\":\"Groundwork review gate "
                    "(require_material_review.py) failed to run (exit %s), so finishing is blocked. Run groundwork "
                    "doctor and fix the hook, then finish.\"}\\n' \"$rc\"; }")
-REVIEW_CMD = f"{GUARD} --stop {hook_path('require_material_review.py')}{REVIEW_FALLBACK}"
-SNAPSHOT_CMD = f"{RUN} {hook_path('groundwork_session_snapshot.py')}"
-HEALTH_CMD = f"{RUN} {hook_path('groundwork_health.py')} --session-start"
-TELEMETRY_CMD = f"{RUN} {hook_path('groundwork_telemetry.py')}"
-# Task tracking (openspec/changes/add-task-lifecycle-gate/, m2-authority-state-enforcement-planning/): one script.
-# UserPromptSubmit records the task; PreToolUse asks the owner before a sensitive action and checks plan approval
-# and pull-request routes (matcher "" so a new tool cannot slip past); PostToolUse and PostToolUseFailure record
-# evidence, plan approval (ExitPlanMode) and reviewer hand-back (SubagentHandback) through the same "" matcher;
-# SubagentStart binds a subagent to its task, SubagentStop captures its report; TaskCompleted checks native
-# `<KEY>: <checkpoint>` items against the ledger. Older installs also registered UserPromptExpansion; merge removes it.
-TASK_GATE_CMD = f"{RUN} {hook_path('groundwork_task_gate.py')}"
-TASK_GATE_GUARDED_CMD = f"{GUARD} {hook_path('groundwork_task_gate.py')}"  # its PreToolUse entry
+REVIEW_CMD = f"{GUARD} --stop {P}/hooks/require_material_review.py{REVIEW_FALLBACK}"
+SNAPSHOT_CMD = f"{PY} {P}/hooks/groundwork_session_snapshot.py"
+HEALTH_CMD = f"{PY} {P}/hooks/groundwork_health.py --session-start"
+TELEMETRY_CMD = f"{PY} {P}/hooks/groundwork_telemetry.py"
+# Task tracking (openspec/changes/add-task-lifecycle-gate/): one script on four events. UserPromptSubmit records the
+# task; PreToolUse asks the owner before a sensitive action (matcher "" so a new tool cannot slip past); PostToolUse
+# and PostToolUseFailure record evidence. Older installs also registered UserPromptExpansion; merge removes it.
+TASK_GATE_CMD = f"{PY} {P}/hooks/groundwork_task_gate.py"
+TASK_GATE_GUARDED_CMD = f"{GUARD} {P}/hooks/groundwork_task_gate.py"  # its PreToolUse entry
 TASK_GATE_EVENTS = (  # (event, matcher, timeout seconds, status message)
     ("UserPromptSubmit", None, 30, "Groundwork task intake..."),
     ("PreToolUse", "", 10, "Groundwork authorization check..."),
     ("PostToolUse", "", 20, "Groundwork task evidence..."),
     ("PostToolUseFailure", "Bash", 20, "Groundwork task evidence..."),
-    ("PermissionRequest", "", 10, "Groundwork waiting prompt..."),
-    ("PermissionDenied", "", 10, "Groundwork denied prompt..."),
-    ("SubagentStart", None, 10, "Groundwork agent binding..."),
-    ("SubagentStop", None, 20, "Groundwork review capture..."),
-    ("TaskCompleted", None, 10, "Groundwork checkpoint check..."),
 )
 RETIRED_TASK_GATE_EVENTS = ("UserPromptExpansion",)
-# Reply format check (feature 6 of openspec/changes/core-evidence-continuity): no longer registered. It enforced the
-# 2.x output contract, which the GW-3.0 core instruction replaces; earlier entries are removed from settings.json.
-REPLY_CHECK_CMD = f"{RUN} {hook_path('groundwork_reply_check.py')}"
+# Reply format check (feature 6 of openspec/changes/core-evidence-continuity): a format reminder at prompt time and
+# a once-only check of the final reply at Stop.
+REPLY_CHECK_CMD = f"{PY} {P}/hooks/groundwork_reply_check.py"
 REPLY_CHECK_EVENTS = (  # (event, timeout seconds, status message)
     ("UserPromptSubmit", 5, "Groundwork reply format reminder..."),
     ("Stop", 10, "Checking Groundwork reply format..."),
 )
 # Per-task brief (feature 3 of openspec/changes/core-evidence-continuity): reload at session start, snapshot before
 # compaction and after tool-using turns, and one request per session for Goal/Next step.
-BRIEF_CMD = f"{RUN} {hook_path('groundwork_brief.py')}"
+BRIEF_CMD = f"{PY} {P}/hooks/groundwork_brief.py"
 BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("SessionStart", 10, "Loading Groundwork task brief..."),
     ("PreCompact", 10, "Saving Groundwork task brief..."),
     ("Stop", 10, "Updating Groundwork task brief..."),
 )
-STATUSLINE_CMD = f"{PY} {P}/groundwork/bin/groundwork_statusline.py"
+STATUSLINE_CMD = "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"
 STATUSLINE_VALUE = {"type": "command", "command": STATUSLINE_CMD}
-# The value earlier installs wrote for every profile (M0 limitation L7); merge upgrades it, unmerge removes it.
-LEGACY_STATUSLINE_VALUE = {"type": "command", "command": "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"}
-# The plugin and its local marketplace, as .claude-plugin/plugin.json and marketplace.json name them.
-PLUGIN_ID = "groundwork@groundwork"
-MARKETPLACE_NAME = "groundwork"
 # Built-in Claude Code output style (code.claude.com/docs/en/output-styles) that leads with the
 # result and drops preamble/narration/recaps, while keeping full detail for anything needed to act
 # safely (errors, failing tests, security warnings, destructive-action confirmations). Case-sensitive.
@@ -156,15 +139,6 @@ GROUNDWORK_ENV_DEFAULTS = {
 }
 
 AGENT_TEAMS_ENV = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
-def live_claude_md_exclude() -> str | None:
-    """For an install into a config directory other than ~/.claude: the absolute path of the default profile's
-    CLAUDE.md, which Claude Code would otherwise load as project instructions for any cwd under $HOME (M2 design
-    decision 9). None for the default profile."""
-    if config_prefix() == "~/.claude":
-        return None
-    return os.path.join(os.path.realpath(os.path.expanduser("~")), ".claude", "CLAUDE.md")
-
-
 PROFILE_ENV = "GROUNDWORK_PROFILE"  # machine-specific label recorded by telemetry; set via --profile, never shipped
 
 
@@ -273,7 +247,7 @@ def groundwork_script(command) -> str | None:
 
 
 def desired_hooks() -> list:
-    """Every Groundwork plugin hook entry: (event, matcher, command, status message, timeout, onFailure). The PreToolUse
+    """Every Groundwork hook entry: (event, matcher, command, status message, timeout, onFailure). The PreToolUse
     entries of the mandatory controls carry onFailure "block" and run through groundwork_guard.py: a control that
     cannot start, crashes, times out or prints output that is not a JSON object blocks the tool call."""
     out = [
@@ -291,6 +265,8 @@ def desired_hooks() -> list:
             out.append((event, matcher, TASK_GATE_GUARDED_CMD, message, timeout, "block"))
         else:
             out.append((event, matcher, TASK_GATE_CMD, message, timeout, None))
+    for event, timeout, message in REPLY_CHECK_EVENTS:
+        out.append((event, None, REPLY_CHECK_CMD, message, timeout, None))
     for event, timeout, message in BRIEF_EVENTS:
         out.append((event, None, BRIEF_CMD, message, timeout, None))
     return out
@@ -302,8 +278,6 @@ def has_entry(entries: list, command: str, on_failure: str | None) -> bool:
 
 
 PROFILE_OPT: dict = {"value": None}
-NOTES_OPT: dict = {"value": None}
-NOTES_ENV = ("GROUNDWORK_NOTE_VAULTS", "GROUNDWORK_NOTE_VAULT_MAP")
 
 
 def parse_args(argv: list[str]) -> tuple[bool, Path]:
@@ -315,8 +289,6 @@ def parse_args(argv: list[str]) -> tuple[bool, Path]:
             agent_teams = True
         elif arg == "--profile":
             PROFILE_OPT["value"] = next(it, None) or ""
-        elif arg == "--notes-folder":
-            NOTES_OPT["value"] = next(it, None) or ""
         elif arg.startswith("-"):
             raise SystemExit(f"unknown option: {arg}")
         elif path is not None:
@@ -328,36 +300,38 @@ def parse_args(argv: list[str]) -> tuple[bool, Path]:
     return agent_teams, path
 
 
-def merge(data: dict, agent_teams: bool = False, profile: str | None = None, notes: str | None = None) -> list[str]:
+def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> list[str]:
     """Apply Groundwork's additive merge to a settings dict in place; return the change list."""
     changed = []
-    if notes and not any(data.get("env", {}).get(k) for k in NOTES_ENV):  # never over the owner's own folders
-        data.setdefault("env", {}).update(zip(NOTES_ENV, (f"notes={notes}", "*=notes")))
-        changed.append(f"env.{NOTES_ENV[0]}=notes={notes}")
     if profile:
         env0 = data.setdefault("env", {})
         if env0.get(PROFILE_ENV) != profile:
             env0[PROFILE_ENV] = profile
             changed.append(f"env.{PROFILE_ENV}={profile}")
 
-    # Groundwork hooks come from the plugin; any Groundwork entry in settings.json would run a second time.
-    hooks = data.get("hooks")
-    if isinstance(hooks, dict):
-        for event in list(hooks):
-            groups = hooks.get(event)
-            if not isinstance(groups, list):
-                continue
-            for group in groups:
-                for h in list(group.get("hooks", [])) if isinstance(group, dict) else []:
-                    script = groundwork_script(h.get("command")) if isinstance(h, dict) else None
-                    if script:
-                        group["hooks"].remove(h)
-                        changed.append(f"hooks.{event}: removed {script} entry (the Groundwork plugin registers it)")
-            hooks[event] = [g for g in groups if not isinstance(g, dict) or g.get("hooks")]
-            if not hooks[event]:
-                del hooks[event]
-        if not hooks:
-            del data["hooks"]
+    hooks = data.setdefault("hooks", {})
+    wanted = desired_hooks()
+    keep = {(event, cmd, of) for event, _m, cmd, _msg, _t, of in wanted}
+    # Groundwork entries that differ from the current ones (an earlier interpreter, config prefix, event or failure
+    # rule) are replaced, so an upgrade never leaves a hook that runs under bare `python3` or fails open.
+    for event in list(hooks):
+        groups = hooks.get(event)
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            for h in list(group.get("hooks", [])):
+                script = groundwork_script(h.get("command"))
+                if script and (event, h.get("command"), h.get("onFailure")) not in keep:
+                    group["hooks"].remove(h)
+                    changed.append(f"hooks.{event}: replaced earlier {script} entry")
+        hooks[event] = [g for g in groups if g.get("hooks")]
+        if not hooks[event]:
+            del hooks[event]
+    for event, matcher, cmd, message, timeout, on_failure in wanted:
+        groups = hooks.setdefault(event, [])
+        if not has_entry(groups, cmd, on_failure):
+            groups.append(hook_entry(cmd, message, matcher=matcher, timeout=timeout, on_failure=on_failure))
+            changed.append(f"hooks.{event}: {groundwork_script(cmd)}")
 
     permissions = data.setdefault("permissions", {})
     deny = permissions.setdefault("deny", [])
@@ -375,8 +349,12 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None, not
         env[AGENT_TEAMS_ENV] = "1"
         changed.append(f"env.{AGENT_TEAMS_ENV}=1 (opt-in)")
 
-    if data.get("statusLine") == LEGACY_STATUSLINE_VALUE and STATUSLINE_VALUE != LEGACY_STATUSLINE_VALUE:
-        del data["statusLine"]
+    plugin_configs = data.setdefault("pluginConfigs", {})
+    ecc_config = plugin_configs.setdefault("ecc@ecc", {}).setdefault("options", {})
+    if "hook_profile" not in ecc_config:
+        ecc_config["hook_profile"] = "standard"
+        changed.append("pluginConfigs['ecc@ecc'].options.hook_profile=standard")
+
     if "statusLine" not in data:
         data["statusLine"] = dict(STATUSLINE_VALUE)
         changed.append(f"statusLine={STATUSLINE_CMD}")
@@ -385,34 +363,10 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None, not
         data["outputStyle"] = OUTPUT_STYLE_VALUE
         changed.append(f"outputStyle={OUTPUT_STYLE_VALUE}")
 
-    exclude = live_claude_md_exclude()
-    if exclude:
-        excludes = data.setdefault("claudeMdExcludes", [])
-        if isinstance(excludes, list) and exclude not in excludes:
-            excludes.append(exclude)
-            changed.append(f"claudeMdExcludes: {exclude}")
-
     return changed
 
 
-# The plugin's Mod modules (hooks/hooks.json "modules"): the read-only task workflow pane.
-PLUGIN_MODULES = ("./groundwork_mod.tsx",)
-
-
-def plugin_hooks() -> dict:
-    """The plugin's hooks/hooks.json document: one group per entry, in desired_hooks() order."""
-    events: dict = {}
-    for event, matcher, cmd, message, timeout, on_failure in desired_hooks():
-        events.setdefault(event, []).append(hook_entry(cmd, message, matcher=matcher, timeout=timeout,
-                                                       on_failure=on_failure))
-    return {"description": "Groundwork hooks. Generated by scripts/merge_settings.py --print-plugin-hooks; "
-                           "do not edit by hand.", "hooks": events, "modules": list(PLUGIN_MODULES)}
-
-
 def main() -> None:
-    if sys.argv[1:] == ["--print-plugin-hooks"]:
-        print(json.dumps(plugin_hooks(), indent=2))
-        return
     agent_teams, path = parse_args(sys.argv[1:])
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -422,7 +376,7 @@ def main() -> None:
         if text:
             data = json.loads(text)
 
-    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"], notes=NOTES_OPT["value"])
+    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"])
     write_atomic(path, json.dumps(data, indent=2) + "\n")
 
     if any(c.startswith("outputStyle=") for c in changed):

@@ -31,8 +31,7 @@ def main(argv: list[str]) -> int:
     control = args[0]
     name = os.path.basename(control)
     try:
-        env = {k: v for k, v in os.environ.items() if k != "GROUNDWORK_GUARD_ACK"}
-        proc = subprocess.run([sys.executable, control], stdin=sys.stdin, stdout=subprocess.PIPE, env=env)
+        proc = subprocess.run([sys.executable, control], stdin=sys.stdin, stdout=subprocess.PIPE)
     except OSError as exc:
         print(f"Groundwork control {name} could not start ({exc}); the tool call is blocked.", file=sys.stderr)
         return 2
@@ -57,18 +56,5 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-def acknowledge() -> None:
-    """Write the launcher's one-time token back, proving that Python ran this guard to a decision."""
-    path, _, token = os.environ.get("GROUNDWORK_GUARD_ACK", "").rpartition(":")
-    if path and token:
-        try:
-            with open(path, "w") as fh:
-                fh.write(token)
-        except OSError:
-            pass
-
-
 if __name__ == "__main__":
-    code = main(sys.argv)
-    acknowledge()
-    sys.exit(code)
+    sys.exit(main(sys.argv))
