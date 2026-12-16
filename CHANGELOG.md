@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- New, optional: the `pr-feedback` workflow (`hooks/groundwork_workflows.py`, `groundwork workflow …`,
+  [docs/WORKFLOWS.md](docs/WORKFLOWS.md)). One batch of feedback on your own open PR becomes one ledger task:
+  identity, repository, branch, head and items are verified just in time; one non-terminal workflow per PR; bodies
+  are printed only by `context` and never stored; replies are posted only by `publish`, deduplicated by a marker and
+  reconciled before any retry. Off until configured in `groundwork/config.json`.
+- Permission change for everyone: direct GitHub writes through `gh` (`gh pr comment|review|merge|close|ready|…`,
+  `gh issue comment|close|…`, `gh api` with a non-GET method, fields or `--input`, graphql mutations) now ask the
+  owner. While a pr-feedback workflow is active in the repository they are denied, `git push` asks, and
+  `groundwork workflow publish` asks with the reply count.
+
 Groundwork 2.6 reliability baseline (OpenSpec change `fix-2-6-hook-health`). The version number and release form are not decided yet.
 
 - Fix: hooks and the `groundwork` CLI crashed at import under Python 3.9, the `python3` the desktop app finds first on macOS. The task gate then exited 0, so it applied no gate. Every hook and script now loads under 3.9.

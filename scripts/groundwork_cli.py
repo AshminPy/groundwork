@@ -67,6 +67,9 @@ INSTALLED_COPILOT_PY = CLAUDE_DIR / "groundwork" / "bin" / "groundwork_copilot.p
 # `task` is the same kind of pass-through to the task ledger (openspec/changes/add-task-lifecycle-gate/). It lives in
 # hooks/ because the task gate hook imports it as a sibling module; one installed copy serves both.
 INSTALLED_TASKS_PY = CLAUDE_DIR / "hooks" / "groundwork_tasks.py"
+# `workflow` is the same kind of pass-through to the optional workflows module (docs/WORKFLOWS.md), a sibling of the
+# task ledger in hooks/ because the task gate imports it too.
+INSTALLED_WORKFLOWS_PY = CLAUDE_DIR / "hooks" / "groundwork_workflows.py"
 
 
 def _read_version() -> str | None:
@@ -179,6 +182,15 @@ def cmd_task(extra_argv: list[str]) -> int:
     return result.returncode
 
 
+def cmd_workflow(extra_argv: list[str]) -> int:
+    if not INSTALLED_WORKFLOWS_PY.exists():
+        print(f"workflow: {INSTALLED_WORKFLOWS_PY} not found — is Groundwork installed? "
+              "(re-run install.sh, or run hooks/groundwork_workflows.py directly from a repo clone)", file=sys.stderr)
+        return 1
+    result = subprocess.run([sys.executable, str(INSTALLED_WORKFLOWS_PY), *extra_argv])
+    return result.returncode
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="groundwork",
@@ -238,6 +250,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="engineering task tracking: list/show/complete/cancel/block (see 'groundwork task --help')",
         add_help=False,
     )
+    sub.add_parser(
+        "workflow",
+        help="optional workflows (pr-feedback): discover/start/status/list/publish (see 'groundwork workflow --help')",
+        add_help=False,
+    )
     return parser
 
 
@@ -261,6 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_copilot(argv[1:])
     if argv and argv[0] == "task":
         return cmd_task(argv[1:])
+    if argv and argv[0] == "workflow":
+        return cmd_workflow(argv[1:])
     if argv and argv[0] == "usage":
         return cmd_usage(argv[1:])
     parser = build_parser()
