@@ -308,6 +308,17 @@ def all_workflows() -> list[tuple[str, dict]]:
     return out
 
 
+def unreadable_reservations() -> list[str]:
+    """Ledgers whose marker says a workflow is active but where no readable active workflow exists."""
+    out = []
+    for root in gt._all_roots():
+        if not (gt.ledger_dir(root) / ACTIVE_MARKER).exists():
+            continue
+        if not any(isinstance(t.get("workflow"), dict) and is_active(t["workflow"]) for t in gt.load_tasks(root)):
+            out.append(root)
+    return out
+
+
 def is_active(wf: dict) -> bool:
     return wf.get("state") not in TERMINAL
 
@@ -531,6 +542,10 @@ def start(req) -> dict:
                       "evidence": "", "reply": "none", "reply_id": None, "draft": None, "changed": False,
                       "gone": False})
     with global_lock():
+        unreadable = unreadable_reservations()
+        if unreadable:
+            raise Reject("ledger_unreadable", f"The task ledger of {unreadable[0]} marks an active workflow that cannot be "
+                         "read; repair or remove that workflow record before starting another.")
         others = [(r, t) for r, t in all_workflows() if t["workflow"]["pr"].get("key") == pr["key"]]
         running = [t["key"] for r, t in others if is_active(t["workflow"])]
         if running:
@@ -804,6 +819,11 @@ def publish(wid: str, worktree: str | None = None) -> dict:
     else:
         _verify_remote(wf, {wf["head_sha"]})
 
+    fb = fetch_feedback(wf["pr"])
+    if fb["partial"]:
+        raise Reject("feedback_partial", f"The {', '.join(fb['partial'])} feedback list is longer than Groundwork "
+                     "reads, so an earlier reply could be missed; nothing was posted.")
+
     def begin(task, w):
         if fixes:
             w["publish"].update({"committed": True, "pushed": True, "commit": head})
@@ -812,7 +832,6 @@ def publish(wid: str, worktree: str | None = None) -> dict:
     t = mutate(root, t["key"], begin)
     wf = t["workflow"]
     pr = wf["pr"]
-    fb = fetch_feedback(pr)
     mine = [c for c in fb["lists"]["conversation"] + fb["lists"]["inline"] if own_reply(c, wf["account"])]
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wf["started"] / 1000))
     selected = {(i["kind"], i["id"]) for i in wf["items"]}

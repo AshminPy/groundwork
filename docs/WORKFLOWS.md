@@ -79,8 +79,8 @@ Start request (schema 1). Any other field is rejected; no paths other than the w
 (`not_found_on_github`), open (`pr_closed`), yours (`not_author`), not from a fork (`fork_unsupported`), head
 branch = worktree branch (`branch_mismatch`), head SHA = local HEAD = requested SHA (`head_mismatch`), each item
 exists on the PR (`item_not_found`), is not a workflow reply (`own_reply`), was not already processed at the same
-revision (`already_processed`), and no other non-terminal workflow holds this PR in any ledger (`already_running`,
-with `existing`).
+revision (`already_processed`), no ledger marks an active workflow it cannot read (`ledger_unreadable`), and no
+other non-terminal workflow holds this PR in any ledger (`already_running`, with `existing`).
 
 `launch` is `{"cwd", "argv": ["claude"], "name": "PR feedback <repo>#<n>", "task"}`. `task` is the first message
 for an interactive session: the exact commands, the untrusted-data rule and the order of work. It never contains
@@ -130,7 +130,8 @@ GitHub's `user.type`; a bot whose login starts with `copilot` is `copilot`. Bots
 
 - `publish` re-reads the account and the PR first. With a fix: the worktree is clean, local HEAD is a new commit,
   and the PR head on GitHub equals it (`not_pushed`, `head_moved` otherwise). Without a fix: the PR head is still
-  the one recorded at start.
+  the one recorded at start. A feedback list that reached the read limit stops it before any state change or
+  write (`feedback_partial`).
 - Fixed endpoints only: an inline item gets `POST repos/O/R/pulls/N/comments/<id>/replies`; a conversation or
   review-summary item gets `POST repos/O/R/issues/N/comments`, starting with the link to the original.
 - Every reply ends with `<!-- gw-workflow:<ID>:<kind>:<item id>:<run> -->`. `<run>` is 8 random hex characters per
