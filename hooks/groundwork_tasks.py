@@ -443,7 +443,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
     current = load_task(root, primary) if primary else None
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
-            and cls.get("action"):
+            and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         return _escalate(root, current, cls, text)
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
@@ -883,12 +883,14 @@ def completion_problems(root: str, task: dict, plan: dict | None = None, state: 
     return problems
 
 
-def complete(root: str, key: str) -> tuple[bool, str]:
+def complete(root: str, key: str, workflow: bool = False) -> tuple[bool, str]:
     task = load_task(root, key)
     if not task:
         return False, f"no task {key} in this repository's ledger"
     if not is_open(task):
         return False, f"{key} is already {task.get('state')}"
+    if task.get("workflow") and not workflow:
+        return False, f"{key} is a workflow task: finish it with `groundwork workflow finish {key}`"
     problems = completion_problems(root, task)
     if problems:
         update_task(root, key, lambda t: add_history(t, "completion-refused", f"{len(problems)} unmet condition(s)"))
@@ -911,12 +913,14 @@ def complete(root: str, key: str) -> tuple[bool, str]:
     return True, "\n".join(lines)
 
 
-def cancel(root: str, key: str) -> tuple[bool, str]:
+def cancel(root: str, key: str, workflow: bool = False) -> tuple[bool, str]:
     task = load_task(root, key)
     if not task:
         return False, f"no task {key} in this repository's ledger"
     if not is_open(task):
         return False, f"{key} is already {task.get('state')}"
+    if task.get("workflow") and not workflow:
+        return False, f"{key} is a workflow task: cancel it with `groundwork workflow cancel {key}`"
 
     def apply(t):
         t["state"] = CANCELLED
@@ -947,6 +951,8 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
         return "none"
     if task.get("blockers"):
         return f"blocked: {clip(task['blockers'][-1].get('reason'), 160)}"
+    if task.get("workflow"):
+        return f"continue the workflow; status: groundwork workflow status {key}"
     if task.get("tier") != MATERIAL:
         return f"implement and test; then: {task_cli()} complete {key}"
     plan = plan or read_plan(root, task)
