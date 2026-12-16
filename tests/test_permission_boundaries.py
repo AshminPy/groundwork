@@ -129,7 +129,9 @@ GH_WRITES = ["gh pr comment 5 -b hi", "gh pr review 5 --approve", "gh pr merge 5
 GH_READS = ["gh pr view 5", "gh pr list", "gh pr diff 5", "gh pr checks 5", "gh pr status",
             "gh api repos/acme/app/pulls/5", "gh api -X GET repos/acme/app/issues/5/comments -f per_page=100",
             "gh api graphql -f query='query { viewer { login } }'", "gh pr create --draft -t t -b b"]
-WORKFLOW_TABLE = ([(c, "ask", "deny") for c in GH_WRITES] + [(c, "allow", "allow") for c in GH_READS] + [
+# (command, with no workflow, with an active workflow). With no workflow every decision is the one Groundwork made
+# before workflows existed (GitHub writes are allowed); only `workflow publish` is new and asks.
+WORKFLOW_TABLE = ([(c, "allow", "deny") for c in GH_WRITES] + [(c, "allow", "allow") for c in GH_READS] + [
     ("git push origin feature/x", "allow", "ask"),
     ("git push -u origin HEAD", "allow", "ask"),
     ("groundwork workflow publish GW-1 --json", "ask", "ask"),
@@ -139,14 +141,15 @@ WORKFLOW_TABLE = ([(c, "ask", "deny") for c in GH_WRITES] + [(c, "allow", "allow
     ("groundwork workflow status GW-1 --json", "allow", "allow"),
     ("groundwork workflow context GW-1 --json", "allow", "allow"),
     ("gh pr comment 5 -b 'unterminated", "ask", "ask"),
-] + [(c, "ask", "deny") for c in (  # compound commands: a GitHub write in any part, in either order
+] + [(c, "allow", "deny") for c in (  # compound commands: a GitHub write in any part, in either order
     "git push origin feature/x && gh pr merge 5", "gh pr merge 5 && git push origin feature/x",
-    "groundwork workflow publish GW-1 && gh pr merge 5", "gh pr merge 5; groundwork workflow publish GW-1",
-    "groundwork workflow publish GW-1; gh api -X DELETE repos/acme/app/pulls/comments/1",
     "git push origin feature/x || gh pr close 5", "git push origin feature/x | gh pr comment 5 -b x",
-    "sudo ls; gh pr merge 5", "echo $(git push origin feature/x) $(gh pr close 5)",
-    "sh -c 'git push origin feature/x && gh pr merge 5'", "sh -c 'gh pr merge 5; git push origin feature/x'",
-    "bash -c 'groundwork workflow publish GW-1 | gh api -X DELETE repos/acme/app/issues/comments/1'")] + [
+    "echo $(git push origin feature/x) $(gh pr close 5)",
+    "sh -c 'git push origin feature/x && gh pr merge 5'", "sh -c 'gh pr merge 5; git push origin feature/x'")] + [
+    (c, "ask", "deny") for c in (  # ... where another part asks with no workflow (publish, sudo)
+        "groundwork workflow publish GW-1 && gh pr merge 5", "gh pr merge 5; groundwork workflow publish GW-1",
+        "groundwork workflow publish GW-1; gh api -X DELETE repos/acme/app/pulls/comments/1", "sudo ls; gh pr merge 5",
+        "bash -c 'groundwork workflow publish GW-1 | gh api -X DELETE repos/acme/app/issues/comments/1'")] + [
     (c, "ask", "ask") for c in (  # publish spellings with interpreter options, -c strings and modules
         "python3 -X utf8 /x/groundwork_workflows.py publish GW-1", "python3 -W ignore /x/groundwork_workflows.py publish GW-1",
         "python3 -c \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
@@ -236,6 +239,11 @@ def test_workflow_enforcement() -> None:
         r = subprocess.run(["python3", str(broken / "groundwork_task_gate.py")], input=json.dumps(payload),
                            capture_output=True, text=True, timeout=30, env=env)
         check("unreadable workflows module + ledger marker -> gh write denied", '"deny"' in r.stdout, r.stdout)
+        r = subprocess.run(["python3", str(broken / "groundwork_task_gate.py")],
+                           input=json.dumps(dict(payload, cwd=str(repos["none"]))), capture_output=True, text=True,
+                           timeout=30, env=env)
+        check("unreadable workflows module, no marker -> gh write allowed as before workflows", not r.stdout.strip(),
+              r.stdout)
         # A corrupt workflow record with the ledger marker present: still active (deny / ask), never released.
         next(p for p in (tmp / "cfg").rglob("GW-1.json")).write_text("{ truncated")
         for cmd, want in (("gh pr comment 5 -b hi", "deny"), ("git push origin feature/x", "ask"),

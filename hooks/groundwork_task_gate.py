@@ -779,8 +779,6 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     argv = unwrapped
     if not argv:
         return None
-    if gh_write:
-        return gh_write
     publish_id = _workflow_publish(argv)
     if publish_id:
         target = gwf.publish_target(publish_id, cwd) if gwf else f"the replies of workflow {publish_id[:20]}"
@@ -1529,12 +1527,20 @@ def _check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
     check_pr_review(segs, cwd, transcript_path)
-    found = [(label, _target(_argv, cwd)) for _s, _argv, label in checked_segments(segs, cwd) if label]
-    label = embedded_sensitive(cmd, segs, cwd)  # a hard deny in any part raises before anything asks
-    if label:
-        found.append((label, f"the working directory {cwd}"))
-    if found:
-        ask(f"{found[0][0]}.", found[0][1])
+    if _ACTIVE is None:
+        for _s, _argv, label in checked_segments(segs, cwd):
+            if label:
+                ask(f"{label}.", _target(_argv, cwd))
+        label = embedded_sensitive(cmd, segs, cwd)
+        if label:
+            ask(f"{label}.", f"the working directory {cwd}")
+    else:  # every part is checked first, so a GitHub write in any part is denied before anything asks
+        found = [(label, _target(_argv, cwd)) for _s, _argv, label in checked_segments(segs, cwd) if label]
+        label = embedded_sensitive(cmd, segs, cwd)
+        if label:
+            found.append((label, f"the working directory {cwd}"))
+        if found:
+            ask(f"{found[0][0]}.", found[0][1])
     if _touches_protected(segs, cmd, cwd):
         ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.", str(gt.claude_dir()))
 

@@ -7,10 +7,10 @@
   identity, repository, branch, head and items are verified just in time; one non-terminal workflow per PR; bodies
   are printed only by `context` and never stored; replies are posted only by `publish`, deduplicated by a marker and
   reconciled before any retry. Off until configured in `groundwork/config.json`.
-- Permission change for everyone: direct GitHub writes through `gh` (`gh pr comment|review|merge|close|ready|…`,
-  `gh issue comment|close|…`, `gh api` with a non-GET method, fields or `--input`, graphql mutations) now ask the
-  owner. While a pr-feedback workflow is active in the repository they are denied, `git push` asks, and
-  `groundwork workflow publish` asks with the reply count.
+- Workflow-scoped permissions: nothing changes outside a pr-feedback workflow. While one is active in the
+  repository, direct GitHub writes through `gh` (`gh pr comment|review|merge|close|ready|…`, `gh issue comment|…`,
+  `gh api` with a non-GET method, fields or `--input`, graphql mutations) are denied and `git push` asks.
+  `groundwork workflow publish` always asks, with the reply count; concurrent publishes of one workflow are refused.
 
 ## 2.8.1 — 2026-12-17
 

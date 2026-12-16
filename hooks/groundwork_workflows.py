@@ -299,6 +299,24 @@ def global_lock():
         fh.close()
 
 
+@contextlib.contextmanager
+def publish_lock(root: str, key: str):
+    """Exclusive, non-blocking: a second publish of the same workflow is refused while one runs."""
+    d = gt.ledger_dir(root)
+    d.mkdir(parents=True, exist_ok=True)
+    fh = open(d / f".publish-{key}.lock", "a")
+    try:
+        if fcntl:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Reject("publish_in_progress", f"Another publish of {key} is running; nothing was posted. "
+                             "Wait for it to finish, then check status.") from None
+        yield
+    finally:
+        fh.close()
+
+
 def all_workflows() -> list[tuple[str, dict]]:
     out = []
     for root in gt._all_roots():
@@ -798,6 +816,14 @@ def record(wid: str, item: str, outcome: str, evidence: str | None, reply_file: 
 
 def publish(wid: str, worktree: str | None = None) -> dict:
     root, t = find(wid, worktree)
+    with publish_lock(root, t["key"]):
+        t = gt.load_task(root, t["key"])  # re-read: another publish may have finished while this one waited
+        if not t or not isinstance(t.get("workflow"), dict):
+            raise Reject("not_found", f"No readable workflow {wid[:20]}.")
+        return _publish(root, t)
+
+
+def _publish(root: str, t: dict) -> dict:
     wf = _require_active(t)
     if wf["state"] not in ("awaiting_approval", "partial", "publishing") or (
             wf["state"] == "awaiting_approval" and wf["publish"].get("awaiting") is None):
