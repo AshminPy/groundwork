@@ -698,12 +698,25 @@ def _workflow_publish(argv: list[str]) -> str | None:
     if not argv:
         return None
     name, rest = os.path.basename(argv[0]), argv[1:]
+    program = name
     if name.startswith("python"):
-        script = next((a for a in rest if not a.startswith("-")), "")
-        rest = rest[rest.index(script) + 1:] if script else []
-        name = os.path.basename(script)
-        if name == "groundwork_workflows" and "-m" in argv:
-            name = "groundwork_workflows.py"
+        script, i = "", 0
+        while i < len(rest):
+            a = rest[i]
+            if a in ("-X", "-W", "--check-hash-based-pycs"):
+                i += 2
+                continue
+            if a.startswith("-") and not a.startswith("--") and a[-1:] in ("c", "m") and len(a) > 1:
+                script = ("-m:" if a.endswith("m") else "-c:") + (rest[i + 1] if i + 1 < len(rest) else "")
+                i += 2
+                break
+            if a == "-" or not a.startswith("-"):
+                script, i = a, i + 1
+                break
+            i += 1
+        rest = rest[i:]
+        name = "groundwork_workflows.py" if script == "-m:groundwork_workflows" else \
+            "groundwork_cli.py" if script == "-m:groundwork_cli" else os.path.basename(script)
         if name == "groundwork_workflows.py":
             words = [w for w in rest if not w.startswith("-")]
             return (words[1] if len(words) > 1 else "?") if words[:1] == ["publish"] else None
@@ -711,6 +724,11 @@ def _workflow_publish(argv: list[str]) -> str | None:
         words = [w for w in rest if not w.startswith("-")]
         if words[:2] == ["workflow", "publish"]:
             return words[2] if len(words) > 2 else "?"
+        return None
+    if program.startswith("python") or (name in SHELLS and _shell_invocation(rest)[0] != "c") or name == "xargs":
+        text = " ".join(argv)
+        if "publish" in text and re.search(r"groundwork(?:_workflows|_cli)?\b", text):
+            return "?"  # names the workflow CLI and publish in a form that cannot be checked: ask
     return None
 
 
@@ -1080,10 +1098,12 @@ def command_sensitive(cmd: str, cwd: str, depth: int = 0, base: str | None = Non
     segs = split_segments(cmd)
     if segs is None:
         return "a command Groundwork could not parse"
+    first = None
     for _s, _argv, label in checked_segments(segs, cwd, depth, base):
-        if label:
+        if label and _ACTIVE is None:
             return label
-    return embedded_sensitive(cmd, segs, cwd, depth)
+        first = first or label  # with an active workflow every part is checked, so a deny in a later part wins
+    return first or embedded_sensitive(cmd, segs, cwd, depth)
 
 
 # Programs that can create or replace a file other than through a shell redirect.
@@ -1144,9 +1164,12 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
     a sensitive command in a here-document fed to something that may run it (`bash /dev/stdin <<EOF`,
     `sudo -s <<EOF`, `while read c; do eval "$c"; done <<EOF`; found by independent review). A body that does not
     parse as commands is treated as text."""
+    first = None
     if _written_and_run(segs):
-        return "a script written and run in the same command (it cannot be checked before it runs; write it first, " \
-               "then run it in a separate command)"
+        first = "a script written and run in the same command (it cannot be checked before it runs; write it " \
+                "first, then run it in a separate command)"
+        if _ACTIVE is None:
+            return first
     subs = substitutions(cmd)
     if subs is None:
         return "an unclosed command substitution"
@@ -1155,7 +1178,9 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
     for body in subs:
         found = command_sensitive(body, cwd, depth + 1)
         if found:
-            return f"{found} (in a command substitution)"
+            if _ACTIVE is None:
+                return f"{found} (in a command substitution)"
+            first = first or f"{found} (in a command substitution)"
     bodies = heredoc_bodies(cmd)
     for s in segs:
         receiver = unwrap_run(s["argv"])
@@ -1170,8 +1195,10 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
                 if split_segments(part) is not None:
                     found = command_sensitive(part, cwd, depth + 1)
                     if found:
-                        return f"{found} (in a here-document)"
-    return None
+                        if _ACTIVE is None:
+                            return f"{found} (in a here-document)"
+                        first = first or f"{found} (in a here-document)"
+    return first
 
 
 def _norm_tokens(cmd: str) -> list[str] | None:
@@ -1443,11 +1470,12 @@ def _active_workflow(cwd: str) -> dict | None:
     try:
         if gwf is None:
             raise RuntimeError("workflows module unavailable")
-        return gwf.active_workflow(root)
+        found = gwf.active_workflow(root)
     except Exception:
-        if (gt.ledger_dir(root) / WORKFLOW_MARKER).exists():
-            return {"id": "(unreadable)", "repo": "this repository", "number": "?", "branch": None, "replies": 0}
-        return None
+        found = None
+    if found is None and (gt.ledger_dir(root) / WORKFLOW_MARKER).exists():
+        return {"id": "(unreadable)", "repo": "this repository", "number": "?", "branch": None, "replies": 0}
+    return found
 
 
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
@@ -1470,12 +1498,12 @@ def _check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
     check_pr_review(segs, cwd, transcript_path)
-    for _s, _argv, label in checked_segments(segs, cwd):
-        if label:
-            ask(f"{label}.", _target(_argv, cwd))
-    label = embedded_sensitive(cmd, segs, cwd)
+    found = [(label, _target(_argv, cwd)) for _s, _argv, label in checked_segments(segs, cwd) if label]
+    label = embedded_sensitive(cmd, segs, cwd)  # a hard deny in any part raises before anything asks
     if label:
-        ask(f"{label}.", f"the working directory {cwd}")
+        found.append((label, f"the working directory {cwd}"))
+    if found:
+        ask(f"{found[0][0]}.", found[0][1])
     if _touches_protected(segs, cmd, cwd):
         ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.", str(gt.claude_dir()))
 

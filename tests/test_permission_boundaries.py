@@ -139,7 +139,22 @@ WORKFLOW_TABLE = ([(c, "ask", "deny") for c in GH_WRITES] + [(c, "allow", "allow
     ("groundwork workflow status GW-1 --json", "allow", "allow"),
     ("groundwork workflow context GW-1 --json", "allow", "allow"),
     ("gh pr comment 5 -b 'unterminated", "ask", "ask"),
-])
+] + [(c, "ask", "deny") for c in (  # compound commands: a GitHub write in any part, in either order
+    "git push origin feature/x && gh pr merge 5", "gh pr merge 5 && git push origin feature/x",
+    "groundwork workflow publish GW-1 && gh pr merge 5", "gh pr merge 5; groundwork workflow publish GW-1",
+    "groundwork workflow publish GW-1; gh api -X DELETE repos/acme/app/pulls/comments/1",
+    "git push origin feature/x || gh pr close 5", "git push origin feature/x | gh pr comment 5 -b x",
+    "sudo ls; gh pr merge 5", "echo $(git push origin feature/x) $(gh pr close 5)",
+    "sh -c 'git push origin feature/x && gh pr merge 5'", "sh -c 'gh pr merge 5; git push origin feature/x'",
+    "bash -c 'groundwork workflow publish GW-1 | gh api -X DELETE repos/acme/app/issues/comments/1'")] + [
+    (c, "ask", "ask") for c in (  # publish spellings with interpreter options, -c strings and modules
+        "python3 -X utf8 /x/groundwork_workflows.py publish GW-1", "python3 -W ignore /x/groundwork_workflows.py publish GW-1",
+        "python3 -c \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
+        "python3 -I -m groundwork_workflows publish GW-1", "python3 /x/groundwork_cli.py workflow publish GW-1",
+        "bash run.sh groundwork workflow publish GW-1")] + [
+    (c, "allow", "allow") for c in ("python3 -X utf8 /x/groundwork_workflows.py status GW-1",
+                                    "python3 -W ignore /x/groundwork_workflows.py record GW-1 --item inline:7 "
+                                    "--outcome invalid")])
 
 
 def _record_active_workflow(cfg: Path, repo: Path) -> None:
@@ -214,6 +229,12 @@ def test_workflow_enforcement() -> None:
         r = subprocess.run(["python3", str(broken / "groundwork_task_gate.py")], input=json.dumps(payload),
                            capture_output=True, text=True, timeout=30, env=env)
         check("unreadable workflows module + ledger marker -> gh write denied", '"deny"' in r.stdout, r.stdout)
+        # A corrupt workflow record with the ledger marker present: still active (deny / ask), never released.
+        next(p for p in (tmp / "cfg").rglob("GW-1.json")).write_text("{ truncated")
+        for cmd, want in (("gh pr comment 5 -b hi", "deny"), ("git push origin feature/x", "ask"),
+                          ("gh pr merge 5 && echo ok", "deny")):
+            got = tier(repos["active"], env, "Bash", {"command": cmd})
+            check(f"corrupt workflow record + marker -> {want}: {cmd}", got == want, got)
         print("\n  command | no workflow | active workflow")
         for cmd, a, b in rows:
             print(f"  {cmd} | {a} | {b}")

@@ -661,6 +661,31 @@ def test_partial_resume_and_lost_reply() -> None:
     finish()
 
 
+def test_review_fixes() -> None:
+    print("review fixes: unreadable ledger blocks start; partial lists block publish before any state change")
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        fx.state["issue_comments"]["acme/app#5"] += [fx.comment(1000 + n, "dave", f"note {n}") for n in range(1000)]
+        fx.save()
+        _started(fx)
+        fx.wf("context", "GW-1")
+        fx.wf("record", "GW-1", "--item", "conversation:101", "--outcome", "invalid", "--evidence", "app.py:1",
+              "--reply-file", reply_file(fx, "Evidence."))
+        for item in ("conversation:102", "inline:201", "review:301"):
+            fx.wf("record", "GW-1", "--item", item, "--outcome", "informational")
+        fx.wf("stage", "GW-1", "awaiting_approval")
+        rc, out = fx.wf("publish", "GW-1")
+        rc, st = fx.wf("status", "GW-1")
+        check("publish with a partial feedback list -> feedback_partial, nothing posted, state unchanged",
+              out.get("code") == "feedback_partial" and fx.posts() == []
+              and st["workflow"]["state"] == "awaiting_approval", (out, st["workflow"]["state"]))
+        next((fx.cfg / "groundwork" / "tasks").rglob("GW-1.json")).write_text("{ truncated")
+        rc, out = fx.start(items=[{"kind": "conversation", "id": 101}])
+        check("start with a marker but an unreadable workflow record -> ledger_unreadable (reservation kept)",
+              rc == 2 and out.get("code") == "ledger_unreadable", out)
+    finish()
+
+
 def test_cli_pass_through() -> None:
     print("groundwork workflow: pass-through to the installed module")
     with tempfile.TemporaryDirectory() as d:
@@ -691,7 +716,7 @@ def test_cli_pass_through() -> None:
 if __name__ == "__main__":
     for test in (test_discover_and_config, test_start_rejections, test_start_projection_and_reservation,
                  test_concurrent_start, test_context_classify_and_finish_no_code, test_fix_publish_and_resume,
-                 test_partial_resume_and_lost_reply, test_cli_pass_through):
+                 test_partial_resume_and_lost_reply, test_review_fixes, test_cli_pass_through):
         try:
             test()
         except AssertionError:
