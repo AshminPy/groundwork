@@ -4,7 +4,8 @@
 Why a hook: the format lives in rules and playbooks, and nothing loads a playbook by itself, so
 replies drift (feature 6 of openspec/changes/core-evidence-continuity). Rules suggest; this checks.
 
-UserPromptSubmit: adds a short format reminder as context. When a deliberately conservative
+UserPromptSubmit: adds a short format reminder as context, and on every substantive prompt (not a slash command
+or a bare acknowledgement) an evidence-first line (rules/evidence-policy.md §0), whatever the routing. When a deliberately conservative
 keyword route picks exactly one task category, it also adds that playbook's "Output Format"
 section (read from <config>/groundwork/playbooks/). An ambiguous or unmatched prompt gets the
 reminder only, and a slash command gets nothing.
@@ -25,6 +26,10 @@ final reply (`last_assistant_message`) must have:
     that name. Absolute, `~/` and URL paths, and paths whose top directory is not in the repository,
     are not checked, so citations of other checkouts or illustrative paths never block
     (openspec/changes/harden-autonomy-evidence-review, evidence-validation).
+  - evidence for a success claim: when the reply reports success without saying anything is unverified or failed,
+    the turn's last test-shaped run must not have failed, and each open task of this session whose verification
+    is known (a declared OpenSpec verification, or a STANDARD task's required test run) must have a passing run on
+    the current code. An earlier run still counts while the code is unchanged; an unrelated tool call never counts.
 If anything is missing it returns `decision: "block"` once, naming the missing parts; Claude
 then adds them. It never asks twice: when `stop_hook_active` is true (Claude is already
 continuing because of a Stop hook) it does nothing, so it cannot loop
@@ -47,9 +52,17 @@ try:
 except Exception:  # a missing sibling must not break the session
     META_HEADING = current_turn = has_metadata = turn_facts = None
 try:
+    from groundwork_telemetry import NO_FAIL  # "0 failed", "no failures": a success statement, not a failure
+except Exception:
+    NO_FAIL = re.compile(r"(?!x)x")
+try:
     from groundwork_shared import mark_turn_start, turn_tools  # tool use without a transcript (telemetry fallback)
 except Exception:
     mark_turn_start = turn_tools = None
+try:
+    from groundwork_shared import TEST_CMD  # the same notion of a test run as the review gate and telemetry
+except Exception:
+    TEST_CMD = None
 
 BOOKKEEPING = {"ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}
 BOOKKEEPING_PREFIXES = ("mcp__ccd_turn__",)
@@ -76,6 +89,25 @@ REMINDER = (
     "`Harness metadata · Groundwork <version> · <PLAYBOOK> · <execution> · evidence: <types> · validation: <state>`. "
     "State each fact once and do not repeat a recap the app already shows. A Stop hook checks this and asks once if a part is missing."
 )
+EVIDENCE_FIRST = (
+    "[Groundwork evidence first] Understand the request, then check the evidence you can reach (repository, "
+    "configuration, runtime, notes, official docs) before any claim, recommendation, decision or change: look for "
+    "what already exists and read current values instead of trusting memory. Verify outcomes before claiming success, "
+    "and label what is verified, inferred or unknown. A simple question needs no tool calls."
+)
+# A bare acknowledgement starts no new work, so it gets no evidence-first line.
+ACK = re.compile(r"^\s*(?:ok(?:ay)?|k|yes|yep|yeah|no|nope|thanks?(?:\s+you)?|thx|ty|great|cool|nice|sure|lgtm)\s*[.!]*\s*$",
+                 re.IGNORECASE)
+
+# A reply that reports success: checked against verification Groundwork already knows about (claims_success).
+CLAIM = re.compile(r"\b(?:done|complete[d]?|fixed|resolved|works|verified|succeeded|successful(?:ly)?|"
+                   r"(?:all\s+)?tests?\s+(?:now\s+)?pass(?:es|ed|ing)?|passing)\b", re.IGNORECASE)
+# Honest uncertainty or failure: a reply that says so is never asked to change.
+HONEST = re.compile(r"\b(?:not\s+(?:yet\s+)?(?:verified|validated|tested|run)|unverified|unvalidated|untested|unknown|"
+                    r"could\s*n[o']t|cannot|can't|unable|runtime validation required|partial(?:ly)?|blocked|"
+                    r"fail(?:s|ed|ing|ure)?|not complete)\b", re.IGNORECASE)
+MAX_GAPS = 3
+
 MISSING_TEXT = {
     "explanation": "a plain-language result first (the reply opens with a section heading instead)",
     "technical_details": "a `Technical details` section (commands ran this turn)",
@@ -213,6 +245,76 @@ def check_reply(text: str, tools) -> list:
     return missing
 
 
+def substantive(prompt: str) -> bool:
+    """A prompt that may start work: not empty, not a slash command, not a bare acknowledgement."""
+    p = (prompt or "").strip()
+    return bool(p) and not p.startswith("/") and not ACK.match(p)
+
+
+def claims_success(text: str) -> bool:
+    """The reply reports success and says nothing about missing or failed verification."""
+    text = text or ""
+    head = text
+    for rx in (TECH_HEAD, EVID_HEAD):
+        m = rx.search(head)
+        if m:
+            head = head[:m.start()]
+    return bool(CLAIM.search(head[:3000])) and not HONEST.search(NO_FAIL.sub(" ", text[:20_000]))
+
+
+def turn_test_runs(entries) -> list:
+    """(command, succeeded) for each foreground test-shaped Bash call of the turn whose result came back, in order.
+    A call without a result (interrupted, still running) is only an attempt and is left out."""
+    if TEST_CMD is None:
+        return []
+    calls, results, order = {}, {}, []
+    for e in entries or []:
+        content = (e.get("message") or {}).get("content") if isinstance(e, dict) else None
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            if e.get("type") == "assistant" and b.get("type") == "tool_use" and b.get("name") == "Bash":
+                inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                cmd = str(inp.get("command") or "")
+                if b.get("id") and TEST_CMD.search(cmd) and not inp.get("run_in_background"):
+                    calls[b["id"]] = cmd
+                    order.append(b["id"])
+            elif e.get("type") == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                results[b["tool_use_id"]] = not b.get("is_error")
+    return [(calls[i], results[i]) for i in order if i in results]
+
+
+def task_gaps(cwd: str, session_id: str) -> list:
+    """Known verification of this session's open tasks that has no passing run on the current code."""
+    try:
+        import groundwork_tasks as gt
+    except Exception:
+        return []
+    root = gt.repo_root(cwd) if cwd else None
+    if not root:
+        return []
+    gaps = []
+    for t in gt.open_tasks(root):
+        if session_id and t.get("session_id") != session_id:
+            continue  # another session's task: this reply is not about it
+        gaps += [f"{t['key']}: {g}" for g in gt.verification_gaps(root, t)]
+    return gaps[:MAX_GAPS]
+
+
+def evidence_gaps(text: str, data: dict, entries) -> list:
+    """Why a success claim is not backed by evidence Groundwork can see: the turn's last test run failed, or a task's
+    known verification has no passing run on the current code (an earlier passing run still counts while the code is
+    unchanged). Nothing when the reply claims no success or is honest about what is unverified."""
+    if not claims_success(text):
+        return []
+    runs = turn_test_runs(entries)
+    if runs and not runs[-1][1]:
+        return [f"the last test run this turn failed (`{runs[-1][0][:120]}`)"]
+    return task_gaps(str(data.get("cwd") or ""), str(data.get("session_id") or ""))
+
+
 def classify_prompt(prompt: str):
     """The one task category a prompt clearly asks for, or None when unclear."""
     p = (prompt or "").strip()
@@ -245,6 +347,8 @@ def on_prompt(data: dict) -> None:
     if prompt.strip().startswith("/"):
         return
     ctx = REMINDER
+    if substantive(prompt):
+        ctx += "\n" + EVIDENCE_FIRST
     category = classify_prompt(prompt)
     fmt = output_format(category) if category else ""
     if fmt:
@@ -264,7 +368,13 @@ def on_stop(data: dict) -> None:
         cited = citation_problems(text, str(data.get("cwd") or "")) if real_tools(tools) else []
     except Exception:
         cited = []  # the citation check must never break the format check
-    if not missing and not cited:
+    try:
+        path = str(data.get("transcript_path") or "")
+        entries = current_turn(path) if current_turn is not None and path and os.path.isfile(path) else []
+        gaps = evidence_gaps(text, data, entries) if real_tools(tools) else []
+    except Exception:
+        gaps = []  # the evidence check must never break the format check
+    if not missing and not cited and not gaps:
         return
     reason = "Groundwork reply check: "
     if missing:
@@ -275,6 +385,10 @@ def on_stop(data: dict) -> None:
         reason += ((" " if missing else "") + "These cited repository references do not resolve: " +
                    "; ".join(cited) + ". Correct or remove each one in a short follow-up message (check the file "
                    "and line first). For a file in another checkout, cite its absolute path.")
+    if gaps:
+        reason += ((" " if missing or cited else "") + "The reply reports success, but the evidence does not show it: " +
+                   "; ".join(gaps) + ". Run the check and report its result, or say plainly that it is not verified. "
+                   "This is asked once.")
     print(json.dumps({"decision": "block", "reason": reason}))
 
 

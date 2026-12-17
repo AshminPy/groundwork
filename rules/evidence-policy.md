@@ -2,6 +2,15 @@
 
 Material technical decisions and every completion claim must be evidence-backed. Intuition is a hypothesis, not evidence.
 
+## 0. Evidence first — every task, every category
+This section holds for every request, whatever its tier, playbook, routing result, skill, model, output style, or whether the context was compacted or the session is new.
+- **Understand the request first**: what is asked, in which repository, system or environment, and what a correct answer looks like.
+- **Investigate before claiming, recommending, deciding or changing.** Gather the evidence that is reasonably accessible (repository, configuration, runtime, notes, official docs) and cross-check it. Before recommending something new, check whether it already exists; before relying on a remembered or documented value, read the current one.
+- **Never substitute an assumption for evidence you could have read.** An assumption is acceptable only when the evidence is not reachable from here; then label it and say what would change if it is wrong.
+- **Verify outcomes before claiming success.** A change is done when its check ran and passed, not when the edit was made. A failed or only-attempted check is not evidence; neither is an unrelated tool call.
+- **Label what you say**: verified (with its source), inference, assumption, or unknown (§2). Saying "not verified" or "unknown" honestly is always acceptable; a confident claim without evidence is not.
+- **Depth follows risk.** A simple or general question needs no tool calls; a change to production needs strong evidence. Evidence gathered earlier in the session still counts while nothing it covers has changed.
+
 ## 1. Evidence priority (use the highest available)
 1. Current repository code / configuration
 2. Actual runtime / environment output (commands, logs, API responses, metrics, traces)

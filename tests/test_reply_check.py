@@ -247,8 +247,143 @@ def test_stop_without_transcript() -> None:
     finish()
 
 
+
+def bash_transcript(tmp: Path, runs, name="runs.jsonl", extra_tools=()) -> Path:
+    """A turn with test-shaped Bash calls and their results: runs = [(command, succeeded), ...]."""
+    lines = [{"type": "user", "message": {"role": "user", "content": "fix it"}}]
+    for i, tool in enumerate(extra_tools):
+        lines.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"r{i}", "name": tool,
+                                                                    "input": {"file_path": "/etc/hosts"}}]}})
+        lines.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"r{i}", "content": "x"}]}})
+    for i, (cmd, ok) in enumerate(runs):
+        lines.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"b{i}", "name": "Bash",
+                                                                    "input": {"command": cmd}}]}})
+        lines.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"b{i}",
+                                                               "content": "out", "is_error": not ok}]}})
+    p = tmp / name
+    p.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    return p
+
+
+GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_AUTHOR_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def material_task_repo(tmp: Path, cfg: Path, verify: str, session: str = "s1") -> Path:
+    """A repository with one open MATERIAL task whose OpenSpec change declares `verify`, recorded in the ledger under
+    `cfg` (a temporary CLAUDE_CONFIG_DIR)."""
+    env = {**os.environ, **GIT_ENV}
+    repo = tmp / "repo"
+    (repo / "openspec" / "changes" / "cor-1-x").mkdir(parents=True)
+    (repo / "openspec" / "changes" / "cor-1-x" / "design.md").write_text(f"## Verification\n\n- `{verify}`\n")
+    (repo / "app.py").write_text("x = 1\n")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, env=env)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import groundwork_tasks as gt; "
+            "root = gt.repo_root(sys.argv[2]); "
+            "gt.save_task(root, {'schema': 2, 'key': 'COR-1', 'title': 'x', 'tier': 'MATERIAL', 'state': 'open', "
+            "'change': 'cor-1-x', 'session_id': sys.argv[3], 'created_at': 1.0, "
+            "'evidence': {'verifications': [], 'reviews': [], 'operations': [], 'last_op_ts': 0}})")
+    subprocess.run([sys.executable, "-c", code, str(HOOK.parent), str(repo), session], check=True,
+                   env={**env, "CLAUDE_CONFIG_DIR": str(cfg)})
+    return repo
+
+
+def record_run(cfg: Path, repo: Path, cmd: str, ok: bool) -> None:
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import groundwork_tasks as gt; "
+            "gt.record_verification(gt.repo_root(sys.argv[2]), 'COR-1', sys.argv[3], sys.argv[4] == '1')")
+    subprocess.run([sys.executable, "-c", code, str(HOOK.parent), str(repo), cmd, "1" if ok else "0"], check=True,
+                   env={**os.environ, **GIT_ENV, "CLAUDE_CONFIG_DIR": str(cfg)})
+
+
+def test_evidence_first() -> None:
+    """Evidence first: the line on every substantive prompt, and one bounded correction when a reply reports success
+    that the evidence Groundwork can see does not support."""
+    m = load_module()
+    print("evidence first")
+    rule = (REPO_ROOT / "rules" / "evidence-policy.md").read_text()
+    check("rule: evidence first holds for every task, independent of routing, skills, model, style and compaction",
+          "## 0. Evidence first" in rule and all(w in rule for w in ("routing result", "skill", "model", "output style",
+                                                                       "compacted")))
+    check("rule: an existing feature is checked before recommending it; current config beats memory",
+          "check whether it already exists" in rule and "read the current one" in rule)
+    check("rule: a simple question needs no tool calls; an honest 'unknown' is acceptable",
+          "needs no tool calls" in rule and "always acceptable" in rule)
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = {"CLAUDE_CONFIG_DIR": str(tmp / "cfg")}
+        for prompt in ("recommend improvements to our deploy script", "what changed in the config?",
+                       "<task-notification>done</task-notification>"):
+            ctx = context_of(run({"hook_event_name": "UserPromptSubmit", "prompt": prompt}, env))
+            check(f"evidence-first line on a substantive prompt, whatever the route: {prompt[:30]}",
+                  "[Groundwork evidence first]" in ctx and "what already exists" in ctx
+                  and "instead of trusting memory" in ctx, ctx)
+        for prompt in ("ok", "thanks!", "/compact"):
+            ctx = context_of(run({"hook_event_name": "UserPromptSubmit", "prompt": prompt}, env))
+            check(f"no evidence-first line on an acknowledgement or slash command: {prompt}",
+                  "[Groundwork evidence first]" not in ctx, ctx)
+
+        # unsupported confident conclusion: the turn's last test run failed
+        base = {"hook_event_name": "Stop", "session_id": "s1", "stop_hook_active": False}
+        failed = bash_transcript(tmp, [("python3 -m pytest tests -q", True), ("python3 -m pytest tests -q", False)])
+        r = run({**base, "transcript_path": str(failed), "last_assistant_message": FULL}, env)
+        out = json.loads(r.stdout) if r.stdout.strip() else {}
+        check("success claimed after a failing test run: asked once", out.get("decision") == "block"
+              and "last test run this turn failed" in out.get("reason", ""), r.stdout)
+        r = run({**base, "transcript_path": str(failed), "stop_hook_active": True, "last_assistant_message": FULL}, env)
+        check("the evidence correction is bounded: never asked twice", r.stdout.strip() == "", r.stdout)
+        fixed = bash_transcript(tmp, [("python3 -m pytest tests -q", False), ("python3 -m pytest tests -q", True)],
+                                name="fixed.jsonl")
+        r = run({**base, "transcript_path": str(fixed), "last_assistant_message": FULL}, env)
+        check("a failed run followed by a passing run supports the claim", r.stdout.strip() == "", r.stdout)
+        honest = FULL.replace("Complete. The parser now accepts empty input.",
+                              "Partial. The fix is written, but the tests failed and it is not verified.")
+        r = run({**base, "transcript_path": str(failed), "last_assistant_message": honest}, env)
+        check("an honest 'failed / not verified' reply is never blocked", r.stdout.strip() == "", r.stdout)
+
+        # a task with known verification: an unrelated read is not evidence; honesty and prior evidence are accepted
+        cfg = tmp / "cfg2"
+        repo = material_task_repo(tmp, cfg, "python3 -m pytest tests -q")
+        tenv = {"CLAUDE_CONFIG_DIR": str(cfg)}
+        read_only = bash_transcript(tmp, [], name="read.jsonl", extra_tools=("Read",))
+        stop = {**base, "cwd": str(repo), "transcript_path": str(read_only)}
+        done = "Done. The deployment config is fixed.\n\n" + LINE_META
+        r = run({**stop, "last_assistant_message": done}, tenv)
+        out = json.loads(r.stdout) if r.stdout.strip() else {}
+        check("an unrelated file read is not evidence: the task's declared verification is still missing",
+              out.get("decision") == "block" and "COR-1" in out.get("reason", "")
+              and "never run" in out.get("reason", ""), r.stdout)
+        cannot = done.replace("Done. The deployment config is fixed.",
+                              "Blocked. I could not reach the cluster, so the change is UNVERIFIED.")
+        r = run({**stop, "last_assistant_message": cannot}, tenv)
+        check("inaccessible environment stated plainly: no block", r.stdout.strip() == "", r.stdout)
+        record_run(cfg, repo, "python3 -m pytest tests -q", True)
+        r = run({**stop, "last_assistant_message": done}, tenv)
+        check("an earlier passing run on the unchanged code still counts (no new run needed)",
+              r.stdout.strip() == "", r.stdout)
+        (repo / "app.py").write_text("x = 2\n")
+        r = run({**stop, "last_assistant_message": done}, tenv)
+        out = json.loads(r.stdout) if r.stdout.strip() else {}
+        check("the code changed after the passing run: the evidence is stale",
+              "not re-run since the code changed" in out.get("reason", ""), r.stdout)
+        r = run({**stop, "session_id": "other", "last_assistant_message": done}, tenv)
+        check("another session's task does not affect this reply", r.stdout.strip() == "", r.stdout)
+
+        # general question without investigation: a chat turn is never checked
+        chat = transcript(tmp, [], name="q.jsonl")
+        r = run({**base, "cwd": str(repo), "transcript_path": str(chat),
+                 "last_assistant_message": "Done: Terraform state locking prevents concurrent writes."}, tenv)
+        check("a general question answered without tools is not checked", r.stdout.strip() == "", r.stdout)
+    check("claims_success: a plain success statement", m.claims_success("Fixed. The parser accepts empty input."))
+    check("claims_success: '0 failed' is not an admission of failure", m.claims_success("Done. 12 passed, 0 failed."))
+    check("claims_success: no claim, no check", not m.claims_success("Here is how the parser handles input."))
+    finish()
+
+
 if __name__ == "__main__":
-    for fn in (test_check_reply, test_classify_prompt, test_prompt_hook, test_stop_hook, test_stop_without_transcript):
+    for fn in (test_check_reply, test_classify_prompt, test_prompt_hook, test_stop_hook, test_stop_without_transcript,
+               test_evidence_first):
         try:
             fn()
         except AssertionError:

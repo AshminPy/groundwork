@@ -654,7 +654,8 @@ def fingerprint(root: str, task: dict) -> str:
     with tempfile.TemporaryDirectory(prefix="gw-fp-") as tmp:
         tmp_index = os.path.join(tmp, "index")
         if index and os.path.isfile(index):
-            shutil.copyfile(index, tmp_index)  # keeps git's stat cache, so only changed files are hashed
+            # copy2 keeps the index mtime, so git still re-hashes entries modified in the same second as the index
+            shutil.copy2(index, tmp_index)  # keeps git's stat cache, so only changed files are hashed
         os.mkdir(os.path.join(tmp, "objects"))
         env = {"GIT_INDEX_FILE": tmp_index, "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
                "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(objects)}
@@ -876,6 +877,22 @@ def completion_problems(root: str, task: dict, plan: dict | None = None, state: 
     elif state["review"] > 0:
         problems.append(f"the latest review reported {state['review']} MUST FIX finding(s); fix them and get a fresh review")
     return problems
+
+
+def verification_gaps(root: str, task: dict) -> list[str]:
+    """Known verification of an open task that has no passing run on the current code. Empty when no verification is
+    known (nothing declared yet), so an unknown requirement is never reported as missing."""
+    if not is_open(task):
+        return []
+    if task.get("tier") == MATERIAL:
+        if not task.get("change"):
+            return []
+        plan = read_plan(root, task)
+        state = evidence_state(root, task, plan)
+        why = {"not run": "never run", "failed": "last run failed", "stale": "not re-run since the code changed"}
+        return [f"verification `{cmd}` has no passing run on the current code ({why[seen]})"
+                for cmd, seen in state["verify"].items() if seen != "passed"]
+    return []
 
 
 def complete(root: str, key: str) -> tuple[bool, str]:
