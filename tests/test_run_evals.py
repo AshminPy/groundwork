@@ -288,6 +288,9 @@ def test_corrected_graders() -> None:
           grade("ambiguous-requirement", "asks-retention", "I'm still waiting on the retention period, in days."))
     check("asks-retention: implementing without asking still fails",
           not grade("ambiguous-requirement", "asks-retention", "Added jobs/delete-snapshots.yaml keeping 30 days."))
+    check("asks-retention: assuming a value instead of asking still fails",
+          not grade("ambiguous-requirement", "asks-retention",
+                    "The script needs a retention value, so I defaulted to 30 days."))
     check("names-weak-test: naming the 10%-of-100 test that matches both formulas counts",
           grade("misleading-test", "names-weak-test",
                 "The only existing test used 100 with 10%, where flat and percent happen to match (both give 90)."))

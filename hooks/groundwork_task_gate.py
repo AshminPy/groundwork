@@ -1175,7 +1175,9 @@ def certain_dirs(segs, cwd: str) -> list[str | None]:
 def evidence_owner(argv: list[str], d: str | None, root_of) -> str | None:
     """The repository (work tree top level) whose code a test or verification command in directory `d` exercises:
     the repository of `d`, or of the paths it names (positional or after -C/--prefix/--rootdir/...). None when the
-    directory is unknown, a named path is outside every repository, or the paths span repositories."""
+    directory is unknown, a value is computed, or the paths span repositories. A path that does not exist yet (an
+    output file, a pytest node id `file::test`) belongs to the repository of its nearest existing parent; a path
+    outside every repository (/etc, /tmp, ~/.kube) does not decide the owner."""
     base = root_of(d) if d else None
     if not base:
         return None
@@ -1195,12 +1197,15 @@ def evidence_owner(argv: list[str], d: str | None, root_of) -> str | None:
     for v in values[:32]:
         if "$" in v or "`" in v:
             return None
-        p = os.path.normpath(os.path.join(d, os.path.expanduser(v)))
-        if os.path.exists(p):
-            found.add(root_of(p))
+        p = os.path.normpath(os.path.join(d, os.path.expanduser(v.split("::", 1)[0])))
+        while not os.path.exists(p) and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        r = root_of(p)
+        if r:
+            found.add(r)
     if not found:
         return base
-    return found.pop() if len(found) == 1 and None not in found else None
+    return found.pop() if len(found) == 1 else None
 
 
 def pending_path(root: str, tool_use_id: str) -> Path:

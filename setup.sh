@@ -792,10 +792,10 @@ run_setup() {
   installed_version="$(grep -m1 -oE '^[0-9]+\.[0-9]+\.[0-9]+' "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || true)"
   local check_rc=0
   bash "$INSTALLER" --migration-check || check_rc=$?
-  # 3 = not accepted. Any other failure is left to the install step, where install.sh runs the same check first.
+  # 3 = not accepted. Any other failure passes no acceptance on, so install.sh runs the same check again first.
   [ "$check_rc" = 3 ] && exit 3
   # Accepted once here; install.sh does not ask again.
-  if [ -n "$installed_version" ]; then export GROUNDWORK_ACCEPT_REMOVALS="${installed_version%.*}"; fi
+  if [ "$check_rc" = 0 ] && [ -n "$installed_version" ]; then export GROUNDWORK_ACCEPT_REMOVALS="${installed_version%.*}"; fi
   say ""
   say "Backing up the current Claude configuration (complete $CLAUDE_DIR)..."
   make_backup

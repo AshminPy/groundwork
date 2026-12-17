@@ -1299,7 +1299,9 @@ def test_evidence_ownership() -> None:
         for cmd in (f"cd {b} && python3 -m pytest -q", "cd ../beta && python3 -m pytest -q",
                     f"python3 -m pytest {b}/tests -q", "python3 -m pytest ../beta/tests -q",
                     f"cd {tmp / 'alpha-wt'} && python3 -m pytest -q", "cd ../beta; python3 -m pytest -q",
-                    "cd $OTHER && python3 -m pytest -q", f"make -C {b} test", f"python3 {b}/tests/test_vm.py"):
+                    "cd $OTHER && python3 -m pytest -q", f"make -C {b} test", f"python3 {b}/tests/test_vm.py",
+                    f"python3 -m pytest {b}/tests/test_vm.py::test_x -q",
+                    "python3 -m pytest ../beta/tests/test_missing.py::test_x -q"):
             note = context(e.ran(a, cmd))
             check(f"a passing test outside this repository does not count for it: {cmd}", not runs(a),
                   f"{runs(a)} {note}")
@@ -1314,6 +1316,11 @@ def test_evidence_ownership() -> None:
         e.ran(a, "cd tests && python3 -m pytest -q")
         check("a subdirectory of the same repository (monorepo) counts", runs(a) == ["python3 -m pytest -q"],
               str(runs(a)))
+        for cmd in ("python3 -m pytest -q --basetemp /tmp", "python3 -m pytest -q --junitxml /tmp/gw-no-such-dir/x.xml",
+                    "python3 -m pytest tests/test_pagination.py::test_page -q"):
+            e.ran(a, cmd)
+            check(f"a path outside every repository or a node id in this one does not drop the run: {cmd}",
+                  runs(a)[-1] == cmd, str(runs(a)))
 
         before = len(runs(a))
         cmd = "python3 -m pytest -q && printf 'def page(items, n):\\n    return items[n:]\\n' > pagination.py"
