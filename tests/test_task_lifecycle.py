@@ -532,7 +532,7 @@ def test_material_lifecycle() -> None:
         # ---- sensitive action: Claude Code's own permission prompt
         reason = asked(e.bash(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
         check("sensitive cloud mutation asks the owner (native prompt), with a reason", "gcloud mutation" in reason
-              and reason.startswith("Groundwork: "), reason)
+              and reason.startswith("Groundwork asks. Purpose: "), reason)
 
         # ---- implement + verification evidence
         (repo / "infra" / "goldengate").mkdir(parents=True)

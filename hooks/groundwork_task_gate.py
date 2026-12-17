@@ -1119,6 +1119,9 @@ def emit(obj) -> None:
 
 # (words in the reason, expected change, risk, why approval is required); the first match explains the prompt.
 EXPLANATIONS = (
+    (("Jira", "MCP connector"), "creates or changes content other people see, posted under your account",
+     "it is visible to others at once and attributed to you; it cannot be silently taken back",
+     "messages and changes that other people see need the owner's approval"),
     (("settings", "hooks", "ledger"), "may change Claude Code settings, Groundwork's hooks or its task records",
      "it can weaken or switch off the safety checks", "changes to the safety controls are the owner's decision"),
     (("credential",), "reads, prints, stores or changes credentials", "a secret can be exposed or an identity changed",
@@ -1144,15 +1147,25 @@ EXPLANATIONS = (
 )
 
 
+# Secret-shaped text is masked before it reaches a prompt (the prompt is shown on screen and kept in the transcript).
+SECRET_VALUE = re.compile(r"(?i)((?:authorization|bearer|token|passw(?:or)?d|secret|api[_-]?key|access[_-]?key)"
+                          r"[\"']?\s*[:=]?\s*(?:bearer\s+)?)[^\s\"',;]{4,}")
+LONG_OPAQUE = re.compile(r"(?<![\w/.-])[A-Za-z0-9+/_=-]{32,}(?![\w/.-])")
+
+
+def redact(text: str) -> str:
+    return LONG_OPAQUE.sub("<redacted>", SECRET_VALUE.sub(lambda m: m.group(1) + "<redacted>", text or ""))
+
+
 def explain(reason: str, target: str = "") -> str:
     """The prompt text: what Groundwork found, the target, the expected change, the risk and why approval is
     required. A field Groundwork cannot know is left out rather than guessed."""
     change, risk, why = next(((c, r, w) for words, c, r, w in EXPLANATIONS if any(x in reason for x in words)),
                              ("may change something outside routine work", "it may not be reversible",
                               "company policy requires the owner's approval"))
-    parts = ["Groundwork: " + reason.rstrip(".") + "."]
+    parts = ["Groundwork asks. Purpose: " + redact(reason).rstrip(".") + "."]
     if target:
-        parts.append(f"Target: {target[:160]}.")
+        parts.append(f"Target: {redact(target)[:160]}.")
     parts += [f"Expected change: {change}.", f"Risk: {risk}.", f"Approval required: {why}."]
     return " ".join(parts)
 
@@ -1534,6 +1547,30 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     return False
 
 
+# Jira tools that create or change content other people see. The connector's server name differs per account (a
+# UUID) and native permission rules document no wildcard in the server position (code.claude.com/docs/en/permissions,
+# "Tool name wildcards"), so the tool part of the name is matched here. Reads (get, search, list) are not listed and
+# stay with Claude Code's own permission flow. The connector's generic write tools reach the same writes.
+JIRA_WRITE_TOOLS = {"createjiraissue": "creates a Jira issue", "editjiraissue": "edits a Jira issue",
+                    "addoreditjiraissuecomment": "adds or edits a Jira comment",
+                    "addcommenttojiraissue": "adds a Jira comment", "transitionjiraissue": "changes a Jira issue's status"}
+CONNECTOR_WRITE_TOOLS = {"executewrite": "runs a write action", "executedestructive": "runs a destructive action"}
+
+
+def check_mcp(tool: str, ti: dict) -> None:
+    """MCP calls that write content other people see ask the owner; every other MCP call is left to Claude Code."""
+    if not tool.startswith("mcp__"):
+        return
+    name = tool.rsplit("__", 1)[-1]
+    what = JIRA_WRITE_TOOLS.get(name.lower())
+    if what:
+        key = next((str(ti[k]) for k in ("issueIdOrKey", "issueKey", "projectKey") if isinstance(ti.get(k), (str, int))), "")
+        ask(f"this {what} through an MCP connector ({name})", f"Jira {key}" if key else "")
+    what = CONNECTOR_WRITE_TOOLS.get(name.lower())
+    if what:
+        ask(f"this {what} through an MCP connector ({name}); Groundwork cannot see what it changes")
+
+
 def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
@@ -1545,6 +1582,8 @@ def on_pre(data: dict) -> None:
             check_command(ti["command"], cwd, str(data.get("transcript_path") or ""))
         elif tool == "PowerShell" and isinstance(ti.get("command"), str):
             ask("PowerShell commands are not parsed, so Groundwork cannot tell what this one does.")
+        elif tool.startswith("mcp__"):
+            check_mcp(tool, ti)
     except SystemExit:
         raise
     except Exception as exc:
