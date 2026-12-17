@@ -125,6 +125,22 @@ chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/groundwork_brief.py \
          "$CLAUDE_DIR"/hooks/groundwork_health.py \
          "$CLAUDE_DIR"/hooks/groundwork_guard.py
+# The Evidence First output style (settings.json outputStyle, merged below). Installed when absent, or replaced when
+# the copy there is still the one Groundwork installed (its checksum is recorded); a user's own file is never replaced.
+STYLE_SRC="$HERE/output-styles/evidence-first.md"
+STYLE_DST="$CLAUDE_DIR/output-styles/evidence-first.md"
+STYLE_MARK="$CLAUDE_DIR/groundwork/output-style.sha256"
+gw_sha256() { python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
+mkdir -p "$CLAUDE_DIR/output-styles"
+if [ ! -e "$STYLE_DST" ] && [ ! -L "$STYLE_DST" ]; then
+  cp "$STYLE_SRC" "$STYLE_DST"
+  gw_sha256 "$STYLE_DST" > "$STYLE_MARK"
+elif [ -f "$STYLE_MARK" ] && [ -f "$STYLE_DST" ] && [ ! -L "$STYLE_DST" ] && [ "$(gw_sha256 "$STYLE_DST")" = "$(cat "$STYLE_MARK")" ]; then
+  cp "$STYLE_SRC" "$STYLE_DST"
+  gw_sha256 "$STYLE_DST" > "$STYLE_MARK"
+elif ! cmp -s "$STYLE_SRC" "$STYLE_DST"; then
+  echo "Kept your own $STYLE_DST (it differs from Groundwork's Evidence First style)."
+fi
 # Earlier builds installed owner commands /gw-approve and /gw-cancel; task tracking no longer uses them.
 rm -f "$CLAUDE_DIR/commands/gw-approve.md" "$CLAUDE_DIR/commands/gw-cancel.md"
 # Health dashboard generator (no server, no LLM): installed beside the playbooks; the configured

@@ -14,8 +14,8 @@ removed on unmerge — a permissions.deny rule that is also one of Groundwork's 
 pluginConfigs["ecc@ecc"].options.hook_profile == "standard". Re-add it afterwards if you
 want to keep it. The merge side never duplicates or overwrites such a value.
 
-outputStyle is the one exception to that stateless limitation: "Concise" is a plain
-built-in style name a user could plausibly have already chosen before installing
+outputStyle is the one exception to that stateless limitation: "Evidence First" (and the
+built-in "Concise" an earlier Groundwork set) is a style name a user could plausibly have already chosen before installing
 Groundwork, unlike the other keys above (Groundwork's own absolute script paths and
 deny/env values a user is unlikely to coincidentally duplicate). outputStyle is removed
 only when the sidecar file merge_settings.py writes next to settings.json
@@ -41,6 +41,7 @@ from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
     REVIEW_CMD,
     SNAPSHOT_CMD,
     OUTPUT_STYLE_VALUE,
+    LEGACY_OUTPUT_STYLE_VALUES,
     STATUSLINE_VALUE,
     RETIRED_TASK_GATE_EVENTS,
     REPLY_CHECK_CMD,
@@ -119,7 +120,7 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
         del data["statusLine"]
         removed.append("statusLine")
 
-    if owns_output_style and data.get("outputStyle") == OUTPUT_STYLE_VALUE:
+    if owns_output_style and data.get("outputStyle") in (OUTPUT_STYLE_VALUE, *LEGACY_OUTPUT_STYLE_VALUES):
         del data["outputStyle"]
         removed.append("outputStyle")
 
