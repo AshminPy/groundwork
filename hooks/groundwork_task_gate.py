@@ -8,8 +8,8 @@
                        tree, discarding Git history or work, credential access, elevated privileges, Groundwork's own
                        hooks and settings, commands that cannot be checked — return Claude Code's native "ask", so
                        the user authorizes them in the normal permission prompt. Everything else is untouched.
-  PostToolUse          evidence for open tasks: declared verification commands, review results, sensitive
-  PostToolUseFailure   operations, and completion when the change is archived natively
+  PostToolUse          evidence for open tasks: declared verification commands, test runs (STANDARD tasks), review
+  PostToolUseFailure   results, sensitive operations, and completion when the change is archived natively
 
 No approval codes, no scope gate: plans and implementation can be revised at any time. Fail-open: an unreadable
 input never blocks work; an internal error while checking a command asks the user, and a missing module or
@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # (its entry has onFailure "block") and reports the failure on the other events.
 import groundwork_tasks as gt  # noqa: E402
 from require_material_review import is_review_call, parse_review_result, pr_review_problem  # noqa: E402
+from groundwork_shared import TEST_CMD  # noqa: E402
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "NotebookRead", "Grep"}
@@ -1080,6 +1081,19 @@ def verification_match(segs, verify_cmd: str) -> tuple[str | None, int | None]:
     return found, None
 
 
+def test_runs(segs) -> list[tuple[str, bool]]:
+    """(command, counted) for each test-shaped segment. Counted when its exit status is the tool's exit status, by the
+    same rule as a declared verification (verification_match); piped or `|| …` runs are not observable."""
+    out = []
+    for k, s in enumerate(segs):
+        cmd = " ".join(s["argv"])
+        if not s["argv"] or not TEST_CMD.search(cmd):
+            continue
+        later_ok = all(t["prev"] == "&&" for t in segs[k + 1:])
+        out.append((cmd, s["prev"] in (None, ";", "&&", "\n") and later_ok and s["next"] in (None, "&&", "\n")))
+    return out
+
+
 def _response_text(resp) -> str:
     if isinstance(resp, str):
         return resp
@@ -1210,7 +1224,8 @@ def on_prompt(data: dict) -> None:
                 f"Intake checklist:\n{checklist}\n"
                 f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}"))
         add_context("UserPromptSubmit", (
-            f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement and test. When done: "
+            f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement, then run the project's tests on "
+            f"their own (a behaviour change needs a passing run on the final code). When done: "
             f"{gt.task_cli()} complete {t['key']}."))
     tasks = [t for t in res["tasks"] if t]
     if tasks:
@@ -1597,6 +1612,17 @@ def on_post(data: dict) -> None:
             ops += 1
             if ops <= 3:
                 notes.append(f"sensitive operation recorded (`{gt.clip(what, 80)}`); verification counts only after it.")
+        standard = [t for t in tasks if t.get("tier") != gt.MATERIAL]
+        runs = test_runs(segs) if evidence and standard else []
+        for cmd, counted in runs:
+            if counted:
+                for t in standard:
+                    gt.record_verification(root, t["key"], cmd, ok, detail)
+                notes.append(f"test run `{gt.clip(cmd, 80)}` recorded as {'PASSED' if ok else 'FAILED'} for "
+                             f"{', '.join(t['key'] for t in standard)}.")
+        if runs and not any(c for _cmd, c in runs):
+            notes.append(f"`{gt.clip(runs[0][0], 80)}` ran piped or after ||, so its result is not observable and it does "
+                         "not count as a test run. Run it on its own.")
         if ok and "archive" in ti["command"]:
             # Native archive (openspec archive, or the /opsx:archive move into openspec/changes/archive/) completes
             # the task when its evidence is in place.

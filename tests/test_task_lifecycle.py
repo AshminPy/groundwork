@@ -723,7 +723,10 @@ def test_tracking_and_boundaries() -> None:
         ctx = context(e.prompt(a, "COR-200: fix the typo in the README"))
         check("STANDARD task recorded with a one-line instruction", "recorded COR-200 (STANDARD)" in ctx, ctx)
         check("question: nothing recorded", e.prompt(a, "how does terraform state locking work?") is None)
-        check("keyless STANDARD request: not tracked", e.prompt(a, "fix the typo in the docs") is None and not e.ledgers("GW-*.json"))
+        ctx = context(e.prompt(a, "fix the typo in the docs"))
+        check("keyless STANDARD request: tracked lightly (test_standard_tracked_and_verified)",
+              "recorded GW-1 (STANDARD)" in ctx and e.task(a, "GW-1")["tier"] == "STANDARD", ctx)
+        e.cli(a, "cancel", "GW-1")
         out = e.cli(a, "complete", "COR-200")
         check("STANDARD completes on request", out.returncode == 0 and e.task(a, "COR-200")["state"] == "complete", out.stdout + out.stderr)
 
@@ -1096,10 +1099,98 @@ def test_openspec_store() -> None:
     finish()
 
 
+
+def test_standard_tracked_and_verified() -> None:
+    """Keyless STANDARD work is tracked lightly; follow-ups continue it, unrelated work is separate, chat creates
+    nothing, the task survives a new session, and a behaviour change completes only on a passing test run."""
+    print("STANDARD tasks: tracked and verified")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        a = make_repo(tmp, "std")
+
+        ctx = context(e.prompt(a, "fix the off-by-one in the pagination helper"))
+        t = e.task(a, "GW-1")
+        check("1. a keyless STANDARD engineering prompt is tracked (GW key, no OpenSpec change)",
+              t is not None and t["tier"] == "STANDARD" and not t.get("change") and "recorded GW-1 (STANDARD)" in ctx
+              and "run the project's tests" in ctx, ctx)
+
+        ctx = context(e.prompt(a, "add a regression test for the pagination helper too"))
+        t = e.task(a, "GW-1")
+        check("2. a follow-up (shared words) continues the task; no new task", not e.ledgers("GW-2.json")
+              and "continues the open task" in ctx and "regression test" in t["mission"], ctx[:200])
+        ctx = context(e.prompt(a, "now rename it to paginate()"))
+        check("2. a short same-session follow-up ('now … it') continues the task", not e.ledgers("GW-2.json")
+              and "GW-1" in ctx, ctx[:200])
+
+        ctx = context(e.prompt(a, "refactor the logging setup in the CLI module"))
+        check("3. unrelated work is a separate task", e.task(a, "GW-2") is not None
+              and e.task(a, "GW-2")["tier"] == "STANDARD" and "recorded GW-2" in ctx, ctx[:200])
+        e.cli(a, "cancel", "GW-2")
+
+        for chat in ("thanks, that looks great", "how does the pagination helper work?", "/compact", "ok"):
+            out = e.prompt(a, chat)
+            check(f"4. chat or a question creates no task: {chat!r}", not e.ledgers("GW-3.json") and
+                  "recorded GW" not in context(out))
+
+        snap = e._with_cfg(lambda: gt.open_task_lines(str(a)))
+        check("5. the open task is in every new session's snapshot (survives compaction / a new session)",
+              any("GW-1" in ln for ln in snap), str(snap))
+        e.hook({"hook_event_name": "UserPromptSubmit", "cwd": str(a), "session_id": "s2",
+                "prompt": "fix the pagination helper edge case for an empty list"})
+        check("5. a follow-up from a new session continues the task and moves it to that session",
+              not e.ledgers("GW-3.json") and e.task(a, "GW-1")["session_id"] == "s2")
+
+        (a / "pagination.py").write_text("def page(items, n):\n    return items[:n]\n")
+        out = e.cli(a, "complete", "GW-1")
+        check("6. behaviour changed, no test run: completion refused (missing)", out.returncode == 1
+              and "verification missing" in out.stderr, out.stdout + out.stderr)
+        gaps = e._with_cfg(lambda: gt.verification_gaps(gt.repo_root(a), e.task(a, "GW-1")))
+        check("6. the reply check sees the same gap (a success claim now is asked about once)",
+              len(gaps) == 1 and "missing" in gaps[0], str(gaps))
+        note = context(e.ran(a, "python3 -m pytest tests -q | tail -3"))
+        check("6. a piped test run is not observable and does not count", "not observable" in note
+              and not e.task(a, "GW-1")["evidence"]["verifications"], note)
+        e.ran(a, "python3 -m pytest tests -q", ok=False)
+        out = e.cli(a, "complete", "GW-1")
+        check("6. the latest test run failed: completion refused (failed)", out.returncode == 1
+              and "verification failed" in out.stderr, out.stderr)
+        note = context(e.ran(a, "python3 -m pytest tests -q"))
+        check("6. a passing run is recorded for the task", "recorded as PASSED for GW-1" in note, note)
+        (a / "pagination.py").write_text("def page(items, n):\n    return list(items)[:n]\n")
+        out = e.cli(a, "complete", "GW-1")
+        check("6. the code changed after the passing run: completion refused (stale)", out.returncode == 1
+              and "verification stale" in out.stderr, out.stderr)
+        e.ran(a, "python3 -m pytest tests -q")
+        out = e.cli(a, "complete", "GW-1")
+        check("6. a passing run on the final code: completes", out.returncode == 0
+              and e.task(a, "GW-1")["state"] == "complete", out.stdout + out.stderr)
+
+        git(a, "add", "-A")
+        git(a, "commit", "-q", "-m", "pagination")
+        e.prompt(a, "update the wording in the contributing guide")
+        (a / "CONTRIBUTING.md").write_text("# Contributing\n")
+        key = sorted(p.stem for p in e.ledgers("GW-*.json") if "closed" not in p.name)[-1]
+        out = e.cli(a, "complete", key)
+        check("6. a documentation-only change completes without a test run", out.returncode == 0, out.stdout + out.stderr)
+
+        b = make_repo(tmp, "notests")
+        shutil.rmtree(b / "tests")
+        git(b, "add", "-A")
+        git(b, "commit", "-q", "-m", "no tests")
+        e.prompt(b, "change the greeting script output")
+        (b / "greet.sh").write_text("echo hi\n")
+        keys = [p.stem for p in e.ledgers("GW-*.json") if p.parent == e.ledger_dir(b)]
+        out = e.cli(b, "complete", keys[0]) if keys else None
+        check("6. no test or validation command in the repository: nothing to run, completes",
+              out is not None and out.returncode == 0, (out.stdout + out.stderr) if out else str(keys))
+    finish()
+
+
 if __name__ == "__main__":
     for test in (test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
                  test_security_scan_regressions, test_native_first_permissions, test_material_lifecycle,
-                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store):
+                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store, test_standard_tracked_and_verified):
         try:
             test()
         except AssertionError:
