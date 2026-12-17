@@ -42,6 +42,11 @@ except Exception:  # fail-open: a partial install keeps the in-repo behaviour
         return Path(root), "", ""
 
 try:
+    from require_material_review import FINDING_CATEGORIES
+except Exception:  # fail-open: a partial install records reviews without categories
+    FINDING_CATEGORIES = ()
+
+try:
     import fcntl  # POSIX; Groundwork supports macOS and Linux only
 except ImportError:  # pragma: no cover
     fcntl = None
@@ -768,11 +773,27 @@ def record_review(root: str, key: str, reviewer: str, result: dict) -> None:
         must_fix = result.get("must_fix")
         if must_fix is None and result.get("verdict") == "approve":
             must_fix = 0
+        categories = [c for c in result.get("categories") or [] if c in FINDING_CATEGORIES] if must_fix else []
         ev["reviews"] = (ev.get("reviews", []) + [{"reviewer": clip(reviewer, 80), "must_fix": must_fix,
                                                    "verdict": result.get("verdict"), "ts": now(),
-                                                   "fp": fingerprint(root, t)}])[-MAX_EVIDENCE:]
-        add_history(t, "review", f"{reviewer}: must_fix={must_fix}")
+                                                   "fp": fingerprint(root, t), "categories": categories}])[-MAX_EVIDENCE:]
+        if categories:
+            lessons = t.setdefault("lessons", {})
+            for c in categories:
+                lessons[c] = int(lessons.get(c, 0)) + 1
+        add_history(t, "review", f"{reviewer}: must_fix={must_fix}" +
+                    (f" ({', '.join(categories)})" if categories else ""))
     update_task(root, key, apply)
+
+
+def lessons(tasks: list[dict]) -> dict[str, int]:
+    """MUST FIX findings per category across tasks: what reviews keep catching, for the owner to act on."""
+    total: dict[str, int] = {}
+    for t in tasks:
+        for c, n in (t.get("lessons") or {}).items():
+            if c in FINDING_CATEGORIES:
+                total[c] = total.get(c, 0) + int(n or 0)
+    return dict(sorted(total.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 def record_operation(root: str, key: str, cmd: str) -> None:
@@ -1121,6 +1142,9 @@ def render(root: str, task: dict, detail: bool = False) -> str:
         lines.append(f"  last sensitive operation: {op.get('cmd')} at {iso(op.get('ts'))}")
     if is_open(task):
         lines += scope_lines(root, task)
+    if task.get("lessons"):
+        lines.append("  review findings by category: " +
+                     ", ".join(f"{c} {n}" for c, n in lessons([task]).items()))
     if task.get("notes"):
         lines.append("  notes (recorded, not acted on):")
         lines += [f"    {iso(n.get('ts'))}  {n.get('text')}" for n in task["notes"][-8:]]
@@ -1194,6 +1218,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
+    s = sub.add_parser("lessons", help="MUST FIX review findings per category (this repository; --all: every one)")
+    s.add_argument("--all", action="store_true")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")
     a = p.parse_args(argv)
@@ -1220,6 +1246,23 @@ def main(argv=None) -> int:
         print(f"fingerprint: {fp}")
         print(f"head: {(git(root, 'rev-parse', 'HEAD') or '').strip() or 'none'}")
         print(f"A reviewer ends its result with a REVIEW RESULT block that includes 'Reviewed: {fp}'.")
+        return 0
+    if a.cmd == "lessons":
+        if a.all:
+            tasks = [t for r in _all_roots() for t in load_tasks(r)]
+        else:
+            r = repo_root(os.getcwd())
+            if not r:
+                print("not inside a git repository (use --all for every repository)", file=sys.stderr)
+                return 2
+            tasks = load_tasks(r)
+        found = lessons(tasks)
+        if not found:
+            print("no categorised review findings recorded")
+            return 0
+        print("MUST FIX review findings by category (local ledger; categories only, no finding text):")
+        for c, n in found.items():
+            print(f"  {n:4d}  {c}")
         return 0
     if a.cmd == "list" and a.all:
         found = False

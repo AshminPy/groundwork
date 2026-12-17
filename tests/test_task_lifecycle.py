@@ -1187,10 +1187,56 @@ def test_standard_tracked_and_verified() -> None:
     finish()
 
 
+
+def test_review_lessons() -> None:
+    """MUST FIX findings are recorded per category in the local ledger (category names only); nothing is automated,
+    NICE TO HAVE never blocks, and an approval of unchanged code stays valid."""
+    print("review-finding lessons")
+    from require_material_review import parse_review_result
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        a = make_repo(tmp, "lessons")
+        e.prompt(a, "COR-300: fix the retry loop in the uploader")
+        bad = ("Two problems.\n\nREVIEW RESULT\nVerdict:   changes-required\nMust-fix:  3\n"
+               "Findings:  retry never stops on 403 (secret-token-abc), no test for 403, the token is logged\n"
+               "Categories: missing-negative-test, security/authorization gap, Missing negative test, made-up-kind\n")
+        note = context(e.reviewed(a, bad))
+        t = e.task(a, "COR-300")
+        check("categories of MUST FIX findings are recorded per task", t.get("lessons") ==
+              {"missing-negative-test": 2, "security-authorization-gap": 1}, str(t.get("lessons")))
+        check("unknown categories are ignored", "made-up-kind" not in json.dumps(t))
+        ledger = (e.ledger_dir(a) / "COR-300.json").read_text()
+        check("no finding text is stored, only category names", "secret-token-abc" not in ledger
+              and "token is logged" not in ledger and "3 MUST FIX" in note, note)
+        e.reviewed(a, "Fine now.\n\nREVIEW RESULT\nVerdict: approve\nMust-fix: 0\nCategories: incorrect-assumption\n")
+        check("an approval records no categories (only MUST FIX findings are lessons)",
+              e.task(a, "COR-300")["lessons"] == {"missing-negative-test": 2, "security-authorization-gap": 1})
+        show = e.cli(a, "show", "COR-300").stdout
+        check("show lists the task's findings by category",
+              "review findings by category: missing-negative-test 2, security-authorization-gap 1" in show, show)
+        out = e.cli(a, "lessons")
+        check("`groundwork task lessons` aggregates the repository's ledger",
+              out.returncode == 0 and "missing-negative-test" in out.stdout and "no finding text" in out.stdout, out.stdout)
+        check("`lessons --all` works outside a repository", e.cli(tmp, "lessons", "--all").returncode == 0)
+        check("no rule, hook or setting is written from a lesson", not list(e.cfg.rglob("*.md"))
+              and not (e.cfg / "settings.json").exists())
+        nice = parse_review_result("REVIEW RESULT\nVerdict: approve\nMust-fix: 0\nFindings: NICE TO HAVE: naming\n")
+        check("NICE TO HAVE findings never block (Must-fix 0 approves)", nice.get("must_fix") == 0
+              and nice.get("verdict") == "approve" and "categories" not in nice, str(nice))
+        state = e.evidence(a, "COR-300")
+        e.ran(a, "python3 -m pytest tests -q")
+        check("an approval of unchanged code stays valid after more commands (no re-review needed)",
+              state["review"] == 0 and e.evidence(a, "COR-300")["review"] == 0, str(state))
+        (a / "uploader.py").write_text("x = 1\n")
+        check("a code change after the approval needs a fresh review", e.evidence(a, "COR-300")["review"] is None)
+    finish()
+
+
 if __name__ == "__main__":
     for test in (test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
                  test_security_scan_regressions, test_native_first_permissions, test_material_lifecycle,
-                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store, test_standard_tracked_and_verified):
+                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store, test_standard_tracked_and_verified, test_review_lessons):
         try:
             test()
         except AssertionError:

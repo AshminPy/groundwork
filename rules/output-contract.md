@@ -39,9 +39,10 @@ REVIEW RESULT
 Verdict:   approve | changes-required
 Must-fix:  <N>
 Findings:  <short labels, only when N > 0>
+Categories: <one per MUST FIX finding, only when N > 0: requirement-misunderstood · existing-pattern-overlooked · incorrect-assumption · missing-negative-test · incomplete-validation · security-authorization-gap · regression-introduced>
 Reviewed:  <fingerprint from `groundwork task fingerprint`>
 ```
-When reviewing a MATERIAL change (`engineering-workflow.md` §2.6) as the independent fresh-context reviewer, end with this block so `hooks/require_material_review.py` reads the verdict deterministically. Required: without it, or when `Reviewed:` is not the current fingerprint, the review does not count. The gate always evaluates the *most recent* reviewer subagent's own verdict. An edit plus revalidation after a MUST FIX finding is not enough by itself; a fresh review reporting `Must-fix: 0` on the current code is required.
+When reviewing a MATERIAL change (`engineering-workflow.md` §2.6) as the independent fresh-context reviewer, end with this block so `hooks/require_material_review.py` reads the verdict deterministically. Required: without it, or when `Reviewed:` is not the current fingerprint, the review does not count. The gate always evaluates the *most recent* reviewer subagent's own verdict. An edit plus revalidation after a MUST FIX finding is not enough by itself; a fresh review reporting `Must-fix: 0` on the current code is required. `Categories:` is recorded locally per task (category names only) so recurring kinds of finding become visible (`groundwork task lessons`); nothing is changed automatically. NICE TO HAVE findings never block.
 
 ## Always
 - Priority order never changes: accuracy · security · evidence · correct execution · validation · easy to understand · concise · traceability. Clean output never hides a security risk, a failed test, a failed validation, a blocker, important uncertainty, a destructive consequence, or material evidence.
