@@ -7,6 +7,7 @@ python3 tests/test_permission_boundaries.py
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -108,10 +109,168 @@ def test_permission_boundaries() -> None:
     assert not _FAILURES, "\n".join(_FAILURES)
 
 
-if __name__ == "__main__":
+# (command, tier with no workflow, tier while a pr-feedback workflow is active): docs/WORKFLOWS.md "Security model"
+GH_WRITES = ["gh pr comment 5 -b hi", "gh pr review 5 --approve", "gh pr merge 5 --squash", "gh pr close 5",
+             "gh pr ready 5", "gh pr reopen 5", "gh pr update-branch 5", "gh issue comment 5 -b hi",
+             "gh api -X POST repos/acme/app/issues/5/comments -f body=hi",
+             "gh api --method=POST repos/acme/app/issues/5/comments -f body=hi",
+             "gh api --method POST repos/acme/app/issues/5/comments --input body.json",
+             "gh api -XPOST repos/acme/app/pulls/5/comments/1/replies -f body=x",
+             "gh api repos/acme/app/issues/5/comments -f body=hi",
+             "gh api -X PATCH repos/acme/app/issues/comments/1 -f body=x",
+             "gh api -X DELETE repos/acme/app/pulls/comments/1",
+             "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"T\"}) { thread { id } } }'",
+             "gh api graphql -F query=@q.graphql",
+             "GH_HOST=github.com gh pr comment 5 -b hi", "command gh pr comment 5 -b hi",
+             "env GH_DEBUG=1 gh pr comment 5 -b hi", "/opt/homebrew/bin/gh pr comment 5 -b hi",
+             "sh -c \"gh pr comment 5 -b hi\"", "bash -lc 'gh api -X POST repos/acme/app/issues/5/comments -f body=x'",
+             "echo x | xargs gh pr comment 5 -b", "gh pr merge 5 && echo done", "echo $(gh pr close 5)",
+             "timeout 30 gh pr comment 5 -b hi", "nohup gh pr merge 5"]
+GH_READS = ["gh pr view 5", "gh pr list", "gh pr diff 5", "gh pr checks 5", "gh pr status",
+            "gh api repos/acme/app/pulls/5", "gh api -X GET repos/acme/app/issues/5/comments -f per_page=100",
+            "gh api graphql -f query='query { viewer { login } }'", "gh pr create --draft -t t -b b"]
+# (command, with no workflow, with an active workflow). With no workflow every decision is the one Groundwork made
+# before workflows existed (GitHub writes are allowed); only `workflow publish` is new and asks.
+WORKFLOW_TABLE = ([(c, "allow", "deny") for c in GH_WRITES] + [(c, "allow", "allow") for c in GH_READS] + [
+    ("git push origin feature/x", "allow", "ask"),
+    ("git push -u origin HEAD", "allow", "ask"),
+    ("groundwork workflow publish GW-1 --json", "ask", "ask"),
+    ("python3 hooks/groundwork_workflows.py publish GW-1 --json", "ask", "ask"),
+    ("python3 -m groundwork_workflows publish GW-1", "ask", "ask"),
+    ("bash -c 'groundwork workflow publish GW-1'", "ask", "ask"),
+    ("groundwork workflow status GW-1 --json", "allow", "allow"),
+    ("groundwork workflow context GW-1 --json", "allow", "allow"),
+    ("gh pr comment 5 -b 'unterminated", "ask", "ask"),
+] + [(c, "allow", "deny") for c in (  # compound commands: a GitHub write in any part, in either order
+    "git push origin feature/x && gh pr merge 5", "gh pr merge 5 && git push origin feature/x",
+    "git push origin feature/x || gh pr close 5", "git push origin feature/x | gh pr comment 5 -b x",
+    "echo $(git push origin feature/x) $(gh pr close 5)",
+    "sh -c 'git push origin feature/x && gh pr merge 5'", "sh -c 'gh pr merge 5; git push origin feature/x'")] + [
+    (c, "ask", "deny") for c in (  # ... where another part asks with no workflow (publish, sudo)
+        "groundwork workflow publish GW-1 && gh pr merge 5", "gh pr merge 5; groundwork workflow publish GW-1",
+        "groundwork workflow publish GW-1; gh api -X DELETE repos/acme/app/pulls/comments/1", "sudo ls; gh pr merge 5",
+        "bash -c 'groundwork workflow publish GW-1 | gh api -X DELETE repos/acme/app/issues/comments/1'")] + [
+    (c, "ask", "ask") for c in (  # publish spellings with interpreter options, -c strings and modules
+        "python3 -X utf8 /x/groundwork_workflows.py publish GW-1", "python3 -W ignore /x/groundwork_workflows.py publish GW-1",
+        "python3 -c \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
+        "python3 -I -m groundwork_workflows publish GW-1", "python3 /x/groundwork_cli.py workflow publish GW-1",
+        "bash run.sh groundwork workflow publish GW-1",
+        # python reading its program from stdin: here-document, here-string, pipe
+        "python3 - <<'X'\nimport groundwork_workflows as w; w.main(['publish', 'GW-1'])\nX",
+        "python3 <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX",
+        "python3 - <<< \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
+        "echo \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\" | python3 -")] + [
+    (c, "ask", "ask") for c in (  # more real publish forms
+        "groundwork --verbose workflow publish GW-1", "python3 ~/.local/x/groundwork_workflows.py publish GW-1",
+        "sh -c 'groundwork workflow publish GW-1'", "echo GW-1 | xargs groundwork workflow publish",
+        "xargs -n1 python3 /x/groundwork_workflows.py publish < ids.txt",
+        "python3 - <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX")] + [
+    (c, "allow", "allow") for c in (  # ordinary commands that mention publish and groundwork: not a publish
+        "python3 tools/publish_notes.py ~/src/groundwork/docs", "python3 manage.py publish --site groundwork",
+        "bash scripts/publish.sh groundwork", "xargs -n1 echo publish groundwork < list.txt",
+        "python3 - <<'X'\nprint(\"publish groundwork notes\")\nX", "python3 - <<< 'print(\"publish groundwork notes\")'",
+        "echo 'print(\"publish groundwork notes\")' | python3 -")] + [
+    (c, "allow", "allow") for c in ("python3 -X utf8 /x/groundwork_workflows.py status GW-1",
+                                    "python3 - <<'X'\nimport groundwork_workflows as w; w.main(['status', 'GW-1'])\nX",
+                                    "python3 - <<< \"print('publish notes')\"",
+                                    "python3 -W ignore /x/groundwork_workflows.py record GW-1 --item inline:7 "
+                                    "--outcome invalid")])
+
+
+def _record_active_workflow(cfg: Path, repo: Path) -> None:
+    """A non-terminal pr-feedback workflow in the repository's ledger, written through the ledger API."""
+    old = os.environ.get("CLAUDE_CONFIG_DIR")
+    os.environ["CLAUDE_CONFIG_DIR"] = str(cfg)
     try:
-        test_permission_boundaries()
-    except AssertionError:
-        pass
+        sys.path.insert(0, str(HOOKS))
+        import groundwork_tasks as gt
+        root = gt.repo_root(repo)
+        item = {"kind": "inline", "id": 7, "outcome": "invalid", "reply": "planned", "draft": "evidence"}
+        task = {"schema": gt.SCHEMA, "key": "GW-1", "title": "PR feedback acme/app#5", "tier": gt.STANDARD,
+                "state": gt.OPEN, "created_at": gt.now(), "repo_root": root,
+                "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
+                "workflow": {"name": "pr-feedback", "state": "awaiting_approval", "run": "0011aabb",
+                             "pr": {"host": "github.com", "repo": "acme/app", "number": 5,
+                                    "key": "github.com/acme/app#5"},
+                             "account": "alice", "branch": "feature/x", "items": [item, dict(item, id=8)],
+                             "publish": {}}}
+        gt.save_task(root, task)
+        (gt.ledger_dir(root) / ".workflow-active").touch()
+    finally:
+        if old is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = old
+
+
+def test_workflow_enforcement() -> None:
+    print("pr-feedback workflow — GitHub writes with no workflow and with an active one")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        repos = {}
+        for name in ("none", "active"):
+            repo = tmp / name
+            repo.mkdir()
+            for args in (["init", "-q", "-b", "main"],
+                         ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
+                         ["checkout", "-qb", "feature/x"]):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, env=env, capture_output=True)
+            repos[name] = repo
+        env["CLAUDE_CONFIG_DIR"] = str(tmp / "cfg")
+        _record_active_workflow(tmp / "cfg", repos["active"])
+        rows = []
+        for cmd, want_none, want_active in WORKFLOW_TABLE:
+            got_none = tier(repos["none"], env, "Bash", {"command": cmd})
+            got_active = tier(repos["active"], env, "Bash", {"command": cmd})
+            rows.append((cmd, got_none, got_active))
+            check(f"no workflow -> {want_none}: {cmd}", got_none == want_none, got_none)
+            check(f"active workflow -> {want_active}: {cmd}", got_active == want_active, got_active)
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(repos["active"]),
+                   "tool_input": {"command": "groundwork workflow publish GW-1 --json"}, "transcript_path": ""}
+        r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
+                           timeout=30, env=env)
+        check("publish prompt names the reply count and the pull request",
+              "2 push-confirmed replies to acme/app#5" in r.stdout, r.stdout)
+        payload["tool_input"] = {"command": "git push origin feature/x"}
+        r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
+                           timeout=30, env=env)
+        check("push prompt names the workflow and the exact branch",
+              "workflow GW-1" in r.stdout and "branch feature/x" in r.stdout, r.stdout)
+        payload["tool_input"] = {"command": "gh pr comment 5 -b hi"}
+        r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
+                           timeout=30, env=env)
+        check("deny reason points to groundwork workflow publish", "groundwork workflow publish GW-1" in r.stdout,
+              r.stdout)
+        # A workflows module that cannot load, with the ledger marker present: still closed.
+        broken = tmp / "hooks-broken"
+        shutil.copytree(HOOKS, broken, ignore=shutil.ignore_patterns("__pycache__"))
+        (broken / "groundwork_workflows.py").write_text("raise ImportError('simulated broken module')\n")
+        r = subprocess.run(["python3", str(broken / "groundwork_task_gate.py")], input=json.dumps(payload),
+                           capture_output=True, text=True, timeout=30, env=env)
+        check("unreadable workflows module + ledger marker -> gh write denied", '"deny"' in r.stdout, r.stdout)
+        r = subprocess.run(["python3", str(broken / "groundwork_task_gate.py")],
+                           input=json.dumps(dict(payload, cwd=str(repos["none"]))), capture_output=True, text=True,
+                           timeout=30, env=env)
+        check("unreadable workflows module, no marker -> gh write allowed as before workflows", not r.stdout.strip(),
+              r.stdout)
+        # A corrupt workflow record with the ledger marker present: still active (deny / ask), never released.
+        next(p for p in (tmp / "cfg").rglob("GW-1.json")).write_text("{ truncated")
+        for cmd, want in (("gh pr comment 5 -b hi", "deny"), ("git push origin feature/x", "ask"),
+                          ("gh pr merge 5 && echo ok", "deny")):
+            got = tier(repos["active"], env, "Bash", {"command": cmd})
+            check(f"corrupt workflow record + marker -> {want}: {cmd}", got == want, got)
+        print("\n  command | no workflow | active workflow")
+        for cmd, a, b in rows:
+            print(f"  {cmd} | {a} | {b}")
+    assert not _FAILURES, "\n".join(_FAILURES)
+
+
+if __name__ == "__main__":
+    for test in (test_permission_boundaries, test_workflow_enforcement):
+        try:
+            test()
+        except AssertionError:
+            pass
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

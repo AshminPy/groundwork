@@ -33,6 +33,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # (its entry has onFailure "block") and reports the failure on the other events.
 import groundwork_tasks as gt  # noqa: E402
 from require_material_review import is_review_call, parse_review_result, pr_review_problem  # noqa: E402
+try:
+    import groundwork_workflows as gwf  # optional workflows module; without it only the ledger marker is read
+except Exception:
+    gwf = None
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "NotebookRead", "Grep"}
@@ -435,23 +439,25 @@ def split_segments(cmd: str):
         tokens = [part for tok in lex for part in _split_operators(tok)]
     except ValueError:
         return None
-    segments, cur, writes, targets, docs, prev, n_docs = [], [], False, [], [], None, 0
+    segments, cur, writes, targets, docs, strings, prev, n_docs = [], [], False, [], [], [], None, 0
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in SEPARATORS:
             if cur or writes or docs:
-                segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                                 "next": tok})
+                segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs,
+                                 "herestrings": strings, "prev": prev, "next": tok})
                 prev = tok
             elif tok != "\n" or prev is None:
                 prev = tok
-            cur, writes, targets, docs = [], False, [], []
+            cur, writes, targets, docs, strings = [], False, [], [], []
         elif REDIRECT_RE.match(tok):
             target = (tokens[i + 1] if i + 1 < len(tokens) else "").translate(_DECODE)
             if tok == "<<" and target.startswith(HEREDOC_MARK):
                 docs.append(n_docs)  # index into _prepare_command's bodies
                 n_docs += 1
+            if tok == "<<<":
+                strings.append(target)
             if (tok.startswith((">", "&>")) or tok == "<>") and not (tok == ">&" and target.isdigit()) \
                     and target not in DEV_SINKS:
                 writes = True
@@ -463,8 +469,8 @@ def split_segments(cmd: str):
             cur.append(tok.translate(_DECODE))
         i += 1
     if cur or writes or docs:
-        segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs, "prev": prev,
-                         "next": None})
+        segments.append({"argv": cur, "writes": writes, "targets": targets, "heredocs": docs,
+                         "herestrings": strings, "prev": prev, "next": None})
     return segments
 
 
@@ -605,6 +611,162 @@ def _shell_command_arg(args: list[str]):
 
 
 ELEVATORS = {"sudo", "doas", "su", "pkexec"}
+GH_WRITE = "a GitHub write"
+WORKFLOW_PUBLISH = "a Groundwork workflow publish"
+WORKFLOW_MARKER = ".workflow-active"  # groundwork_workflows.ACTIVE_MARKER
+GH_PR_WRITES = {"comment", "review", "merge", "close", "reopen", "ready", "lock", "unlock", "update-branch"}
+GH_ISSUE_WRITES = {"comment", "close", "reopen", "lock", "unlock"}
+GH_API_VALUE_FLAGS = {"-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"}
+_ACTIVE: dict | None = None  # the repository's non-terminal workflow while check_command runs
+
+
+class WorkflowDeny(Exception):
+    """A GitHub write found while a workflow is active: check_command turns it into a hard deny."""
+
+
+def _gh_api_write(args: list[str]) -> str | None:
+    """`gh api` that writes: -X/--method other than GET, fields or --input without an explicit GET, or a graphql
+    mutation (or a graphql query read from a file or stdin, which cannot be checked)."""
+    method, fields, data_in, from_file, positional, i = None, False, False, False, [], 0
+    while i < len(args):
+        a, nxt = args[i], args[i + 1] if i + 1 < len(args) else ""
+        if a in ("-X", "--method"):
+            method, i = nxt, i + 2
+            continue
+        if a.startswith("--method="):
+            method = a.split("=", 1)[1]
+        elif a.startswith("-X") and len(a) > 2:
+            method = a[2:].lstrip("=")
+        elif a in ("-f", "-F", "--raw-field", "--field"):
+            fields, from_file, i = True, from_file or "=@" in nxt, i + 2
+            continue
+        elif a.startswith(("--raw-field=", "--field=", "-f", "-F")):
+            fields, from_file = True, from_file or "=@" in a
+        elif a == "--input" or a.startswith("--input="):
+            data_in = True
+            i += 2 if a == "--input" else 1
+            continue
+        elif a in GH_API_VALUE_FLAGS:
+            i += 2
+            continue
+        elif not a.startswith("-"):
+            positional.append(a)
+        i += 1
+    endpoint = positional[0] if positional else ""
+    if endpoint == "graphql":
+        if any("mutation" in a.lower() for a in args) or data_in or from_file:
+            return f"{GH_WRITE} (gh api graphql mutation)"
+        return None
+    if method is not None and method.upper() != "GET":
+        return f"{GH_WRITE} (gh api {method.upper()} {endpoint[:80]})"
+    if method is None and (fields or data_in):
+        return f"{GH_WRITE} (gh api POST {endpoint[:80]})"
+    return None
+
+
+def _gh_words(args: list[str]) -> list[str]:
+    words, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return words + args[i + 1:]
+        if a in GH_VALUE_FLAGS or a in GH_API_VALUE_FLAGS:
+            i += 2
+            continue
+        if not a.startswith("-"):
+            words.append(a)
+        i += 1
+    return words
+
+
+def _github_write(argv: list[str]) -> str | None:
+    """A label when an unwrapped command writes to GitHub through gh; None otherwise."""
+    if not argv or os.path.basename(argv[0]) != "gh":
+        return None
+    args = argv[1:]
+    words = _gh_words(args)
+    if words[:1] == ["api"]:
+        return _gh_api_write(args[args.index("api") + 1:])
+    if words[:1] == ["pr"] and words[1:2] and words[1] in GH_PR_WRITES:
+        return f"{GH_WRITE} (gh pr {words[1]})"
+    if words[:1] == ["issue"] and words[1:2] and words[1] in GH_ISSUE_WRITES:
+        return f"{GH_WRITE} (gh issue {words[1]})"
+    return None
+
+
+def _workflow_publish(argv: list[str]) -> str | None:
+    """The workflow id when the command is `groundwork workflow publish ID` in any spelling of the CLI
+    (`groundwork`, its installed path, python running groundwork_workflows.py or groundwork_cli.py)."""
+    if not argv:
+        return None
+    name, rest = os.path.basename(argv[0]), argv[1:]
+    program = name
+    if name.startswith("python"):
+        script, i = "", 0
+        while i < len(rest):
+            a = rest[i]
+            if a in ("-X", "-W", "--check-hash-based-pycs"):
+                i += 2
+                continue
+            if a.startswith("-") and not a.startswith("--") and a[-1:] in ("c", "m") and len(a) > 1:
+                script = ("-m:" if a.endswith("m") else "-c:") + (rest[i + 1] if i + 1 < len(rest) else "")
+                i += 2
+                break
+            if a == "-" or not a.startswith("-"):
+                script, i = a, i + 1
+                break
+            i += 1
+        rest = rest[i:]
+        name = "groundwork_workflows.py" if script == "-m:groundwork_workflows" else \
+            "groundwork_cli.py" if script == "-m:groundwork_cli" else os.path.basename(script)
+        if name == "groundwork_workflows.py":
+            words = [w for w in rest if not w.startswith("-")]
+            return (words[1] if len(words) > 1 else "?") if words[:1] == ["publish"] else None
+    if name in ("groundwork", "groundwork_cli.py"):
+        words = [w for w in rest if not w.startswith("-")]
+        if words[:2] == ["workflow", "publish"]:
+            return words[2] if len(words) > 2 else "?"
+        return None
+    if program.startswith("python") or (name in SHELLS and _shell_invocation(rest)[0] != "c") or name == "xargs":
+        text = " ".join(argv)
+        if _names_workflow_publish(text):
+            return "?"  # names the workflow CLI and publish in a form that cannot be checked: ask
+    return None
+
+
+def _names_workflow_publish(text: str) -> bool:
+    """`publish` as a word together with the workflow CLI: groundwork_workflows or groundwork_cli, or the words
+    groundwork and workflow."""
+    return bool(re.search(r"\bpublish\b", text)) and bool(
+        re.search(r"\bgroundwork_(?:workflows|cli)\b", text)
+        or (re.search(r"\bgroundwork\b", text) and re.search(r"\bworkflow\b", text)))
+
+
+def _python_reads_stdin(argv: list[str]) -> bool:
+    """True when argv runs python with its program read from stdin (`python3`, `python3 -`, options only)."""
+    if not argv or not os.path.basename(argv[0]).startswith("python"):
+        return False
+    rest, i = argv[1:], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-X", "-W", "--check-hash-based-pycs"):
+            i += 2
+            continue
+        if a == "-":
+            return True
+        if not a.startswith("-") or (not a.startswith("--") and a[-1:] in ("c", "m")):
+            return False
+        i += 1
+    return True
+
+
+def _push_branch(args: list[str], cwd: str) -> str:
+    words = _words(args)
+    if len(words) >= 2:
+        src = words[1].lstrip("+").split(":", 1)[0]
+        if src and src != "HEAD":
+            return src
+    return (gt.git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD") or "").strip() or "an unknown branch"
 # CLIs whose --help (or `help` subcommand) only prints help. Not rm and the like: BSD rm reads a late `--help` as a file.
 HELP_CLIS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "docker", "oc"}
 
@@ -616,12 +778,19 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     if argv and os.path.basename(argv[0]) == "command" and argv[1:2] in (["-v"], ["-V"]):
         return None  # `command -v sudo` only looks the command up (found by review)
     unwrapped = unwrap_run(argv)
+    gh_write = _github_write(unwrapped)
+    if gh_write and _ACTIVE is not None:
+        raise WorkflowDeny(gh_write)
     for w in argv[:len(argv) - len(unwrapped) + 1] if argv else []:  # the wrapper chain and the command itself
         if os.path.basename(w) in ELEVATORS:
             return f"a command run with elevated privileges ({os.path.basename(w)})"
     argv = unwrapped
     if not argv:
         return None
+    publish_id = _workflow_publish(argv)
+    if publish_id:
+        target = gwf.publish_target(publish_id, cwd) if gwf else f"the replies of workflow {publish_id[:20]}"
+        return f"{WORKFLOW_PUBLISH} ({target})"
     name, args = os.path.basename(argv[0]), argv[1:]
     words = _words(args)
     found = _credential_access(name, words, args)
@@ -732,7 +901,11 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
         return "an HTTP request that sends data"
     if name == "git":
         sub_args = _git_subcommand_args(args)
-        return _git_destructive(_words(sub_args), sub_args)
+        found = _git_destructive(_words(sub_args), sub_args)
+        if found or _ACTIVE is None or sub_args[:1] != ["push"]:
+            return found
+        return (f"a git push while PR feedback workflow {_ACTIVE['id']} is active (branch "
+                f"{_push_branch(sub_args[1:], cwd)}, {_ACTIVE['repo']}#{_ACTIVE['number']})")
     return None
 
 
@@ -951,10 +1124,12 @@ def command_sensitive(cmd: str, cwd: str, depth: int = 0, base: str | None = Non
     segs = split_segments(cmd)
     if segs is None:
         return "a command Groundwork could not parse"
+    first = None
     for _s, _argv, label in checked_segments(segs, cwd, depth, base):
-        if label:
+        if label and _ACTIVE is None:
             return label
-    return embedded_sensitive(cmd, segs, cwd, depth)
+        first = first or label  # with an active workflow every part is checked, so a deny in a later part wins
+    return first or embedded_sensitive(cmd, segs, cwd, depth)
 
 
 # Programs that can create or replace a file other than through a shell redirect.
@@ -1015,9 +1190,12 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
     a sensitive command in a here-document fed to something that may run it (`bash /dev/stdin <<EOF`,
     `sudo -s <<EOF`, `while read c; do eval "$c"; done <<EOF`; found by independent review). A body that does not
     parse as commands is treated as text."""
+    first = None
     if _written_and_run(segs):
-        return "a script written and run in the same command (it cannot be checked before it runs; write it first, " \
-               "then run it in a separate command)"
+        first = "a script written and run in the same command (it cannot be checked before it runs; write it " \
+                "first, then run it in a separate command)"
+        if _ACTIVE is None:
+            return first
     subs = substitutions(cmd)
     if subs is None:
         return "an unclosed command substitution"
@@ -1026,10 +1204,23 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
     for body in subs:
         found = command_sensitive(body, cwd, depth + 1)
         if found:
-            return f"{found} (in a command substitution)"
+            if _ACTIVE is None:
+                return f"{found} (in a command substitution)"
+            first = first or f"{found} (in a command substitution)"
     bodies = heredoc_bodies(cmd)
-    for s in segs:
+    for k, s in enumerate(segs):
         receiver = unwrap_run(s["argv"])
+        if _python_reads_stdin(receiver):
+            text = [bodies[d] for d in s.get("heredocs", []) if d < len(bodies)] + s.get("herestrings", [])
+            if k and s.get("prev") in ("|", "|&"):
+                text += segs[k - 1]["argv"]
+            text = " ".join(text)
+            if _names_workflow_publish(text):
+                target = gwf.publish_target("?", cwd) if gwf else "the replies of workflow ?"
+                found = f"{WORKFLOW_PUBLISH} ({target}) (in the program python reads from stdin)"
+                if _ACTIVE is None:
+                    return found
+                first = first or found
         rname = os.path.basename(receiver[0]) if receiver else ""
         if not s.get("heredocs") or rname in HEREDOC_DATA_READERS or (
                 rname in CONTAINER_RUNNERS and not set(_words(receiver[1:])) & {"exec", "run", "attach", "debug"}):
@@ -1041,8 +1232,10 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
                 if split_segments(part) is not None:
                     found = command_sensitive(part, cwd, depth + 1)
                     if found:
-                        return f"{found} (in a here-document)"
-    return None
+                        if _ACTIVE is None:
+                            return f"{found} (in a here-document)"
+                        first = first or f"{found} (in a here-document)"
+    return first
 
 
 def _norm_tokens(cmd: str) -> list[str] | None:
@@ -1105,6 +1298,12 @@ def emit(obj) -> None:
 
 # (words in the reason, expected change, risk, why approval is required); the first match explains the prompt.
 EXPLANATIONS = (
+    ((GH_WRITE,), "writes to GitHub: a comment, review or pull request state change",
+     "other people see it at once and it cannot be taken back silently", "GitHub writes need the owner's approval"),
+    ((WORKFLOW_PUBLISH,), "posts the workflow's recorded replies to the pull request",
+     "other people see the replies at once", "publishing needs the owner's approval"),
+    (("PR feedback workflow",), "pushes commits to the pull request branch",
+     "the push can start CI or deployment automation", "the workflow publishes only with the owner's approval"),
     (("settings", "hooks", "ledger"), "may change Claude Code settings, Groundwork's hooks or its task records",
      "it can weaken or switch off the safety checks", "changes to the safety controls are the owner's decision"),
     (("credential",), "reads, prints, stores or changes credentials", "a secret can be exposed or an identity changed",
@@ -1299,17 +1498,57 @@ def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
             dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[:32]
 
 
+def _active_workflow(cwd: str) -> dict | None:
+    """The repository's non-terminal workflow; when it cannot be read but the ledger marker exists, an unknown one
+    (fail closed)."""
+    root = gt.repo_root(cwd)
+    if not root:
+        return None
+    try:
+        if gwf is None:
+            raise RuntimeError("workflows module unavailable")
+        found = gwf.active_workflow(root)
+    except Exception:
+        found = None
+    if found is None and (gt.ledger_dir(root) / WORKFLOW_MARKER).exists():
+        return {"id": "(unreadable)", "repo": "this repository", "number": "?", "branch": None, "replies": 0}
+    return found
+
+
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
+    global _ACTIVE
+    _ACTIVE = _active_workflow(cwd)
+    try:
+        _check_command(cmd, cwd, transcript_path)
+    except WorkflowDeny as exc:
+        a = _ACTIVE or {}
+        deny(f"Groundwork: {exc} is blocked while PR feedback workflow {a.get('id')} is active for "
+             f"{a.get('repo')}#{a.get('number')}. Post replies only with `groundwork workflow publish {a.get('id')}`; "
+             "merging, closing, approving, editing or deleting comments and resolving threads are not part of the "
+             "workflow.")
+    finally:
+        _ACTIVE = None
+
+
+def _check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     segs = split_segments(cmd)
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
     check_pr_review(segs, cwd, transcript_path)
-    for _s, _argv, label in checked_segments(segs, cwd):
+    if _ACTIVE is None:
+        for _s, _argv, label in checked_segments(segs, cwd):
+            if label:
+                ask(f"{label}.", _target(_argv, cwd))
+        label = embedded_sensitive(cmd, segs, cwd)
         if label:
-            ask(f"{label}.", _target(_argv, cwd))
-    label = embedded_sensitive(cmd, segs, cwd)
-    if label:
-        ask(f"{label}.", f"the working directory {cwd}")
+            ask(f"{label}.", f"the working directory {cwd}")
+    else:  # every part is checked first, so a GitHub write in any part is denied before anything asks
+        found = [(label, _target(_argv, cwd)) for _s, _argv, label in checked_segments(segs, cwd) if label]
+        label = embedded_sensitive(cmd, segs, cwd)
+        if label:
+            found.append((label, f"the working directory {cwd}"))
+        if found:
+            ask(f"{found[0][0]}.", found[0][1])
     if _touches_protected(segs, cmd, cwd):
         ask("this command touches Claude Code settings, Groundwork's hooks or the task ledger.", str(gt.claude_dir()))
 
@@ -1371,12 +1610,13 @@ def _reads_only(argv: list[str]) -> bool:
 def _task_cli(argv: list[str]) -> bool:
     """Groundwork's own task CLI (`groundwork task …`, or python3 running the installed groundwork_tasks.py): it
     writes the ledger only through its own checks, so running it never asks (found in the live run)."""
-    if argv[:2] == ["groundwork", "task"]:
+    if argv[:2] in (["groundwork", "task"], ["groundwork", "workflow"]):
         return True
     if len(argv) >= 2 and os.path.basename(argv[0]).startswith("python"):
         script = os.path.realpath(os.path.expanduser(os.path.expandvars(argv[1])))
-        return script in {os.path.realpath(str(gt.claude_dir() / "hooks" / "groundwork_tasks.py")),
-                          os.path.realpath(gt.__file__)}
+        known = {os.path.realpath(str(gt.claude_dir() / "hooks" / "groundwork_tasks.py")), os.path.realpath(gt.__file__),
+                 os.path.realpath(str(gt.claude_dir() / "hooks" / "groundwork_workflows.py"))}
+        return script in known | ({os.path.realpath(gwf.__file__)} if gwf else set())
     return False
 
 
@@ -1571,7 +1811,8 @@ def on_post(data: dict) -> None:
         # Evidence is recorded in the order the command ran it, so a verification counts only when it ran after the
         # last sensitive operation; a sensitive command that is itself a declared verification (`psql …`, `ssh …`)
         # is not an operation, and reading credentials changes nothing (found by independent review).
-        plans = {t["key"]: (gt.read_plan(root, t)["verify"] if evidence and t.get("change") else []) for t in tasks}
+        plans = {t["key"]: (gt.read_plan(root, t)["verify"] if evidence and t.get("change") else
+                            list((t.get("workflow") or {}).get("verify", [])) if evidence else []) for t in tasks}
         declared = [toks for v in {v for vs in plans.values() for v in vs} if (toks := _norm_tokens(v))]
         events = []
         for t in tasks:
@@ -1583,7 +1824,8 @@ def on_post(data: dict) -> None:
                     notes.append(f"{t['key']}: `{v}` ran with extra arguments, piped or chained, so it does not count "
                                  "as the declared verification. Run it exactly as declared, on its own.")
         for k, (seg, argv, label) in enumerate(checked_segments(segs, cwd)):
-            if label and not _credential_read(label) and seg["argv"] not in declared:
+            if label and not _credential_read(label) and seg["argv"] not in declared \
+                    and not label.startswith((GH_WRITE, WORKFLOW_PUBLISH)):
                 events.append((k, 0, None, " ".join(argv)))
         ops = 0
         for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
