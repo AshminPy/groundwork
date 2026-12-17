@@ -1291,6 +1291,12 @@ def test_evidence_ownership() -> None:
         git(a, "worktree", "add", "-q", str(tmp / "alpha-wt"), "-b", "wt")
         e.prompt(a, "fix the off-by-one in the pagination helper")
         (a / "pagination.py").write_text("def page(items, n):\n    return items[:n]\n")
+        nogit, scratch = tmp / "nogit", tmp / "scratch"
+        (nogit / "tests").mkdir(parents=True)
+        (nogit / "tests" / "test_a.py").write_text("def test_a():\n    assert True\n")
+        (nogit / "Cargo.toml").write_text("[package]\nname = 'x'\n")
+        scratch.mkdir()
+        (scratch / "hosts").write_text("127.0.0.1 localhost\n")
 
         def runs(repo, key="GW-1"):
             t = e.task(repo, key)
@@ -1301,7 +1307,9 @@ def test_evidence_ownership() -> None:
                     f"cd {tmp / 'alpha-wt'} && python3 -m pytest -q", "cd ../beta; python3 -m pytest -q",
                     "cd $OTHER && python3 -m pytest -q", f"make -C {b} test", f"python3 {b}/tests/test_vm.py",
                     f"python3 -m pytest {b}/tests/test_vm.py::test_x -q",
-                    "python3 -m pytest ../beta/tests/test_missing.py::test_x -q"):
+                    "python3 -m pytest ../beta/tests/test_missing.py::test_x -q",
+                    f"python3 -m pytest {nogit}/tests/test_a.py -q", f"python3 -m pytest -q {nogit}/tests/test_a.py::t",
+                    f"python3 -m pytest {nogit} -q", f"cargo test --manifest-path {nogit}/Cargo.toml"):
             note = context(e.ran(a, cmd))
             check(f"a passing test outside this repository does not count for it: {cmd}", not runs(a),
                   f"{runs(a)} {note}")
@@ -1316,8 +1324,9 @@ def test_evidence_ownership() -> None:
         e.ran(a, "cd tests && python3 -m pytest -q")
         check("a subdirectory of the same repository (monorepo) counts", runs(a) == ["python3 -m pytest -q"],
               str(runs(a)))
-        for cmd in ("python3 -m pytest -q --basetemp /tmp", "python3 -m pytest -q --junitxml /tmp/gw-no-such-dir/x.xml",
-                    "python3 -m pytest tests/test_pagination.py::test_page -q"):
+        for cmd in (f"python3 -m pytest -q --basetemp {scratch}", f"python3 -m pytest -q --junitxml {scratch}/no/x.xml",
+                    "python3 -m pytest tests/test_pagination.py::test_page -q",
+                    f"python3 -m pytest -q -p no:cacheprovider --override-ini=x=1 {scratch}/hosts"):
             e.ran(a, cmd)
             check(f"a path outside every repository or a node id in this one does not drop the run: {cmd}",
                   runs(a)[-1] == cmd, str(runs(a)))

@@ -1172,12 +1172,29 @@ def certain_dirs(segs, cwd: str) -> list[str | None]:
     return out
 
 
+TEST_TARGET_FILE = re.compile(r"(?:^|/)(?:tests?/\S*|test_\S*|\S*_test\.\w+|\S*\.(?:test|spec)\.\w+|"
+                              r"Cargo\.toml|package\.json|go\.mod|pyproject\.toml|setup\.py|pom\.xml|build\.gradle)$")
+
+
+def _is_test_target(p: str) -> bool:
+    """A file or directory a test runner would run: a test file, a project manifest, or a directory holding them."""
+    if os.path.isfile(p):
+        return bool(TEST_TARGET_FILE.search(p))
+    try:
+        names = os.listdir(p)[:500]
+    except OSError:
+        return False
+    return any(n in ("tests", "test") or TEST_TARGET_FILE.search(n) for n in names)
+
+
 def evidence_owner(argv: list[str], d: str | None, root_of) -> str | None:
     """The repository (work tree top level) whose code a test or verification command in directory `d` exercises:
     the repository of `d`, or of the paths it names (positional or after -C/--prefix/--rootdir/...). None when the
     directory is unknown, a value is computed, or the paths span repositories. A path that does not exist yet (an
-    output file, a pytest node id `file::test`) belongs to the repository of its nearest existing parent; a path
-    outside every repository (/etc, /tmp, ~/.kube) does not decide the owner."""
+    output file, a pytest node id `file::test`) belongs to the repository of its nearest existing parent. A path
+    outside every repository that follows a directory option or is a test file, manifest or test directory is the
+    run's target, so the run is not this repository's; any other such path (`--basetemp /tmp`, `/etc/hosts`,
+    `~/.kube/config`) does not decide the owner."""
     base = root_of(d) if d else None
     if not base:
         return None
@@ -1185,24 +1202,27 @@ def evidence_owner(argv: list[str], d: str | None, root_of) -> str | None:
     while i < len(words):
         w = words[i]
         if w in PATH_OPTIONS and i + 1 < len(words):
-            values.append(words[i + 1])
+            values.append((words[i + 1], "dir"))
             i += 2
             continue
         if w.startswith("--") and "=" in w and w.split("=", 1)[0] in PATH_OPTIONS:
-            values.append(w.split("=", 1)[1])
+            values.append((w.split("=", 1)[1], "dir"))
         elif not w.startswith("-") and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
-            values.append(w)
+            values.append((w, "arg"))
         i += 1
     found = set()
-    for v in values[:32]:
+    for v, kind in values[:32]:
         if "$" in v or "`" in v:
             return None
         p = os.path.normpath(os.path.join(d, os.path.expanduser(v.split("::", 1)[0])))
+        exists = os.path.exists(p)
         while not os.path.exists(p) and os.path.dirname(p) != p:
             p = os.path.dirname(p)
         r = root_of(p)
         if r:
             found.add(r)
+        elif kind == "dir" or (exists and _is_test_target(p)):
+            return None
     if not found:
         return base
     return found.pop() if len(found) == 1 else None
