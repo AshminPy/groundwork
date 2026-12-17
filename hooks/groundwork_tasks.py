@@ -979,9 +979,16 @@ def _changed_paths(root: str, base: str) -> list[str]:
 
 
 def _content_hash(root: str, rel: str) -> str:
+    path = os.path.join(root, rel)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return "absent"
+    if st.st_size > LARGE_UNTRACKED:  # same bound as fingerprint(): large files by size and mtime, not hashed
+        return f"{st.st_size}:{st.st_mtime_ns}"
     h = hashlib.sha256()
     try:
-        with open(os.path.join(root, rel), "rb") as fh:
+        with open(path, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
     except OSError:

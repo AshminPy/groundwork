@@ -1086,7 +1086,12 @@ LAUNCHERS = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("npx",))
 RUNNERS = {"pytest": 1, "tox": 1, "nox": 1}
 SUBCOMMAND_RUNNERS = {("npm", "test"), ("npm", "run", "test"), ("yarn", "test"), ("go", "test"), ("cargo", "test"),
                       ("make", "test"), ("terraform", "validate"), ("terraform", "plan")}
-NOT_A_RUN = {"--collect-only", "--co", "--help", "-h", "--version", "-n0"}
+NOT_A_RUN = {"--collect-only", "--co", "--help", "-h", "--version"}
+# Flags that make a runner list, plan or build its tests without running them, per runner.
+NO_RUN_FLAGS = {"pytest": {"--setup-plan", "--setup-only", "--fixtures", "--markers"},
+                "tox": {"-l", "--listenvs", "-a", "--listenvs-all"}, "go": {"-list"}, "cargo": {"--no-run"},
+                "make": {"-n", "--dry-run", "--just-print", "--recon", "-q", "--question"}}
+REDEFINES = {"function", "alias", "shopt"}  # can make the runner name run something else in the same command
 PY_TEST_FILE = re.compile(r"(?:^|/)(?:tests?/\S*\.py|test_\S*\.py)$")
 
 
@@ -1106,6 +1111,9 @@ def test_invocation(argv) -> bool:
     if not rest or any(a in NOT_A_RUN for a in rest):
         return False
     head = os.path.basename(rest[0])
+    no_run = NO_RUN_FLAGS.get("pytest" if head.startswith("python") else head, set())
+    if any(a in no_run or a.split("=", 1)[0] in no_run for a in rest[1:]):
+        return False
     if head in RUNNERS:
         return True
     if any(tuple([head] + rest[1:len(sub)]) == sub for sub in SUBCOMMAND_RUNNERS):
@@ -1120,9 +1128,10 @@ def test_invocation(argv) -> bool:
 
 def test_runs(segs) -> list[tuple[str, bool]]:
     """(command, counted) for each test run. Counted when its exit status is the tool's exit status, by the same rule
-    as a declared verification (verification_match); piped or `|| …` runs are not observable. A `trap` anywhere in the
-    command can rewrite the exit status, so nothing in it counts."""
-    trapped = any(s["argv"] and s["argv"][0] == "trap" for s in segs)
+    as a declared verification (verification_match); piped or `|| …` runs are not observable. A `trap`, a shell function
+    definition or an alias anywhere in the command can change what runs or its exit status, so nothing in it counts."""
+    trapped = any(s["argv"] and s["argv"][0] in REDEFINES | {"trap"} for s in segs) \
+        or any(s["next"] == "(" and s["argv"] for s in segs)  # `name() { …; }` defines a shell function
     out = []
     for k, s in enumerate(segs):
         if not s["argv"] or not test_invocation(s["argv"]):
@@ -1699,7 +1708,7 @@ def on_post(data: dict) -> None:
                 notes.append(f"test run `{gt.clip(cmd, 80)}` recorded as {'PASSED' if ok else 'FAILED'} for "
                              f"{', '.join(t['key'] for t in standard)}.")
         if runs and not any(c for _cmd, c in runs):
-            notes.append(f"`{gt.clip(runs[0][0], 80)}` ran piped, after ||, or with a trap, so its result is not observable "
+            notes.append(f"`{gt.clip(runs[0][0], 80)}` ran piped, after ||, or with a trap or function definition, so its result is not observable "
                          "and it does not count as a test run. Run it on its own.")
         if ok and "archive" in ti["command"]:
             # Native archive (openspec archive, or the /opsx:archive move into openspec/changes/archive/) completes

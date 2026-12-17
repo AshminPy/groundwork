@@ -1239,13 +1239,18 @@ def test_standard_test_run_matching() -> None:
     for cmd in ("echo pytest", "cat pytest.ini", "pip install pytest", "grep -r unittest .",
                 'bash -c "pytest || true"', 'bash -c "pytest | tail -5"', 'sh -c "pytest; true"',
                 'zsh -c "pytest"', "eval pytest", "env pytest", "PYTEST_ADDOPTS=--collect-only pytest",
-                "pytest --collect-only", "python3 -m pytest --co", "npm test -- --help"):
+                "pytest --collect-only", "python3 -m pytest --co", "npm test -- --help",
+                "pytest --setup-plan", "python3 -m pytest --fixtures", "tox -l", "go test -list . ./...",
+                "cargo test --no-run", "make test -n"):
         check(f"not a test run: {cmd}", not any(counted(cmd)), str(counted(cmd)))
-    for cmd in ('trap "exit 0" EXIT; pytest', "pytest || true", "pytest | tee out.txt", "pytest; exit 0", "pytest &"):
+    for cmd in ('trap "exit 0" EXIT; pytest', "pytest || true", "pytest | tee out.txt", "pytest; exit 0", "pytest &",
+                "pytest() { true; }; pytest", "function pytest { true; }; pytest",
+                "shopt -s expand_aliases; alias pytest=true; pytest"):
         check(f"a test run whose exit status is hidden does not count: {cmd}", counted(cmd) and not any(counted(cmd)),
               str(counted(cmd)))
     for cmd in ("pytest", "python3 -m pytest -q", "python3 -m unittest", "CI=1 npm test", "uv run pytest",
-                "go test ./...", "make test", "python3 tests/test_hooks.py", "cd sub && pytest -q"):
+                "go test ./...", "make test", "python3 tests/test_hooks.py", "cd sub && pytest -q", "pytest -n 4",
+                "cargo test"):
         check(f"a test run counts: {cmd}", counted(cmd) == [True], str(counted(cmd)))
     finish()
 
