@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## 2.8.0 — 2026-12-17
 
-Groundwork 2.6 reliability baseline (OpenSpec change `fix-2-6-hook-health`). The version number and release form are not decided yet.
+Groundwork 2.8.0 is the 2.6 reliability baseline (OpenSpec change `fix-2-6-hook-health`) plus the Evidence First output
+style. Release 2.7.0 is retired from development; its history stays in Git for reference only.
 
+**Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
+Claude Code session.
+
+- **Evidence First output style** ships with Groundwork (`output-styles/evidence-first.md`) and becomes the default
+  style for new installs and for installs still on Groundwork's earlier default (`Concise`, set by Groundwork). A style
+  you chose or edited is kept. Uninstall removes the style file only while it is unchanged, and removes `outputStyle`
+  only when Groundwork set it.
 - Fix: hooks and the `groundwork` CLI crashed at import under Python 3.9, the `python3` the desktop app finds first on macOS. The task gate then exited 0, so it applied no gate. Every hook and script now loads under 3.9.
 - Setup, install and `groundwork update` find a Python 3.10+ automatically (`scripts/lib/python.sh`) and write its absolute path into every hook command and the CLI. Hook commands also name a non-default `CLAUDE_CONFIG_DIR`.
 - Mandatory controls fail closed: the PreToolUse push guard and task gate carry `onFailure: "block"` (Claude Code ≥ 2.1.295), and the Stop review gate has a shell fallback that blocks. In-hook paths that used to exit 0 now block (task-gate import failure; unreadable transcript, fingerprint or commit in the review checks).

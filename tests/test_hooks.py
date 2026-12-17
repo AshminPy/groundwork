@@ -1735,8 +1735,8 @@ def test_settings_merge() -> None:
         check("fresh: no agent-teams env by default", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS" not in data["env"], json.dumps(data["env"]))
         check("fresh: statusLine registered to Groundwork's own script",
               data.get("statusLine", {}).get("command", "").endswith("groundwork_statusline.py"), data.get("statusLine"))
-        check("fresh: outputStyle set to the built-in Concise style",
-              data.get("outputStyle") == "Concise", data.get("outputStyle"))
+        check("fresh: outputStyle set to Groundwork's Evidence First style",
+              data.get("outputStyle") == "Evidence First", data.get("outputStyle"))
 
         # an existing user-configured statusLine is never touched or replaced by merge
         custom_sl = tmp / "custom_statusline.json"
@@ -1756,7 +1756,7 @@ def test_settings_merge() -> None:
 
         # upgrade: merge re-run on an already-customized file must not clobber the user's later change
         upgrade = tmp / "upgrade_output_style.json"
-        run_script(MERGE, args=[str(upgrade)])  # first install: sets Concise
+        run_script(MERGE, args=[str(upgrade)])  # first install: sets Evidence First
         data_up = load(upgrade)
         data_up["outputStyle"] = "Proactive"  # user changes it themselves after install
         upgrade.write_text(json.dumps(data_up))
@@ -1812,9 +1812,9 @@ def test_settings_merge() -> None:
         # the current value no longer matches what Groundwork recorded — so unmerge leaves it alone).
         changed_after_install = tmp / "changed_after_install.json"
         changed_after_install.write_text("{}")
-        run_script(MERGE, args=[str(changed_after_install)])  # Groundwork sets Concise + records ownership
+        run_script(MERGE, args=[str(changed_after_install)])  # Groundwork sets Evidence First + records ownership
         check("sidecar records ownership right after install",
-              load(Path(str(changed_after_install) + ".groundwork-owned.json")).get("outputStyle") == "Concise")
+              load(Path(str(changed_after_install) + ".groundwork-owned.json")).get("outputStyle") == "Evidence First")
         data_changed = load(changed_after_install)
         data_changed["outputStyle"] = "Default"  # user changes it themselves after install
         changed_after_install.write_text(json.dumps(data_changed))
