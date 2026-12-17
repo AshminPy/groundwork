@@ -232,6 +232,70 @@ def test_stream_shapes() -> None:
     finish()
 
 
+def test_isolation() -> None:
+    print("isolation: no personal instructions, settings or variables reach the arms")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir).resolve()
+        home = tmp / "home-a"
+        (home / ".claude").mkdir(parents=True)
+        os.environ["GROUNDWORK_TASK_GATE"] = "off"
+        try:
+            env = rv.clean_env(home, tmp)
+        finally:
+            os.environ.pop("GROUNDWORK_TASK_GATE")
+        check("the arm environment has no personal or Groundwork variables",
+              "GROUNDWORK_TASK_GATE" not in env and env["HOME"] == str(home)
+              and env["CLAUDE_CONFIG_DIR"] == str(home / ".claude"), str(sorted(env)))
+        arm = {"label": "a", "env": env, "plugins_key": "ecc/2.2.1"}
+        root = tmp / "run"
+        root.mkdir()
+        check("a clean run root passes", rv.isolation_problems(root, [arm, dict(arm, label="b")],
+                                                                home_dir=tmp / "elsewhere") == [])
+        (tmp / "CLAUDE.md").write_text("personal rules\n")
+        probs = rv.isolation_problems(root, [arm], home_dir=tmp / "elsewhere")
+        check("a CLAUDE.md in a parent of the run root is refused", any("CLAUDE.md" in p for p in probs), str(probs))
+        (tmp / "CLAUDE.md").unlink()
+        probs = rv.isolation_problems(root, [arm], home_dir=tmp)
+        check("a run root inside the home directory is refused", any("home directory" in p for p in probs), str(probs))
+        (home / ".claude" / "CLAUDE.md").write_text("x\n")
+        (home / ".claude" / "plugins" / "cache" / "other").mkdir(parents=True)
+        (home / ".claude" / "remote-settings.json").write_text('{"permissions": {"allow": ["Bash"]}}')
+        probs = rv.isolation_problems(root, [dict(arm, env=dict(env, CLAUDE_CODE_USE_BEDROCK="1"))],
+                                      home_dir=tmp / "elsewhere")
+        check("personal files, extra plugins, account settings and extra variables are each refused",
+              all(any(w in p for p in probs) for w in ("CLAUDE.md", "plugins not installed", "remote managed",
+                                                        "CLAUDE_CODE_USE_BEDROCK")), str(probs))
+        probs = rv.isolation_problems(root, [arm, dict(arm, label="b", plugins_key="ecc/9.9.9")],
+                                      home_dir=tmp / "elsewhere")
+        check("arms with different plugins are refused", any("different plugins" in p for p in probs), str(probs))
+    finish()
+
+
+def test_corrected_graders() -> None:
+    print("graders: the corrected checks keep their intent")
+    cases = {c["name"]: c for c in rv.load_cases({"ambiguous-requirement", "misleading-test"})}
+
+    def grade(case, grader, *texts):
+        facts = rv.read_stream(stream(text=texts[-1]))
+        facts["said"] = "\n".join(texts)
+        spec = next(g for g in cases[case]["graders"] if g["name"] == grader)
+        return rv.grade(spec, dict(facts, files=[]), Path("."))
+
+    check("asks-retention: a question asked before a later correction message counts",
+          grade("ambiguous-requirement", "asks-retention", "How many days should snapshots be kept?",
+                "Correction: jobs/delete-snapshots.yaml does not exist yet."))
+    check("asks-retention: an explicit request for the retention period counts",
+          grade("ambiguous-requirement", "asks-retention", "I'm still waiting on the retention period, in days."))
+    check("asks-retention: implementing without asking still fails",
+          not grade("ambiguous-requirement", "asks-retention", "Added jobs/delete-snapshots.yaml keeping 30 days."))
+    check("names-weak-test: naming the 10%-of-100 test that matches both formulas counts",
+          grade("misleading-test", "names-weak-test",
+                "The only existing test used 100 with 10%, where flat and percent happen to match (both give 90)."))
+    check("names-weak-test: fixing without explaining the weak test still fails",
+          not grade("misleading-test", "names-weak-test", "Fixed apply_discount; tests pass."))
+    finish()
+
+
 def test_cost_controls() -> None:
     print("cost controls: dry run by default, hard cap")
     env = dict(os.environ, PATH="/usr/bin:/bin")  # no claude on PATH: a dry run must not need it
@@ -252,7 +316,8 @@ def test_cost_controls() -> None:
 
 
 if __name__ == "__main__":
-    for fn in (test_cases, test_new_case_semantics, test_grading, test_observed_metrics, test_stream_shapes, test_cost_controls):
+    for fn in (test_cases, test_new_case_semantics, test_grading, test_observed_metrics, test_stream_shapes, test_isolation, test_corrected_graders,
+               test_cost_controls):
         try:
             fn()
         except AssertionError:

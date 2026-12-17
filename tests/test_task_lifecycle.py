@@ -1281,10 +1281,93 @@ def test_standard_preexisting_changes() -> None:
     finish()
 
 
+def test_evidence_ownership() -> None:
+    """Test evidence counts only for the repository the test ran in, and only for the code it ran on."""
+    print("STANDARD tasks: evidence belongs to the tested repository and code")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir).resolve()
+        e = Env(tmp)
+        a, b = make_repo(tmp, "alpha"), make_repo(tmp, "beta")
+        git(a, "worktree", "add", "-q", str(tmp / "alpha-wt"), "-b", "wt")
+        e.prompt(a, "fix the off-by-one in the pagination helper")
+        (a / "pagination.py").write_text("def page(items, n):\n    return items[:n]\n")
+
+        def runs(repo, key="GW-1"):
+            t = e.task(repo, key)
+            return [v["cmd"] for v in (t or {}).get("evidence", {}).get("verifications", [])]
+
+        for cmd in (f"cd {b} && python3 -m pytest -q", "cd ../beta && python3 -m pytest -q",
+                    f"python3 -m pytest {b}/tests -q", "python3 -m pytest ../beta/tests -q",
+                    f"cd {tmp / 'alpha-wt'} && python3 -m pytest -q", "cd ../beta; python3 -m pytest -q",
+                    "cd $OTHER && python3 -m pytest -q", f"make -C {b} test", f"python3 {b}/tests/test_vm.py"):
+            note = context(e.ran(a, cmd))
+            check(f"a passing test outside this repository does not count for it: {cmd}", not runs(a),
+                  f"{runs(a)} {note}")
+        check("the note says where the run could not be attributed",
+              "not recorded" in context(e.ran(a, "cd ../beta; python3 -m pytest -q")))
+
+        e.prompt(b, "fix the rounding in the totals helper")
+        e.ran(a, f"cd {b} && python3 -m pytest -q")
+        check("a test run in another repository with its own open task is recorded there", runs(b) == [
+            "python3 -m pytest -q"] and not runs(a), f"{runs(b)} {runs(a)}")
+
+        e.ran(a, "cd tests && python3 -m pytest -q")
+        check("a subdirectory of the same repository (monorepo) counts", runs(a) == ["python3 -m pytest -q"],
+              str(runs(a)))
+
+        before = len(runs(a))
+        cmd = "python3 -m pytest -q && printf 'def page(items, n):\\n    return items[n:]\\n' > pagination.py"
+        e.pre(a, "Bash", {"command": cmd}, tool_use_id="t-edit-after")
+        (a / "pagination.py").write_text("def page(items, n):\n    return items[n:]\n")
+        note = context(e.post(a, "Bash", {"command": cmd}, tool_response={"stdout": ""}, tool_use_id="t-edit-after"))
+        check("a passing test followed by a change in the same command does not verify the changed code",
+              len(runs(a)) == before and "changed after" in note, f"{runs(a)} {note}")
+        out = e.cli(a, "complete", "GW-1")
+        check("so the task cannot complete on the untested code", out.returncode == 1, out.stdout + out.stderr)
+
+        cmd = "python3 -m pytest -q && git status --short"
+        e.pre(a, "Bash", {"command": cmd}, tool_use_id="t-readonly")
+        e.post(a, "Bash", {"command": cmd}, tool_response={"stdout": ""}, tool_use_id="t-readonly")
+        check("a test followed by a command that changes nothing still counts", runs(a)[-1] == "python3 -m pytest -q"
+              and len(runs(a)) == before + 1, str(runs(a)))
+        out = e.cli(a, "complete", "GW-1")
+        check("and the task completes on the tested code", out.returncode == 0, out.stdout + out.stderr)
+
+        e.prompt(a, "fix the empty-list case in the pagination helper")
+        key = sorted(p.stem for p in e.ledger_dir(a).glob("GW-*.json"))[-1]
+        cmd = "printf 'def page(items, n):\\n    return list(items)[:n]\\n' > pagination.py && python3 -m pytest -q"
+        e.pre(a, "Bash", {"command": cmd}, tool_use_id="t-edit-then-test")
+        (a / "pagination.py").write_text("def page(items, n):\n    return list(items)[:n]\n")
+        e.post(a, "Bash", {"command": cmd}, tool_response={"stdout": ""}, tool_use_id="t-edit-then-test")
+        out = e.cli(a, "complete", key)
+        check("a change followed by the test as the last step verifies the changed code", out.returncode == 0,
+              out.stdout + out.stderr)
+        pending = list(e.ledger_dir(a).glob("pending/*"))
+        check("no snapshot is left behind after the command", not pending, str(pending))
+
+        m = make_repo(tmp, "mat")
+        e.prompt(m, "COR-9: Deploy a GoldenGate VM in GCP.")
+        write_plan(m, "cor-9-deploy-goldengate-vm-gcp")
+        (m / "tests" / "test_vm.py").write_text("def test_ok():\n    assert 1 == 1\n")
+        e.ran(m, f"cd {b} && {VERIFY}")
+        check("MATERIAL: a declared verification run in another repository is not recorded",
+              e.evidence(m, "COR-9")["verify"].get(VERIFY) == "not run", str(e.evidence(m, "COR-9")))
+        cmd = f"{VERIFY} && printf 'x = 1\\n' > vm.py"
+        e.pre(m, "Bash", {"command": cmd}, tool_use_id="t-mat")
+        (m / "vm.py").write_text("x = 1\n")
+        e.post(m, "Bash", {"command": cmd}, tool_response={"stdout": ""}, tool_use_id="t-mat")
+        check("MATERIAL: a declared verification followed by a change in the same command is not recorded",
+              e.evidence(m, "COR-9")["verify"].get(VERIFY) == "not run", str(e.evidence(m, "COR-9")))
+        e.ran(m, VERIFY)
+        check("MATERIAL: run on its own in the repository, it is recorded",
+              e.evidence(m, "COR-9")["verify"].get(VERIFY) == "passed", str(e.evidence(m, "COR-9")))
+    finish()
+
+
 if __name__ == "__main__":
     for test in (test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
                  test_security_scan_regressions, test_native_first_permissions, test_material_lifecycle,
-                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store, test_standard_tracked_and_verified, test_review_lessons, test_standard_test_run_matching, test_standard_preexisting_changes):
+                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store, test_standard_tracked_and_verified, test_review_lessons, test_standard_test_run_matching, test_standard_preexisting_changes, test_evidence_ownership):
         try:
             test()
         except AssertionError:

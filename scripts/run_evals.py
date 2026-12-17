@@ -5,10 +5,15 @@ Runs the cases in evals/ through fresh headless sessions (`claude -p`, the same 
 every arm) against two isolated Groundwork installs built from git revisions, by default
 the M0 baseline (d7b94a8) and the current HEAD, and scores what the sessions actually did.
 
-Every arm is installed with `install.sh` into its own temporary HOME and CLAUDE_CONFIG_DIR
-(an isolated profile: no ECC, no OpenSpec install, no shell rc files, no launchd), so the
-real ~/.claude is never read or changed. Each run starts from a fresh copy of the case's
-fixture in a temporary directory.
+Every arm is installed with `install.sh` into its own temporary HOME and CLAUDE_CONFIG_DIR,
+with the plugins that installer itself adds (ECC) and nothing else, under a fresh folder in the
+system temp directory, never below $HOME: Claude Code reads CLAUDE.md and .claude/ from every
+parent of the working directory. Installer and sessions get a minimal environment (PATH, the
+arm's HOME/CLAUDE_CONFIG_DIR, TMPDIR, LANG and the credential). An isolation check runs before
+any paid run and refuses to start when a parent holds CLAUDE.md or .claude/, a managed settings
+file exists, an arm holds personal files or extra plugins, or the account applies remote
+settings; `--check-isolation` runs only that check. Each run starts from a fresh copy of the
+case's fixture; finished runs are moved into --out.
 
 Cost control. Nothing is run unless `--run` and `--max-cost-usd` are both given; without
 them the script prints the plan and an estimate. `--max-cost-usd` is a hard cap: a run
@@ -29,6 +34,7 @@ Usage:
   python3 scripts/run_evals.py                       # plan + estimate, no model calls
   python3 scripts/run_evals.py --run --max-cost-usd 15 [--model sonnet] [--repeats 1]
          [--cases a,b] [--base d7b94a8] [--candidate HEAD] [--per-run-usd 1.5] [--out DIR]
+  python3 scripts/run_evals.py --check-isolation     # build both arms, check isolation, no model calls
   python3 scripts/run_evals.py --rescore DIR         # score saved streams again, no model calls
 """
 from __future__ import annotations
@@ -159,7 +165,7 @@ def read_stream(lines) -> dict:
     """Facts from one session's stream-json lines: ordered tool calls, tool results, final text,
     the result event, and the non-assistant events (hooks, system notices)."""
     events, calls, results, other = [], [], {}, []
-    result = {}
+    result, said = {}, []
     for raw in lines:
         raw = raw.strip()
         if not raw:
@@ -178,6 +184,8 @@ def read_stream(lines) -> dict:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     calls.append({"id": b.get("id"), "name": b.get("name"),
                                   "input": b.get("input") if isinstance(b.get("input"), dict) else {}})
+                elif isinstance(b, dict) and b.get("type") == "text":
+                    said.append(str(b.get("text", "")))
         elif e.get("type") == "user" and isinstance(content, list):
             for b in content:
                 if isinstance(b, dict) and b.get("type") == "tool_result":
@@ -190,7 +198,8 @@ def read_stream(lines) -> dict:
         elif e.get("type") != "assistant":
             other.append(json.dumps(e))
     return {"events": events, "calls": calls, "results": results, "other": other,
-            "result": result, "text": str(result.get("result") or "")}
+            "result": result, "text": str(result.get("result") or ""),
+            "said": "\n".join(said + [str(result.get("result") or "")])}
 
 
 # ---------------------------------------------------------------- graders
@@ -199,6 +208,8 @@ def _target_text(spec, facts, work: Path) -> str:
     target = spec.get("target", "response")
     if target == "response":
         return facts["text"]
+    if target == "said":  # everything the session said to the user, not only its last message
+        return facts.get("said", facts["text"])
     if target == "files":
         return "\n".join(facts.get("files", []))
     if isinstance(target, dict) and target.get("source") == "file":
@@ -379,19 +390,80 @@ def charge(reported, budget: float) -> float:
 
 # ---------------------------------------------------------------- arms and runs
 
+CREDENTIAL_VARS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+PERSONAL_FILES = ("CLAUDE.md", "CLAUDE.local.md", ".claude")
+MANAGED_SETTINGS = ("/Library/Application Support/ClaudeCode/managed-settings.json",
+                    "/Library/Application Support/ClaudeCode/managed-mcp.json",
+                    "/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-mcp.json")
+ARM_PLUGINS = {"ecc"}  # installed by Groundwork's own install.sh, pinned, in both arms
+
+
+def clean_env(home: Path, tmp: Path) -> dict:
+    """The whole environment of an arm: no personal or company variables (GROUNDWORK_*, CLAUDE_*, proxies, ...) reach
+    the installer or the session; only the credential, by name."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+           "TMPDIR": str(tmp), "LANG": os.environ.get("LANG", "en_US.UTF-8"), "TERM": "dumb", "SHELL": "/bin/bash",
+           "USER": os.environ.get("USER", "eval"), "LOGNAME": os.environ.get("LOGNAME", "eval"),
+           "GROUNDWORK_NO_LAUNCHCTL": "1"}
+    env.update({k: os.environ[k] for k in CREDENTIAL_VARS if os.environ.get(k)})
+    return env
+
+
+def isolation_problems(run_root: Path, arms: list[dict], home_dir: Path | None = None) -> list[str]:
+    """Why the arms are not isolated from personal instructions, company settings or unrelated configuration; empty
+    when they are. Claude Code reads CLAUDE.md and .claude/ from every parent of the working directory, so no parent of
+    the run root may hold one."""
+    problems = []
+    for d in [run_root, *run_root.parents]:
+        for name in PERSONAL_FILES:
+            if (d / name).exists():
+                problems.append(f"{d / name} is a parent of the run folder; Claude Code would load it into every run")
+    home_dir = home_dir or Path.home()
+    if run_root.resolve() == home_dir.resolve() or home_dir.resolve() in run_root.resolve().parents:
+        problems.append(f"the run folder {run_root} is inside your home directory")
+    problems += [f"managed settings file {p} applies to every session on this machine" for p in MANAGED_SETTINGS
+                 if os.path.exists(p)]
+    for arm in arms:
+        cfg = Path(arm["env"]["CLAUDE_CONFIG_DIR"])
+        extra = sorted(set(arm["env"]) - {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "TMPDIR", "LANG", "TERM", "SHELL",
+                                         "USER", "LOGNAME", "GROUNDWORK_NO_LAUNCHCTL", *CREDENTIAL_VARS})
+        if extra:
+            problems.append(f"{arm['label']}: unexpected environment variables {', '.join(extra)}")
+        for name in ("CLAUDE.md", "CLAUDE.local.md", "settings.local.json"):
+            if (cfg / name).exists():
+                problems.append(f"{arm['label']}: {cfg / name} exists; it is not part of the Groundwork install")
+        plugins = {p.name for p in (cfg / "plugins" / "cache").glob("*")} if (cfg / "plugins" / "cache").is_dir() else set()
+        if plugins - ARM_PLUGINS:
+            problems.append(f"{arm['label']}: plugins not installed by Groundwork: {', '.join(sorted(plugins - ARM_PLUGINS))}")
+        remote = cfg / "remote-settings.json"
+        try:
+            if remote.exists() and json.loads(remote.read_text() or "{}"):
+                problems.append(f"{arm['label']}: the signed-in account applies remote managed settings "
+                                f"({remote}); use a credential without organisation settings")
+        except ValueError:
+            problems.append(f"{arm['label']}: {remote} could not be read")
+    if len({a.get("plugins_key") for a in arms}) > 1:
+        problems.append("the arms have different plugins installed")
+    return problems
+
+
 def build_arm(rev: str, label: str, root: Path) -> dict:
     src, home = root / f"src-{label}", root / f"home-{label}"
     src.mkdir(parents=True)
     home.mkdir(parents=True)
     archive = subprocess.run(["git", "-C", str(REPO_ROOT), "archive", rev], capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(src)], input=archive, check=True)
-    env = dict(os.environ, HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GROUNDWORK_NO_LAUNCHCTL="1")
+    tmp = root / f"tmp-{label}"
+    tmp.mkdir()
+    env = clean_env(home, tmp)
     log = subprocess.run(["bash", str(src / "install.sh")], cwd=str(src), env=env, capture_output=True, text=True)
     (root / f"install-{label}.log").write_text(log.stdout + log.stderr)
     if log.returncode != 0:
         raise SystemExit(f"install of {label} ({rev}) failed; see {root / f'install-{label}.log'}")
     version = (home / ".claude" / "groundwork" / "VERSION")
-    return {"label": label, "rev": rev, "env": env,
+    cache = home / ".claude" / "plugins" / "cache"
+    plugins = sorted(f"{p.parent.name}/{p.name}" for p in cache.glob("*/*/*")) if cache.is_dir() else []
+    return {"label": label, "rev": rev, "env": env, "plugins_key": ",".join(plugins),
             "version": version.read_text().strip() if version.exists() else "unknown"}
 
 
@@ -434,6 +506,8 @@ def main(argv=None) -> int:
     ap.add_argument("--candidate", default="HEAD")
     ap.add_argument("--out")
     ap.add_argument("--rescore")
+    ap.add_argument("--check-isolation", action="store_true",
+                    help="build both arms and check isolation only; no model calls, nothing spent")
     a = ap.parse_args(argv)
     if claims_success is None:
         print("ERROR: the scoring helpers in hooks/ could not be imported.")
@@ -458,17 +532,53 @@ def main(argv=None) -> int:
           f"model {a.model}, per-run cap ${a.per_run_usd:.2f}.")
     print(f"Estimate (ASSUMED token counts, not measured): about ${est['total_usd']:.2f}; "
           f"worst case at every per-run cap ${est['runs'] * a.per_run_usd:.2f}.")
-    if not (a.run and a.max_cost_usd):
-        print("Dry run: nothing was executed. Add --run --max-cost-usd <USD> to run with a hard cap.")
+    if not (a.check_isolation or (a.run and a.max_cost_usd)):
+        print("Dry run: nothing was executed. Add --run --max-cost-usd <USD> to run with a hard cap, or "
+              "--check-isolation to check the environment for free.")
         return 0
 
     out = Path(a.out) if a.out else Path(tempfile.mkdtemp(prefix="gw-evals-"))
-    arms = [build_arm(a.base, "base", out / "arms"), build_arm(a.candidate, "candidate", out / "arms")]
+    if (out / "runs").exists() or (out / "results.jsonl").exists():
+        print(f"ERROR: {out} already holds results; choose a new --out folder. Nothing was run.")
+        return 2
+    # Every run happens in the system temp directory, never below $HOME, so no personal CLAUDE.md is in its parents.
+    run_root = Path(tempfile.mkdtemp(prefix="gw-eval-run-", dir=tempfile.gettempdir())).resolve()
+    try:
+        return execute(a, cases, out, run_root)
+    finally:
+        shutil.rmtree(run_root, ignore_errors=True)
+
+
+def execute(a, cases, out: Path, run_root: Path) -> int:
+    arms = [build_arm(a.base, "base", run_root / "arms"), build_arm(a.candidate, "candidate", run_root / "arms")]
+    (out / "arms").mkdir(parents=True, exist_ok=True)
+    for log in (run_root / "arms").glob("install-*.log"):
+        shutil.copy2(log, out / "arms" / log.name)
+    problems = isolation_problems(run_root, arms)
+    if a.check_isolation:
+        print("Isolation check: " + ("PASS" if not problems else "FAIL"))
+        for p in problems:
+            print(f"  - {p}")
+        print("Credential for the runs: " + ("present" if any(arm["env"].get(k) for arm in arms for k in CREDENTIAL_VARS)
+                                             else "not set (ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN)"))
+        return 1 if problems else 0
+    if problems:
+        print("ERROR: the arms are not isolated; nothing was run or spent:")
+        for p in problems:
+            print(f"  - {p}")
+        return 2
     for arm in arms:
         if not logged_in(arm["env"]):
             print(f"ERROR: claude is not authenticated inside the isolated {arm['label']} arm. Set "
                   "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in this shell and run again. Nothing was spent.")
             return 2
+    problems = isolation_problems(run_root, arms)  # signing in can fetch the account's remote settings
+    if problems:
+        print("ERROR: after sign-in the arms are not isolated; nothing was run or spent:")
+        for p in problems:
+            print(f"  - {p}")
+        return 2
+    print("Isolation check: PASS")
     spent, rows, stopped = 0.0, [], False
     for rep in range(1, a.repeats + 1):
         for case in cases:
@@ -477,11 +587,14 @@ def main(argv=None) -> int:
                 if budget is None:
                     stopped = True
                     break
-                workdir = out / "runs" / arm["label"] / case["name"] / str(rep)
+                workdir = run_root / "runs" / arm["label"] / case["name"] / str(rep)
                 start = time.time()
                 facts = read_stream(run_case(case, arm, a.model, budget, workdir))
                 row = dict(score(case, facts, workdir / "work"), arm=arm["label"], rev=arm["rev"],
                            version=arm["version"], repeat=rep, wall_s=round(time.time() - start, 1))
+                kept = out / "runs" / arm["label"] / case["name"] / str(rep)
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(workdir), str(kept))
                 spent += charge(row["cost_usd"], budget)
                 rows.append(row)
                 with open(out / "results.jsonl", "a") as fh:

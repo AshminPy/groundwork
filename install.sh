@@ -16,6 +16,9 @@
 #   --agent-teams   also set CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 in settings.json
 #                   (Claude Code's experimental Agent Teams; opt-in, never default —
 #                   it changes how named subagents launch, see docs/en/agent-teams).
+#   --migration-check  only check whether installing over the current release removes safety
+#                   capabilities and ask for acceptance (GROUNDWORK_ACCEPT_REMOVALS=<major.minor> or
+#                   typing "remove"); exits 3 when not accepted. Changes nothing.
 #
 # Safe to re-run: every step is idempotent.
 #
@@ -29,13 +32,59 @@ CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 source "$HERE/scripts/lib/profile.sh"
 gw_profile_scope
 MERGE_ARGS=()
+MIGRATION_CHECK_ONLY=0
+MIGRATING_FROM_27=0
 for arg in "$@"; do
   case "$arg" in
     --agent-teams) MERGE_ARGS+=("--agent-teams") ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --migration-check) MIGRATION_CHECK_ONLY=1 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)"; exit 1 ;;
   esac
 done
+
+# ---- Migration acknowledgement ----------------------------------------------
+# Installing over a release that has safety capabilities this one lacks removes them. The owner must accept that
+# first: GROUNDWORK_ACCEPT_REMOVALS=<installed major.minor>, or typing "remove" at a terminal. Nothing is changed
+# before this check passes.
+THIS_VERSION="$(grep -m1 -oE '^## [0-9]+\.[0-9]+\.[0-9]+' "$HERE/CHANGELOG.md" | sed 's/^## //')"
+INSTALLED_VERSION="$(grep -m1 -oE '^[0-9]+\.[0-9]+\.[0-9]+' "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || true)"
+migration_check() {
+  [ -n "$INSTALLED_VERSION" ] || return 0
+  local installed_mm="${INSTALLED_VERSION%.*}" newest
+  newest="$(printf '%s\n%s\n' "$INSTALLED_VERSION" "$THIS_VERSION" | sort -V | tail -1)"
+  if [ "$installed_mm" != 2.7 ] && { [ "$INSTALLED_VERSION" = "$THIS_VERSION" ] || [ "$newest" != "$INSTALLED_VERSION" ]; }; then
+    return 0
+  fi
+  if [ "${GROUNDWORK_ACCEPT_REMOVALS:-}" = "$installed_mm" ]; then
+    echo "Accepted: installing $THIS_VERSION over $INSTALLED_VERSION removes its safety capabilities that $THIS_VERSION lacks (GROUNDWORK_ACCEPT_REMOVALS=$installed_mm)."
+    return 0
+  fi
+  if [ "$installed_mm" = 2.7 ]; then
+    echo "Groundwork $INSTALLED_VERSION is installed. $THIS_VERSION is built from the 2.6 line and does not have these"
+    echo "2.7 safety capabilities; installing it removes them:"
+    echo "  - the automatic backup before irreversible actions"
+    echo "  - session approvals and their scopes"
+    echo "  - cloud and cluster targets"
+    echo "  - the groundwork-workflows plugin and the groundwork-gateway MCP server"
+  else
+    echo "Groundwork $INSTALLED_VERSION is installed, newer than $THIS_VERSION. Installing $THIS_VERSION removes every"
+    echo "capability added after it."
+  fi
+  echo "./setup.sh and 'groundwork update' take a backup first, which 'groundwork rollback' restores; install.sh run on"
+  echo "its own takes no backup."
+  if [ -t 0 ]; then
+    local reply=""
+    printf 'Type "remove" to accept and continue, anything else to stop: '
+    IFS= read -r reply || reply=""
+    [ "$reply" = remove ] && return 0
+  fi
+  echo "Stopped: nothing was changed. To accept, type \"remove\" at the prompt, or set GROUNDWORK_ACCEPT_REMOVALS=$installed_mm."
+  return 3
+}
+migration_check || exit $?
+[ "${INSTALLED_VERSION%.*}" = 2.7 ] && MIGRATING_FROM_27=1
+[ "$MIGRATION_CHECK_ONLY" = 1 ] && exit 0
 
 echo "== Groundwork installer =="
 echo "Target: $CLAUDE_DIR"
@@ -73,6 +122,22 @@ if [ -n "$CLAUDE_VERSION" ]; then
   if [ "$(printf '%s\n' "$CLAUDE_VERSION" 2.1.295 | sort -V | head -1)" != 2.1.295 ]; then
     echo "WARNING: Claude Code $CLAUDE_VERSION predates hook onFailure (2.1.295): a mandatory Groundwork control that cannot run will not block. Update Claude Code."
   fi
+fi
+
+# ---- 0b. 2.7 pieces this release does not have -------------------------------
+# Accepted above. The exact files and registrations 2.7.0's install.sh added that this release does not ship; a
+# leftover would keep running 2.7 code beside this release.
+if [ "$MIGRATING_FROM_27" = 1 ]; then
+  echo "-- Removing the 2.7 pieces this release does not have --"
+  claude plugin uninstall groundwork-workflows@groundwork --scope user >/dev/null 2>&1 || true
+  claude plugin marketplace remove groundwork >/dev/null 2>&1 || true
+  claude mcp remove groundwork-gateway --scope user >/dev/null 2>&1 || true
+  rm -rf "$CLAUDE_DIR/groundwork/gateway" "$CLAUDE_DIR/groundwork/workflows"
+  rm -f "$CLAUDE_DIR/groundwork/policy.json" "$CLAUDE_DIR/groundwork/managed-settings.json"
+  for h in backup engine gateway_guard progress scope targets; do
+    rm -f "$CLAUDE_DIR/hooks/groundwork_$h.py" "$CLAUDE_DIR/hooks/__pycache__/groundwork_$h".*.pyc
+  done
+  echo "Removed: groundwork-workflows plugin, groundwork-gateway MCP server, 2.7-only hooks and policy files."
 fi
 
 # ---- 1. ECC -------------------------------------------------------------

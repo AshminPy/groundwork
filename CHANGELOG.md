@@ -7,8 +7,12 @@ ones, records what independent reviews find, asks before Jira writes through an 
 First output style. It is built on the 2.6 reliability baseline below.
 
 **Upgrade from 2.7.0: read first.** 2.8.0 is built from the 2.6 line, not from 2.7.0. 2.7.0's automatic backup before
-irreversible actions, session approvals and scopes, and cloud and cluster targets are not in 2.8.0, so
-`groundwork update` from 2.7.0 removes them. `groundwork rollback` restores the backup taken before the update.
+irreversible actions, session approvals and scopes, cloud and cluster targets, the groundwork-workflows plugin and
+the groundwork-gateway MCP server are not in 2.8.0. Installing over 2.7.x lists them and stops, changing nothing,
+until you accept: type `remove` at the prompt, or set `GROUNDWORK_ACCEPT_REMOVALS=2.7` when there is no terminal. Once
+accepted, the 2.7-only hooks, files and registrations are removed so no 2.7 code keeps running. `groundwork rollback`
+restores the backup taken before the update and registers the 2.7 gateway again. Installing over a newer release asks
+the same way.
 
 **Install**: `./setup.sh` from a clone (or `./install.sh`). **Health**: `groundwork doctor` or `./setup.sh --verify`
 (read-only). **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` from a clone; then start a new Claude Code
@@ -31,6 +35,11 @@ session. **Rollback**: `groundwork rollback` (latest backup) or `./setup.sh --ro
   function or an alias).
   Changes already in the working tree when the task started are not the task's own. Docs-only changes and
   repositories without tests are not asked for one.
+- **Evidence belongs to the tested repository and code.** A test run or declared verification counts only for the
+  repository it ran in (a `cd` that may not have happened, a variable directory or paths into another repository record
+  nothing, with a note); a repository with its own open task gets the run. A run followed by more commands in the same
+  call counts only when the working tree is unchanged by them, so a change after the test does not verify the changed
+  code. Monorepo subdirectories and `pytest && git status` still count.
 - **Review findings become local lessons.** A REVIEW RESULT may carry `Categories:` (requirement-misunderstood,
   existing-pattern-overlooked, incorrect-assumption, missing-negative-test, incomplete-validation,
   security-authorization-gap, regression-introduced). Categories of MUST FIX findings are counted in the local task

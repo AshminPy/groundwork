@@ -788,6 +788,14 @@ run_setup() {
   say "Target: $CLAUDE_DIR"
   check_prereqs
   [ -f "$INSTALLER" ] || die "installer not found: $INSTALLER"
+  local installed_version
+  installed_version="$(grep -m1 -oE '^[0-9]+\.[0-9]+\.[0-9]+' "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || true)"
+  local check_rc=0
+  bash "$INSTALLER" --migration-check || check_rc=$?
+  # 3 = not accepted. Any other failure is left to the install step, where install.sh runs the same check first.
+  [ "$check_rc" = 3 ] && exit 3
+  # Accepted once here; install.sh does not ask again.
+  if [ -n "$installed_version" ]; then export GROUNDWORK_ACCEPT_REMOVALS="${installed_version%.*}"; fi
   say ""
   say "Backing up the current Claude configuration (complete $CLAUDE_DIR)..."
   make_backup
@@ -899,6 +907,18 @@ run_rollback() {
     if [ -f "$b/claude/settings.json" ]; then [ -r "$CLAUDE_DIR/settings.json" ] || die "restore failed: settings.json unreadable"; fi
     say "Restored:"
     say "  $b/"
+    # A user-scope MCP registration can live outside the config dir, so a restored 2.7 install gets its gateway
+    # registered again, with the command 2.7.0's install.sh used.
+    if grep -q '^2\.7\.' "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null && [ -f "$CLAUDE_DIR/groundwork/gateway/server.py" ]; then
+      claude mcp remove groundwork-gateway --scope user >/dev/null 2>&1 || true
+      if claude mcp add groundwork-gateway --scope user -e "PYTHONPATH=$CLAUDE_DIR/groundwork" \
+           -e "GROUNDWORK_GATEWAY_AUDIT=$CLAUDE_DIR/groundwork/telemetry/gateway-audit.jsonl" \
+           -- python3 "$CLAUDE_DIR/groundwork/gateway/server.py" >/dev/null 2>&1; then
+        say "Re-registered the 2.7 groundwork-gateway MCP server."
+      else
+        say "WARNING: could not re-register the 2.7 groundwork-gateway MCP server; run the restored version's install.sh."
+      fi
+    fi
   else
     say "Restored:"
     say "  (no Claude configuration existed before Groundwork — $CLAUDE_DIR left absent)"

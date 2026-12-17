@@ -743,9 +743,72 @@ def test_isolated_profile_changes_nothing_outside() -> None:
               not list((cfg / "groundwork" / "launchagents").glob("*.plist")))
 
 
+def test_migration_acknowledgement() -> None:
+    """Installing over 2.7.x, or over a newer release, stops with nothing changed until the removals are accepted."""
+    print("migration: removed safety capabilities need explicit acceptance")
+    args = ("--non-interactive", "--profile", "work", "--schedule", "weekly")
+
+    def tree(cfg: Path) -> dict:
+        return {str(f.relative_to(cfg)): f.read_bytes() for f in sorted(cfg.rglob("*")) if f.is_file()}
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        b = Box(Path(tmpdir))
+        seed_existing(b.cfg)
+        (b.cfg / "groundwork" / "VERSION").write_text("2.7.0\n")
+        (b.cfg / "hooks").mkdir(parents=True, exist_ok=True)
+        (b.cfg / "hooks" / "groundwork_scope.py").write_text("# 2.7\n")
+        (b.cfg / "hooks" / "my_own_hook.py").write_text("# mine\n")
+        (b.cfg / "groundwork" / "gateway").mkdir()
+        (b.cfg / "groundwork" / "gateway" / "server.py").write_text("# 2.7\n")
+        (b.cfg / "groundwork" / "policy.json").write_text("{}\n")
+        before = tree(b.cfg)
+        r = b.run(*args)
+        check("2.7.0 without acceptance: setup exits 3", r.returncode == 3, r.stdout[-800:] + r.stderr[-400:])
+        check("2.7.0 without acceptance: lists the removed capabilities",
+              all(s in r.stdout for s in ("automatic backup before irreversible actions", "session approvals",
+                                          "cloud and cluster targets", "GROUNDWORK_ACCEPT_REMOVALS=2.7")), r.stdout)
+        check("2.7.0 without acceptance: nothing changed and no backup taken",
+              tree(b.cfg) == before and b.backup_dirs() == [], sorted(set(tree(b.cfg)) ^ set(before)))
+        r = subprocess.run(["bash", str(REPO_ROOT / "install.sh")], capture_output=True, text=True, env=b.env,
+                           timeout=60)
+        check("2.7.0, install.sh run directly without acceptance: exits 3, nothing changed",
+              r.returncode == 3 and tree(b.cfg) == before, r.stdout[-600:])
+        r = b.run(*args, extra={"GROUNDWORK_ACCEPT_REMOVALS": "2.6"})
+        check("2.7.0 with a wrong acceptance value: still stops", r.returncode == 3 and tree(b.cfg) == before,
+              r.stdout[-600:])
+        r = b.run(*args, extra={"GROUNDWORK_ACCEPT_REMOVALS": "2.7"})
+        version = (b.cfg / "groundwork" / "VERSION").read_text().strip()
+        check("2.7.0 accepted: setup completes, asks once, takes a backup first",
+              r.returncode == 0 and "GROUNDWORK_ACCEPT_REMOVALS=2.7)" in r.stdout
+              and "session approvals" not in r.stdout
+              and len(b.backup_dirs()) == 1 and version != "2.7.0", r.stdout[-1200:] + r.stderr[-400:])
+        check("2.7.0 accepted: 2.7-only hook, gateway and policy removed; the user's own hook kept",
+              not (b.cfg / "hooks" / "groundwork_scope.py").exists() and not (b.cfg / "groundwork" / "gateway").exists()
+              and not (b.cfg / "groundwork" / "policy.json").exists() and (b.cfg / "hooks" / "my_own_hook.py").exists())
+        backup_version = b.backup_dirs()[0] / "claude" / "groundwork" / "VERSION" if b.backup_dirs() else None
+        check("2.7.0 accepted: the backup holds the 2.7.0 install",
+              any(p.read_text().strip() == "2.7.0" for p in b.backup_dirs()[0].rglob("VERSION")) if backup_version
+              else False)
+
+    for installed, asks in (("2.6.0", False), ("9.0.0", True)):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            b = Box(Path(tmpdir))
+            seed_existing(b.cfg)
+            (b.cfg / "groundwork" / "VERSION").write_text(installed + "\n")
+            r = b.run(*args)
+            if asks:
+                check(f"{installed} (newer) without acceptance: stops", r.returncode == 3 and b.backup_dirs() == [],
+                      r.stdout[-600:])
+            else:
+                check(f"{installed}: no acceptance needed, setup completes",
+                      r.returncode == 0 and "GROUNDWORK_ACCEPT_REMOVALS" not in r.stdout, r.stdout[-800:])
+    finish()
+
+
 if __name__ == "__main__":
     for t in (test_setup, test_verify_reports_ecc_version, test_capabilities_and_routines, test_routine_configuration_wizard,
-              test_profile_driven_wizard_fires_on_both_entry_points, test_isolated_profile_changes_nothing_outside):
+              test_profile_driven_wizard_fires_on_both_entry_points, test_isolated_profile_changes_nothing_outside,
+              test_migration_acknowledgement):
         try:
             t()
         except AssertionError:
