@@ -3,6 +3,7 @@
 #
 # Removes only what Groundwork added:
 #   - ~/.claude/rules/groundwork/ (the rule files), ~/.claude/groundwork/playbooks/ and VERSION
+#   - ~/.claude/output-styles/evidence-first.md, only while it is unchanged since Groundwork installed it
 #     (telemetry records under ~/.claude/groundwork/telemetry/ — including Routines' own run
 #      history, routines.jsonl — dashboards under reports/, and investigation-continuity notes
 #      under investigations/, and task briefs under briefs/ are all kept — they are your data; the launchd report job
@@ -71,6 +72,18 @@ doc_drift"
       python3 "$CLAUDE_DIR/groundwork/bin/groundwork_routines.py" schedule "$r" disabled >/dev/null 2>&1 || true
     fi
   done <<< "$routine_names"
+fi
+# The Evidence First output style: removed only when it is still the copy Groundwork installed (recorded checksum).
+STYLE_DST="$CLAUDE_DIR/output-styles/evidence-first.md"
+STYLE_MARK="$CLAUDE_DIR/groundwork/output-style.sha256"
+if [ -f "$STYLE_MARK" ]; then
+  if [ -f "$STYLE_DST" ] && [ ! -L "$STYLE_DST" ] && [ "$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$STYLE_DST")" = "$(cat "$STYLE_MARK")" ]; then
+    rm -f "$STYLE_DST"
+    rmdir "$CLAUDE_DIR/output-styles" 2>/dev/null || true
+  elif [ -e "$STYLE_DST" ]; then
+    echo "Kept $STYLE_DST (changed since Groundwork installed it)."
+  fi
+  rm -f "$STYLE_MARK"
 fi
 rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/bin"
 rm -f "$CLAUDE_DIR/groundwork/config.json" \

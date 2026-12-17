@@ -339,9 +339,102 @@ def test_engineering_precedence() -> None:
     finish()
 
 
+
+def _isolated_install_env(tmp: Path) -> tuple[Path, dict]:
+    """A temporary CLAUDE_CONFIG_DIR and HOME with stubbed claude/openspec, as in test_install_copies_playbooks."""
+    cfg = tmp / "claude"
+    cfg.mkdir()
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "2.1.316 (Claude Code)";; plugin) echo "ecc@ecc";; *) exit 0;; esac\n')
+    (bin_dir / "openspec").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "1.12.0";; *) exit 0;; esac\n')
+    for f in ("claude", "openspec"):
+        os.chmod(bin_dir / f, 0o755)
+    home_dir = tmp / "home"
+    home_dir.mkdir()
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CLAUDE_CONFIG_DIR=str(cfg), HOME=str(home_dir),
+               NODE_USE_SYSTEM_CA="0", GROUNDWORK_LAUNCH_AGENTS_DIR=str(tmp / "launch-agents"),
+               GROUNDWORK_NO_LAUNCHCTL="1", GROUNDWORK_OS="darwin")
+    return cfg, env
+
+
+def test_install_output_style() -> None:
+    """The Evidence First style: default on a fresh install, a user's explicit style kept, a Groundwork-set legacy
+    style upgraded, and uninstall removes only what Groundwork owns."""
+    print("install.sh / uninstall.sh: Evidence First output style (isolated config dirs)")
+    if shutil.which("bash") is None:
+        print("  skip: bash not available")
+        return
+    shipped = REPO_ROOT / "output-styles" / "evidence-first.md"
+    check("the style ships in the repository with its name", shipped.is_file()
+          and "name: Evidence First" in shipped.read_text())
+
+    def run(script: str, env: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(REPO_ROOT / script)], capture_output=True, text=True, env=env, timeout=180)
+
+    def settings(cfg: Path) -> dict:
+        return json.loads((cfg / "settings.json").read_text())
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg, env = _isolated_install_env(Path(tmpdir))
+        (cfg / "settings.json").write_text("{}")
+        r = run("install.sh", env)
+        style = cfg / "output-styles" / "evidence-first.md"
+        check("fresh install exits 0", r.returncode == 0, r.stderr[-300:])
+        check("fresh install: style file installed byte-identical", style.is_file()
+              and style.read_bytes() == shipped.read_bytes())
+        check("fresh install: outputStyle defaults to Evidence First, recorded as Groundwork's",
+              settings(cfg).get("outputStyle") == "Evidence First" and json.loads(
+                  (cfg / "settings.json.groundwork-owned.json").read_text()).get("outputStyle") == "Evidence First")
+        r = run("uninstall.sh", env)
+        check("uninstall removes the unchanged style file and the outputStyle Groundwork set",
+              r.returncode == 0 and not style.exists() and "outputStyle" not in settings(cfg)
+              and not (cfg / "groundwork" / "output-style.sha256").exists(), r.stdout[-300:])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg, env = _isolated_install_env(Path(tmpdir))
+        (cfg / "settings.json").write_text(json.dumps({"outputStyle": "Explanatory"}))
+        (cfg / "output-styles").mkdir()
+        mine = cfg / "output-styles" / "evidence-first.md"
+        mine.write_text("---\nname: Evidence First\n---\nmy own version\n")
+        r = run("install.sh", env)
+        check("existing preference: the user's outputStyle and their own style file are kept",
+              r.returncode == 0 and settings(cfg).get("outputStyle") == "Explanatory"
+              and mine.read_text().endswith("my own version\n") and "Kept your own" in r.stdout, r.stdout[-400:])
+        r = run("uninstall.sh", env)
+        check("uninstall keeps what the user owns", settings(cfg).get("outputStyle") == "Explanatory"
+              and mine.read_text().endswith("my own version\n"))
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg, env = _isolated_install_env(Path(tmpdir))
+        (cfg / "settings.json").write_text(json.dumps({"outputStyle": "Concise"}))
+        (cfg / "settings.json.groundwork-owned.json").write_text(json.dumps({"outputStyle": "Concise"}))
+        r = run("install.sh", env)
+        style = cfg / "output-styles" / "evidence-first.md"
+        check("upgrade: the Concise style an earlier Groundwork set becomes Evidence First",
+              r.returncode == 0 and settings(cfg).get("outputStyle") == "Evidence First" and style.is_file()
+              and json.loads((cfg / "settings.json.groundwork-owned.json").read_text())["outputStyle"] == "Evidence First",
+              r.stdout[-400:])
+        style.write_text(style.read_text() + "\n- my addition\n")
+        r = run("install.sh", env)
+        check("upgrade: a style file the user changed after install is not replaced",
+              style.read_text().endswith("- my addition\n") and "Kept your own" in r.stdout, r.stdout[-300:])
+        r = run("uninstall.sh", env)
+        check("uninstall keeps the changed style file but removes the outputStyle Groundwork set",
+              style.is_file() and "outputStyle" not in settings(cfg), r.stdout[-300:])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg, env = _isolated_install_env(Path(tmpdir))
+        (cfg / "settings.json").write_text(json.dumps({"outputStyle": "Concise"}))
+        r = run("install.sh", env)
+        check("a user's own Concise (no Groundwork record) is never upgraded",
+              settings(cfg).get("outputStyle") == "Concise", r.stdout[-300:])
+    finish()
+
+
 if __name__ == "__main__":
     for t in (test_router_and_playbooks, test_install_copies_playbooks, test_install_node_version_check,
-              test_setup_node_still_too_old_after_install, test_engineering_precedence):
+              test_setup_node_still_too_old_after_install, test_engineering_precedence, test_install_output_style):
         try:
             t()
         except AssertionError:
