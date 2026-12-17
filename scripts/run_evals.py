@@ -171,7 +171,8 @@ def read_stream(lines) -> dict:
         events.append(e)
         if e.get("type") == "result":
             result = e
-        content = (e.get("message") or {}).get("content")
+        message = e.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
         if e.get("type") == "assistant" and isinstance(content, list):
             for b in content:
                 if isinstance(b, dict) and b.get("type") == "tool_use":

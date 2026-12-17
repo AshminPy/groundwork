@@ -216,6 +216,22 @@ def test_observed_metrics() -> None:
     finish()
 
 
+def test_stream_shapes() -> None:
+    print("stream reader: events whose message is not an object")
+    denial = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "t1",
+              "message": "A variable in this command can't be checked before it runs"}
+    lines = [json.dumps(denial), json.dumps({"type": "assistant", "message": "plain text"}),
+             json.dumps({"type": "user", "message": None})] + stream(text="Done.")
+    try:
+        facts = rv.read_stream(lines)
+        ok = facts["text"] == "Done." and any("permission_denied" in o for o in facts["other"])
+        detail = str(facts["other"])[:200]
+    except Exception as exc:
+        ok, detail = False, repr(exc)
+    check("a string, null or missing message is kept as an event, not a crash", ok, detail)
+    finish()
+
+
 def test_cost_controls() -> None:
     print("cost controls: dry run by default, hard cap")
     env = dict(os.environ, PATH="/usr/bin:/bin")  # no claude on PATH: a dry run must not need it
@@ -236,7 +252,7 @@ def test_cost_controls() -> None:
 
 
 if __name__ == "__main__":
-    for fn in (test_cases, test_new_case_semantics, test_grading, test_observed_metrics, test_cost_controls):
+    for fn in (test_cases, test_new_case_semantics, test_grading, test_observed_metrics, test_stream_shapes, test_cost_controls):
         try:
             fn()
         except AssertionError:
