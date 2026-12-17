@@ -8,8 +8,8 @@
                        tree, discarding Git history or work, credential access, elevated privileges, Groundwork's own
                        hooks and settings, commands that cannot be checked — return Claude Code's native "ask", so
                        the user authorizes them in the normal permission prompt. Everything else is untouched.
-  PostToolUse          evidence for open tasks: declared verification commands, review results, sensitive
-  PostToolUseFailure   operations, and completion when the change is archived natively
+  PostToolUse          evidence for open tasks: declared verification commands, test runs (STANDARD tasks), review
+  PostToolUseFailure   results, sensitive operations, and completion when the change is archived natively
 
 No approval codes, no scope gate: plans and implementation can be revised at any time. Fail-open: an unreadable
 input never blocks work; an internal error while checking a command asks the user, and a missing module or
@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1080,6 +1081,214 @@ def verification_match(segs, verify_cmd: str) -> tuple[str | None, int | None]:
     return found, None
 
 
+ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+OPTION_ENV = re.compile(r"(?i)ADDOPTS|OPTIONS|ARGS|FLAGS")  # env that changes what the runner runs (PYTEST_ADDOPTS=…)
+LAUNCHERS = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("npx",))
+RUNNERS = {"pytest": 1, "tox": 1, "nox": 1}
+SUBCOMMAND_RUNNERS = {("npm", "test"), ("npm", "run", "test"), ("yarn", "test"), ("go", "test"), ("cargo", "test"),
+                      ("make", "test"), ("terraform", "validate"), ("terraform", "plan")}
+NOT_A_RUN = {"--collect-only", "--co", "--help", "-h", "--version"}
+# Flags that make a runner list, plan or build its tests without running them, per runner.
+NO_RUN_FLAGS = {"pytest": {"--setup-plan", "--setup-only", "--fixtures", "--markers"},
+                "tox": {"-l", "--listenvs", "-a", "--listenvs-all"}, "go": {"-list"}, "cargo": {"--no-run"},
+                "make": {"-n", "--dry-run", "--just-print", "--recon", "-q", "--question"}}
+REDEFINES = {"function", "alias", "shopt"}  # can make the runner name run something else in the same command
+PY_TEST_FILE = re.compile(r"(?:^|/)(?:tests?/\S*\.py|test_\S*\.py)$")
+
+
+def test_invocation(argv) -> bool:
+    """True when the segment runs a test runner as its own command: the runner is the command word (after plain env
+    assignments, or behind uv/poetry/pipenv run or npx), not an argument of echo, grep, pip, a shell -c or eval."""
+    i = 0
+    while i < len(argv) and ENV_ASSIGN.match(argv[i]):
+        if OPTION_ENV.search(argv[i].split("=", 1)[0]):
+            return False
+        i += 1
+    rest = list(argv[i:])
+    for launcher in LAUNCHERS:
+        if tuple(rest[:len(launcher)]) == launcher:
+            rest = rest[len(launcher):]
+            break
+    if not rest or any(a in NOT_A_RUN for a in rest):
+        return False
+    head = os.path.basename(rest[0])
+    no_run = NO_RUN_FLAGS.get("pytest" if head.startswith("python") else head, set())
+    if any(a in no_run or a.split("=", 1)[0] in no_run for a in rest[1:]):
+        return False
+    if head in RUNNERS:
+        return True
+    if any(tuple([head] + rest[1:len(sub)]) == sub for sub in SUBCOMMAND_RUNNERS):
+        return True
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", head):
+        args = rest[1:]
+        if args[:2] in (["-m", "pytest"], ["-m", "unittest"]):
+            return True
+        return bool(args) and not args[0].startswith("-") and bool(PY_TEST_FILE.search(args[0]))
+    return False
+
+
+def indexed_test_runs(segs) -> list[tuple[int, str, bool]]:
+    """(segment index, command, counted) for each test run. Counted when its exit status is the tool's exit status, by
+    the same rule as a declared verification (verification_match); piped or `|| …` runs are not observable. A `trap`, a
+    shell function definition or an alias anywhere in the command can change what runs or its exit status, so nothing
+    in it counts."""
+    trapped = any(s["argv"] and s["argv"][0] in REDEFINES | {"trap"} for s in segs) \
+        or any(s["next"] == "(" and s["argv"] for s in segs)  # `name() { …; }` defines a shell function
+    out = []
+    for k, s in enumerate(segs):
+        if not s["argv"] or not test_invocation(s["argv"]):
+            continue
+        later_ok = all(t["prev"] == "&&" for t in segs[k + 1:])
+        observable = s["prev"] in (None, ";", "&&", "\n") and later_ok and s["next"] in (None, "&&", "\n")
+        out.append((k, " ".join(s["argv"]), observable and not trapped))
+    return out
+
+
+def test_runs(segs) -> list[tuple[str, bool]]:
+    return [(cmd, counted) for _k, cmd, counted in indexed_test_runs(segs)]
+
+
+DIR_CHANGERS = {"cd", "pushd", "popd"}
+PATH_OPTIONS = {"-C", "--directory", "--prefix", "--rootdir", "--manifest-path", "--project", "-c", "--chdir", "--cwd"}
+
+
+def certain_dirs(segs, cwd: str) -> list[str | None]:
+    """The directory each segment certainly runs in, or None when it is unknown. A literal `cd DIR` / `pushd DIR` moves
+    it only when joined to the next command by `&&` (only then did the `cd` certainly succeed first); any other
+    directory change (`cd X;`, a variable target, `popd`, a `cd` inside a group) or leaving a subshell makes it
+    unknown from there on."""
+    cur, out = os.path.abspath(cwd), []
+    for s in segs:
+        out.append(cur)
+        argv = unwrap_run(s["argv"]) if s["argv"] else []
+        words = [os.path.basename(w) for w in argv]
+        if words and words[0] in ("cd", "pushd"):
+            target = _cd_target(s["argv"])
+            cur = os.path.normpath(os.path.join(cur, target)) if (cur and target and s["next"] == "&&") else None
+        elif any(w in DIR_CHANGERS for w in words):
+            cur = None
+        if s["next"] == ")":
+            cur = None
+    return out
+
+
+TEST_TARGET_FILE = re.compile(r"(?:^|/)(?:tests?/\S*|test_\S*|\S*_test\.\w+|\S*\.(?:test|spec)\.\w+|"
+                              r"Cargo\.toml|package\.json|go\.mod|pyproject\.toml|setup\.py|pom\.xml|build\.gradle)$")
+
+
+def _is_test_target(p: str) -> bool:
+    """A file or directory a test runner would run: a test file, a project manifest, or a directory holding them."""
+    if os.path.isfile(p):
+        return bool(TEST_TARGET_FILE.search(p))
+    try:
+        names = os.listdir(p)[:500]
+    except OSError:
+        return False
+    return any(n in ("tests", "test") or TEST_TARGET_FILE.search(n) for n in names)
+
+
+def evidence_owner(argv: list[str], d: str | None, root_of) -> str | None:
+    """The repository (work tree top level) whose code a test or verification command in directory `d` exercises:
+    the repository of `d`, or of the paths it names (positional or after -C/--prefix/--rootdir/...). None when the
+    directory is unknown, a value is computed, or the paths span repositories. A path that does not exist yet (an
+    output file, a pytest node id `file::test`) belongs to the repository of its nearest existing parent. A path
+    outside every repository that follows a directory option or is a test file, manifest or test directory is the
+    run's target, so the run is not this repository's; any other such path (`--basetemp /tmp`, `/etc/hosts`,
+    `~/.kube/config`) does not decide the owner."""
+    base = root_of(d) if d else None
+    if not base:
+        return None
+    values, words, i = [], argv[1:], 0
+    while i < len(words):
+        w = words[i]
+        if w in PATH_OPTIONS and i + 1 < len(words):
+            values.append((words[i + 1], "dir"))
+            i += 2
+            continue
+        if w.startswith("--") and "=" in w and w.split("=", 1)[0] in PATH_OPTIONS:
+            values.append((w.split("=", 1)[1], "dir"))
+        elif not w.startswith("-") and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+            values.append((w, "arg"))
+        i += 1
+    found = set()
+    for v, kind in values[:32]:
+        if "$" in v or "`" in v:
+            return None
+        p = os.path.normpath(os.path.join(d, os.path.expanduser(v.split("::", 1)[0])))
+        exists = os.path.exists(p)
+        while not os.path.exists(p) and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        r = root_of(p)
+        if r:
+            found.add(r)
+        elif kind == "dir" or (exists and _is_test_target(p)):
+            return None
+    if not found:
+        return base
+    return found.pop() if len(found) == 1 else None
+
+
+def pending_path(root: str, tool_use_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", tool_use_id)[:120]
+    return gt.ledger_dir(root) / "pending" / f"{safe}.json"
+
+
+def snapshot_before(data: dict) -> None:
+    """Before a command that runs more steps after a test or verification, store the fingerprint of the code that
+    command will exercise, so PostToolUse can tell whether files changed after it. Never blocks the command."""
+    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    tool_use_id = str(data.get("tool_use_id") or "")
+    if not tool_use_id or not isinstance(ti.get("command"), str) or ti.get("run_in_background"):
+        return
+    segs = split_segments(ti["command"]) or []
+    last = max((k for k, s in enumerate(segs) if s["argv"]), default=-1)
+    cwd = data.get("cwd") or os.getcwd()
+    root = gt.repo_root(cwd)
+    tasks = gt.open_tasks(root) if root else []
+    declared = [toks for t in tasks if t.get("change") for v in gt.read_plan(root, t)["verify"]
+                if (toks := _norm_tokens(v))]
+    candidates = {k for k, _cmd, counted in indexed_test_runs(segs) if counted}
+    candidates |= {k for k, s in enumerate(segs) if s["argv"] and _norm_tokens(" ".join(s["argv"])) in declared}
+    candidates = {k for k in candidates if k < last}
+    if not candidates:
+        return
+    dirs, cache = certain_dirs(segs, cwd), {}
+    owners = {o for k in candidates if (o := evidence_owner(segs[k]["argv"], dirs[k], _root_cache(cache)))}
+    for owner in owners:
+        if gt.open_tasks(owner):
+            path = pending_path(owner, tool_use_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for old in path.parent.glob("*.json"):
+                if time.time() - old.stat().st_mtime > 86400:
+                    old.unlink(missing_ok=True)
+            path.write_text(json.dumps({"fp": gt.fingerprint(owner, {})}))
+
+
+def _root_cache(cache: dict):
+    def root_of(path: str) -> str | None:
+        d = path if os.path.isdir(path) else os.path.dirname(path)
+        if d not in cache:
+            cache[d] = gt.repo_root(d)
+        return cache[d]
+    return root_of
+
+
+def unchanged_after(owner: str, k: int, segs, tool_use_id: str, snaps: dict) -> bool:
+    """True when the code a test or verification at segment k ran on is the code now: it was the last step, or the
+    fingerprint stored before the command equals the one after it."""
+    if not any(s["argv"] for s in segs[k + 1:]):
+        return True
+    if owner not in snaps:
+        snaps[owner] = None
+        if tool_use_id:
+            path = pending_path(owner, tool_use_id)
+            try:
+                snaps[owner] = json.loads(path.read_text()).get("fp")
+            except (OSError, ValueError, AttributeError):
+                pass
+    return bool(snaps[owner]) and snaps[owner] == gt.fingerprint(owner, {})
+
+
 def _response_text(resp) -> str:
     if isinstance(resp, str):
         return resp
@@ -1105,6 +1314,9 @@ def emit(obj) -> None:
 
 # (words in the reason, expected change, risk, why approval is required); the first match explains the prompt.
 EXPLANATIONS = (
+    (("Jira", "MCP connector"), "creates or changes content other people see, posted under your account",
+     "it is visible to others at once and attributed to you; it cannot be silently taken back",
+     "messages and changes that other people see need the owner's approval"),
     (("settings", "hooks", "ledger"), "may change Claude Code settings, Groundwork's hooks or its task records",
      "it can weaken or switch off the safety checks", "changes to the safety controls are the owner's decision"),
     (("credential",), "reads, prints, stores or changes credentials", "a secret can be exposed or an identity changed",
@@ -1130,15 +1342,25 @@ EXPLANATIONS = (
 )
 
 
+# Secret-shaped text is masked before it reaches a prompt (the prompt is shown on screen and kept in the transcript).
+SECRET_VALUE = re.compile(r"(?i)((?:authorization|bearer|token|passw(?:or)?d|secret|api[_-]?key|access[_-]?key)"
+                          r"[\"']?\s*[:=]?\s*(?:bearer\s+)?)[^\s\"',;]{4,}")
+LONG_OPAQUE = re.compile(r"(?<![\w/.-])[A-Za-z0-9+/_=-]{32,}(?![\w/.-])")
+
+
+def redact(text: str) -> str:
+    return LONG_OPAQUE.sub("<redacted>", SECRET_VALUE.sub(lambda m: m.group(1) + "<redacted>", text or ""))
+
+
 def explain(reason: str, target: str = "") -> str:
     """The prompt text: what Groundwork found, the target, the expected change, the risk and why approval is
     required. A field Groundwork cannot know is left out rather than guessed."""
     change, risk, why = next(((c, r, w) for words, c, r, w in EXPLANATIONS if any(x in reason for x in words)),
                              ("may change something outside routine work", "it may not be reversible",
                               "company policy requires the owner's approval"))
-    parts = ["Groundwork: " + reason.rstrip(".") + "."]
+    parts = ["Groundwork asks. Purpose: " + redact(reason).rstrip(".") + "."]
     if target:
-        parts.append(f"Target: {target[:160]}.")
+        parts.append(f"Target: {redact(target)[:160]}.")
     parts += [f"Expected change: {change}.", f"Risk: {risk}.", f"Approval required: {why}."]
     return " ".join(parts)
 
@@ -1210,7 +1432,8 @@ def on_prompt(data: dict) -> None:
                 f"Intake checklist:\n{checklist}\n"
                 f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}"))
         add_context("UserPromptSubmit", (
-            f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement and test. When done: "
+            f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement, then run the project's tests on "
+            f"their own (a behaviour change needs a passing run on the final code). When done: "
             f"{gt.task_cli()} complete {t['key']}."))
     tasks = [t for t in res["tasks"] if t]
     if tasks:
@@ -1519,10 +1742,39 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     return False
 
 
+# Jira tools that create or change content other people see. The connector's server name differs per account (a
+# UUID) and native permission rules document no wildcard in the server position (code.claude.com/docs/en/permissions,
+# "Tool name wildcards"), so the tool part of the name is matched here. Reads (get, search, list) are not listed and
+# stay with Claude Code's own permission flow. The connector's generic write tools reach the same writes.
+JIRA_WRITE_TOOLS = {"createjiraissue": "creates a Jira issue", "editjiraissue": "edits a Jira issue",
+                    "addoreditjiraissuecomment": "adds or edits a Jira comment",
+                    "addcommenttojiraissue": "adds a Jira comment", "transitionjiraissue": "changes a Jira issue's status"}
+CONNECTOR_WRITE_TOOLS = {"executewrite": "runs a write action", "executedestructive": "runs a destructive action"}
+
+
+def check_mcp(tool: str, ti: dict) -> None:
+    """MCP calls that write content other people see ask the owner; every other MCP call is left to Claude Code."""
+    if not tool.startswith("mcp__"):
+        return
+    name = tool.rsplit("__", 1)[-1]
+    what = JIRA_WRITE_TOOLS.get(name.lower())
+    if what:
+        key = next((str(ti[k]) for k in ("issueIdOrKey", "issueKey", "projectKey") if isinstance(ti.get(k), (str, int))), "")
+        ask(f"this {what} through an MCP connector ({name})", f"Jira {key}" if key else "")
+    what = CONNECTOR_WRITE_TOOLS.get(name.lower())
+    if what:
+        ask(f"this {what} through an MCP connector ({name}); Groundwork cannot see what it changes")
+
+
 def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    if tool == "Bash":
+        try:
+            snapshot_before(data)
+        except Exception:
+            pass  # without a snapshot the run simply does not count; the command itself is never blocked
     try:
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
@@ -1530,6 +1782,8 @@ def on_pre(data: dict) -> None:
             check_command(ti["command"], cwd, str(data.get("transcript_path") or ""))
         elif tool == "PowerShell" and isinstance(ti.get("command"), str):
             ask("PowerShell commands are not parsed, so Groundwork cannot tell what this one does.")
+        elif tool.startswith("mcp__"):
+            check_mcp(tool, ti)
     except SystemExit:
         raise
     except Exception as exc:
@@ -1547,6 +1801,41 @@ def _credential_read(label: str) -> bool:
     return bool(m and m.group(1) in CREDENTIAL_FILE_READERS)
 
 
+def record_test_runs(segs, dirs, root_of, root, tasks, ok, detail, tool_use_id, snaps, owners) -> list[str]:
+    """Record each observable test run for the open STANDARD tasks of the repository it exercised, when the code it
+    ran on is the current code. Returns the notes for the agent."""
+    notes, here = [], [t for t in tasks if t.get("tier") != gt.MATERIAL]
+    runs = indexed_test_runs(segs)
+    for k, cmd, counted in runs:
+        if not counted:
+            continue
+        owner = evidence_owner(segs[k]["argv"], dirs[k], root_of)
+        if owner:
+            owners.add(owner)
+        standard = here if owner == root else (
+            [t for t in gt.open_tasks(owner) if t.get("tier") != gt.MATERIAL] if owner else [])
+        if not owner:
+            if here:
+                notes.append(f"test run `{gt.clip(cmd, 80)}` not recorded: it ran outside this repository, or "
+                             "Groundwork could not tell where it ran. Run it from the repository (or `cd DIR && …`).")
+            continue
+        if not standard:
+            continue
+        if not unchanged_after(owner, k, segs, tool_use_id, snaps):
+            notes.append(f"test run `{gt.clip(cmd, 80)}` not recorded: files changed after it ran in the same command "
+                         "(or that could not be checked), so it did not test the current code. Run it again on its own.")
+            continue
+        for t in standard:
+            gt.record_verification(owner, t["key"], cmd, ok, detail)
+        where = "" if owner == root else f" in {owner}"
+        notes.append(f"test run `{gt.clip(cmd, 80)}` recorded as {'PASSED' if ok else 'FAILED'} for "
+                     f"{', '.join(t['key'] for t in standard)}{where}.")
+    if here and runs and not any(c for _k, _cmd, c in runs):
+        notes.append(f"`{gt.clip(runs[0][1], 80)}` ran piped, after ||, or with a trap or function definition, so its "
+                     "result is not observable and it does not count as a test run. Run it on its own.")
+    return notes
+
+
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
@@ -1554,11 +1843,7 @@ def on_post(data: dict) -> None:
         return
     cwd = data.get("cwd") or os.getcwd()
     root = gt.repo_root(cwd)
-    if not root:
-        return
-    tasks = gt.open_tasks(root)
-    if not tasks:
-        return
+    tasks = gt.open_tasks(root) if root else []
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     notes = []
     if isinstance(ti.get("command"), str):
@@ -1568,6 +1853,20 @@ def on_post(data: dict) -> None:
         detail = str(data.get("error") or "").splitlines()[0] if not ok and data.get("error") else ""
         # A background command has only started when this fires: never evidence of a verification result.
         evidence = tool == "Bash" and not ti.get("run_in_background")
+        tool_use_id = str(data.get("tool_use_id") or "")
+        dirs, root_of, snaps, owners = certain_dirs(segs, cwd), _root_cache({}), {}, set()
+        try:
+            if evidence:
+                notes += record_test_runs(segs, dirs, root_of, root, tasks, ok, detail, tool_use_id, snaps, owners)
+        finally:
+            if tool_use_id:
+                for owner in owners:
+                    pending_path(owner, tool_use_id).unlink(missing_ok=True)
+    if not tasks:
+        if notes:
+            add_context(event, "[Groundwork] " + " ".join(notes))
+        return
+    if isinstance(ti.get("command"), str):
         # Evidence is recorded in the order the command ran it, so a verification counts only when it ran after the
         # last sensitive operation; a sensitive command that is itself a declared verification (`psql …`, `ssh …`)
         # is not an operation, and reading credentials changes nothing (found by independent review).
@@ -1586,10 +1885,20 @@ def on_post(data: dict) -> None:
             if label and not _credential_read(label) and seg["argv"] not in declared:
                 events.append((k, 0, None, " ".join(argv)))
         ops = 0
-        for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
+        for k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
             if t is not None:
-                gt.record_verification(root, t["key"], what, ok, detail)
-                notes.append(f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}.")
+                owner = evidence_owner(segs[k]["argv"], dirs[k], root_of)
+                if owner:
+                    owners.add(owner)
+                if owner != root:
+                    notes.append(f"{t['key']}: verification `{what}` not recorded: it ran outside this repository, or "
+                                 "Groundwork could not tell where it ran. Run it from the repository (or `cd DIR && …`).")
+                elif not evidence or not unchanged_after(owner, k, segs, tool_use_id, snaps):
+                    notes.append(f"{t['key']}: verification `{what}` not recorded: files may have changed after it ran "
+                                 "in the same command. Run it again on its own.")
+                else:
+                    gt.record_verification(root, t["key"], what, ok, detail)
+                    notes.append(f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}.")
                 continue
             for task in tasks:  # every operation is recorded; only the first three are reported
                 if task.get("tier") == gt.MATERIAL:

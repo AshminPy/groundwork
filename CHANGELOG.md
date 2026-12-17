@@ -1,8 +1,62 @@
 # Changelog
 
-## Unreleased
+## 2.8.0 — 2026-12-16
 
-Groundwork 2.6 reliability baseline (OpenSpec change `fix-2-6-hook-health`). The version number and release form are not decided yet.
+Groundwork 2.8.0 asks for evidence before any claim, tracks and verifies ordinary (STANDARD) tasks as well as MATERIAL
+ones, records what independent reviews find, asks before Jira writes through an MCP connector, and ships the Evidence
+First output style. It is built on the 2.6 reliability baseline below.
+
+**Upgrade from 2.7.0: read first.** 2.8.0 is built from the 2.6 line, not from 2.7.0. 2.7.0's automatic backup before
+irreversible actions, session approvals and scopes, cloud and cluster targets, the groundwork-workflows plugin and
+the groundwork-gateway MCP server are not in 2.8.0. Installing over 2.7.x lists them and stops, changing nothing,
+until you accept: type `remove` at the prompt, or set `GROUNDWORK_ACCEPT_REMOVALS=2.7` when there is no terminal. Once
+accepted, the 2.7-only hooks, files and registrations are removed so no 2.7 code keeps running. `groundwork rollback`
+restores the backup taken before the update and registers the 2.7 gateway again. Installing over a newer release asks
+the same way.
+
+**Install**: `./setup.sh` from a clone (or `./install.sh`). **Health**: `groundwork doctor` or `./setup.sh --verify`
+(read-only). **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` from a clone; then start a new Claude Code
+session. **Rollback**: `groundwork rollback` (latest backup) or `./setup.sh --rollback <backup>`. **Uninstall**:
+`./uninstall.sh` (keeps telemetry and reports). Details: [README](README.md#quick-start) and
+[docs/UPGRADE-ROLLBACK.md](docs/UPGRADE-ROLLBACK.md).
+
+- **Evidence first, every task.** `rules/evidence-policy.md` §0: understand the request, check what already exists,
+  never substitute assumptions, verify outcomes, label what is unknown; depth follows risk, so a general question needs
+  no tool calls. The reply check adds a short evidence-first reminder to substantive prompts and asks once when a reply
+  claims success while the turn's last test run failed or an open task's known verification has not passed.
+- **Discovery order, precedence and a pre-review self-check** (`rules/engineering-workflow.md` §2a): request, notes
+  and tickets, approved standards, repositories and the closest comparable implementation, runtime, vendor
+  documentation; conflicts are named, never silently resolved; a short self-check before review, which is preparation,
+  not proof.
+- **STANDARD tasks are tracked and verified.** A keyless STANDARD request is recorded as a task (a follow-up continues
+  the open task). When it changes behaviour and the repository has tests, `groundwork task complete` needs a passing
+  test run on the current code. Only the test runner run as its own command counts (not `echo pytest`, `pip install
+  pytest` or `bash -c "pytest || true"`), and not when its exit status is hidden or the runner redefined (piped, after `||`, with a `trap`, a shell
+  function or an alias).
+  Changes already in the working tree when the task started are not the task's own. Docs-only changes and
+  repositories without tests are not asked for one.
+- **Evidence belongs to the tested repository and code.** A test run or declared verification counts only for the
+  repository it ran in (a `cd` that may not have happened, a variable directory or paths into another repository record
+  nothing, with a note); a repository with its own open task gets the run. A run followed by more commands in the same
+  call counts only when the working tree is unchanged by them, so a change after the test does not verify the changed
+  code. Monorepo subdirectories and `pytest && git status` still count.
+- **Review findings become local lessons.** A REVIEW RESULT may carry `Categories:` (requirement-misunderstood,
+  existing-pattern-overlooked, incorrect-assumption, missing-negative-test, incomplete-validation,
+  security-authorization-gap, regression-introduced). Categories of MUST FIX findings are counted in the local task
+  ledger (`groundwork task lessons`); no finding text is stored and no rule is generated. NICE TO HAVE never blocks.
+- **Jira writes through an MCP connector ask first.** Create, edit, comment and transition tools, and generic
+  `executeWrite`/`executeDestructive` tools, on any MCP server show Claude Code's permission prompt with the purpose
+  and target; reads are unchanged, and secret-shaped values in the prompt are masked.
+- **Evidence First output style** ships with Groundwork and becomes the default style for new installs and for installs
+  still on Groundwork's earlier default; a style you chose or edited is kept, and uninstall removes the style only if
+  unchanged.
+- **Fix:** the content fingerprint could miss an edit made in the same second as the git index when the file size did
+  not change, so stale evidence could look current. The temporary index now keeps its timestamp.
+- **Evals.** `evals/` holds nine cases (seven ported from the 3.0 release-candidate line, adapted; two new), and
+  `scripts/run_evals.py` compares two isolated installs headless with a hard cost cap. No paid eval has been run for
+  this release.
+
+**Reliability baseline from the 2.6 line** (OpenSpec change `fix-2-6-hook-health`), first released here:
 
 - Fix: hooks and the `groundwork` CLI crashed at import under Python 3.9, the `python3` the desktop app finds first on macOS. The task gate then exited 0, so it applied no gate. Every hook and script now loads under 3.9.
 - Setup, install and `groundwork update` find a Python 3.10+ automatically (`scripts/lib/python.sh`) and write its absolute path into every hook command and the CLI. Hook commands also name a non-default `CLAUDE_CONFIG_DIR`.

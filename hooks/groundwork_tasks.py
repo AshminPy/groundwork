@@ -11,7 +11,8 @@ plan and the source of truth. Groundwork adds what OpenSpec does not keep:
   - continuity:  one JSON record per task under $CLAUDE_CONFIG_DIR/groundwork/tasks/<repo key>/, outside the
                  repository, shown in every new session with phase, progress, evidence and next action
   - complete():  a MATERIAL task completes on evidence: tasks checked, each declared verification passed on the
-                 current code, and a review with zero MUST FIX
+                 current code, and a review with zero MUST FIX. A STANDARD task (keyed, or keyless with a GW key)
+                 that changed behaviour completes on a passing test run on the current code
 There is no approval code and no scope gate: plans and implementation can change at any time. Sensitive actions
 ask the user through Claude Code's own permission prompt (groundwork_task_gate.py).
 
@@ -39,6 +40,11 @@ try:
 except Exception:  # fail-open: a partial install keeps the in-repo behaviour
     def openspec_location(root: str) -> tuple[Path, str, str]:
         return Path(root), "", ""
+
+try:
+    from require_material_review import FINDING_CATEGORIES
+except Exception:  # fail-open: a partial install records reviews without categories
+    FINDING_CATEGORIES = ()
 
 try:
     import fcntl  # POSIX; Groundwork supports macOS and Linux only
@@ -447,8 +453,13 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if not is_task or (current and not reopen):
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
     if cls["tier"] == STANDARD and not cls["keys"]:
-        return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
-    if not cls["keys"]:
+        # Keyless STANDARD work is tracked lightly (no OpenSpec, no reviewer): a follow-up continues the open task it
+        # belongs to, anything else is a separate task.
+        follow = continued_task(root, text, session_id)
+        if follow:
+            return {"action": "existing", "tasks": [_continue(root, follow, text, session_id)], "root": root,
+                    "suppressed": True}
+    elif not cls["keys"]:
         # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision).
         active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
         if active:
@@ -477,9 +488,54 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             task["openspec_intake"] = status
         head = (git(root, "rev-parse", "HEAD") or "").strip()
         task["base_commit"] = head or EMPTY_TREE
+        task["preexisting"] = preexisting_changes(root, task["base_commit"])
         add_history(task, "intake", f"{task['tier']} task recorded from a prompt")
         save_task(root, task)
     return {"action": "created", "tasks": [task], "root": root, "openspec": status}
+
+
+# A follow-up names what it continues by shared words, or by a continuation cue in the same session ("also add a test",
+# "now rename it"). Tests pin behaviour, not these lists.
+CONTINUE_CUE = re.compile(r"^\W*(?:also|and|now|then|next|again|still|plus|additionally|instead|same|ok(?:ay)?,?\s+now)\b"
+                          r"|\b(?:it|this|that|these|those|the same|as well|too)\b", re.IGNORECASE)
+CONTENT_WORD = re.compile(r"[a-z][a-z0-9_.-]{2,}")
+GENERIC_WORDS = STOPWORDS | {"this", "that", "these", "those", "it", "also", "now", "then", "some", "file", "files",
+                             "code", "thing", "things", "please", "just", "make", "sure", "should", "need", "want",
+                             "lets", "let's", "there", "here", "into", "about", "them", "they", "all", "any"}
+MIN_SHARED_WORDS = 2
+CUE_MAX_WORDS = 25
+
+
+def _content_words(text: str) -> set[str]:
+    words = {w.strip(".-") for w in CONTENT_WORD.findall((text or "").lower())}
+    return {w for w in words if w and w not in GENERIC_WORDS and not ACTION_RE.fullmatch(w)}
+
+
+def continued_task(root: str, text: str, session_id: str = "") -> dict | None:
+    """The open task a keyless STANDARD prompt continues, or None when it is separate work: at least two shared
+    content words with the task's title or mission, or a short prompt in the same session that opens with a
+    continuation cue or refers back ("it", "this"). The most recently updated match wins."""
+    words = _content_words(text)
+    short_cue = len((text or "").split()) <= CUE_MAX_WORDS and bool(CONTINUE_CUE.search(text or ""))
+    best = None
+    for t in open_tasks(root):
+        shared = words & _content_words(f"{t.get('title', '')} {t.get('mission', '')}")
+        same_session = bool(session_id) and t.get("session_id") == session_id
+        if len(shared) >= MIN_SHARED_WORDS or (same_session and short_cue):
+            if best is None or float(t.get("updated_at", 0)) >= float(best.get("updated_at", 0)):
+                best = t
+    return best
+
+
+def _continue(root: str, task: dict, text: str, session_id: str) -> dict:
+    """Record a follow-up on its task: the session that continues it now owns it (so context survives a new session)."""
+    def apply(t):
+        t["mission"] = clip(f"{t.get('mission', '')}\n{text}", MAX_MISSION)
+        if session_id:
+            t["session_id"] = session_id
+        add_history(t, "follow-up", clip(text, 120))
+    update_task(root, task["key"], apply)
+    return load_task(root, task["key"]) or task
 
 
 def _new_change_name(root: str, key: str, title: str) -> str:
@@ -654,7 +710,8 @@ def fingerprint(root: str, task: dict) -> str:
     with tempfile.TemporaryDirectory(prefix="gw-fp-") as tmp:
         tmp_index = os.path.join(tmp, "index")
         if index and os.path.isfile(index):
-            shutil.copyfile(index, tmp_index)  # keeps git's stat cache, so only changed files are hashed
+            # copy2 keeps the index mtime, so git still re-hashes entries modified in the same second as the index
+            shutil.copy2(index, tmp_index)  # keeps git's stat cache, so only changed files are hashed
         os.mkdir(os.path.join(tmp, "objects"))
         env = {"GIT_INDEX_FILE": tmp_index, "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
                "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(objects)}
@@ -717,11 +774,27 @@ def record_review(root: str, key: str, reviewer: str, result: dict) -> None:
         must_fix = result.get("must_fix")
         if must_fix is None and result.get("verdict") == "approve":
             must_fix = 0
+        categories = [c for c in result.get("categories") or [] if c in FINDING_CATEGORIES] if must_fix else []
         ev["reviews"] = (ev.get("reviews", []) + [{"reviewer": clip(reviewer, 80), "must_fix": must_fix,
                                                    "verdict": result.get("verdict"), "ts": now(),
-                                                   "fp": fingerprint(root, t)}])[-MAX_EVIDENCE:]
-        add_history(t, "review", f"{reviewer}: must_fix={must_fix}")
+                                                   "fp": fingerprint(root, t), "categories": categories}])[-MAX_EVIDENCE:]
+        if categories:
+            lessons = t.setdefault("lessons", {})
+            for c in categories:
+                lessons[c] = int(lessons.get(c, 0)) + 1
+        add_history(t, "review", f"{reviewer}: must_fix={must_fix}" +
+                    (f" ({', '.join(categories)})" if categories else ""))
     update_task(root, key, apply)
+
+
+def lessons(tasks: list[dict]) -> dict[str, int]:
+    """MUST FIX findings per category across tasks: what reviews keep catching, for the owner to act on."""
+    total: dict[str, int] = {}
+    for t in tasks:
+        for c, n in (t.get("lessons") or {}).items():
+            if c in FINDING_CATEGORIES:
+                total[c] = total.get(c, 0) + int(n or 0)
+    return dict(sorted(total.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 def record_operation(root: str, key: str, cmd: str) -> None:
@@ -850,9 +923,14 @@ def scope_lines(root: str, task: dict, indent: str = "  ") -> list[str]:
 
 
 def completion_problems(root: str, task: dict, plan: dict | None = None, state: dict | None = None) -> list[str]:
-    """What a MATERIAL task still lacks to complete on evidence. STANDARD tasks complete when the user says so."""
+    """What a task still lacks to complete on evidence. MATERIAL: plan, declared verification and review. STANDARD:
+    when it changed behaviour and the repository has tests, a passing test run on the current code."""
     if task.get("tier") != MATERIAL:
-        return []
+        seen, detail = standard_state(root, task)
+        if seen in ("not required", "passed"):
+            return []
+        return [f"verification {seen}: {detail}. Run the project's tests on the current code (on their own, not piped), "
+                "then complete again"]
     plan = plan or read_plan(root, task)
     problems = []
     if not plan["exists"]:
@@ -878,6 +956,116 @@ def completion_problems(root: str, task: dict, plan: dict | None = None, state: 
     return problems
 
 
+DOC_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc")
+DOC_NAMES = {"LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CODEOWNERS"}
+# Files whose presence means the repository has a test or validation command to run.
+VERIFY_MARKERS = ("Makefile", "package.json", "pyproject.toml", "pytest.ini", "tox.ini", "noxfile.py", "setup.cfg",
+                  "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json")
+VERIFY_DIRS = ("tests", "test", "spec", "__tests__")
+
+
+def _doc_only(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return rel.startswith(("docs/", "doc/", "openspec/")) or name.lower().endswith(DOC_SUFFIXES) or name in DOC_NAMES
+
+
+PREEXISTING_MAX = 2000  # beyond this many dirty paths at intake, nothing is excluded (the check stays strict)
+
+
+def _changed_paths(root: str, base: str) -> list[str]:
+    tracked = (git(root, "diff", "--name-only", "-z", base, "--") or "").split("\0")
+    untracked = (git(root, "ls-files", "-z", "--others", "--exclude-standard") or "").split("\0")
+    return sorted({f for f in tracked + untracked if f})
+
+
+def _content_hash(root: str, rel: str) -> str:
+    path = os.path.join(root, rel)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return "absent"
+    if st.st_size > LARGE_UNTRACKED:  # same bound as fingerprint(): large files by size and mtime, not hashed
+        return f"{st.st_size}:{st.st_mtime_ns}"
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return "absent"
+    return h.hexdigest()[:16]
+
+
+def preexisting_changes(root: str, base: str) -> dict:
+    """{path: content hash} of files already modified or untracked when the task started, so they are not counted as
+    the task's own changes while their content stays the same."""
+    paths = [f for f in _changed_paths(root, base) if not _doc_only(f) and not _generated(f)]
+    if len(paths) > PREEXISTING_MAX:
+        return {}
+    return {f: _content_hash(root, f) for f in paths}
+
+
+def behaviour_changes(root: str, task: dict) -> list[str]:
+    """Files changed since the task started that can change behaviour (documentation and OpenSpec excluded). A file
+    that was already changed when the task started counts only once its content differs from then."""
+    base = task.get("base_commit") or EMPTY_TREE
+    before = task.get("preexisting") or {}
+    return [f for f in _changed_paths(root, base) if not _doc_only(f) and not _generated(f)
+            and not (f in before and _content_hash(root, f) == before[f])]
+
+
+def verification_applies(root: str, changed: list[str]) -> bool:
+    """The repository has a test or validation command for this change: a build/test manifest or test directory, or
+    Terraform among the changed files. Without one there is nothing to run, so nothing is required."""
+    r = Path(root)
+    return any((r / m).is_file() for m in VERIFY_MARKERS) or any((r / d).is_dir() for d in VERIFY_DIRS) or \
+        any(f.endswith(".tf") for f in changed)
+
+
+def standard_state(root: str, task: dict) -> tuple[str, str]:
+    """(state, detail) of a STANDARD task's verification on the current code: 'not required' (no behaviour change,
+    or nothing to run), 'missing', 'failed', 'stale' or 'passed'. Every test command run on the current code must
+    have passed on its latest run; an older run on different code is stale."""
+    changed = behaviour_changes(root, task)
+    if not changed:
+        return "not required", "no behaviour-changing file changed"
+    if not verification_applies(root, changed):
+        return "not required", "the repository declares no test or validation command"
+    runs = (task.get("evidence") or {}).get("verifications", [])
+    if not runs:
+        return "missing", "no test run recorded since the change"
+    fp = fingerprint(root, task)
+    latest = {}
+    for r in runs:
+        if r.get("fp") == fp:
+            latest[r.get("cmd")] = r
+    if not latest:
+        return "stale", f"last test run (`{clip(runs[-1].get('cmd'), 80)}`) was on earlier code"
+    bad = [c for c, r in latest.items() if not r.get("ok")]
+    if bad:
+        return "failed", f"`{clip(bad[0], 80)}` failed on the current code"
+    return "passed", f"`{clip(list(latest)[-1], 80)}` passed on the current code"
+
+
+def verification_gaps(root: str, task: dict) -> list[str]:
+    """Known verification of an open task that has no passing run on the current code. Empty when no verification is
+    known (nothing declared yet), so an unknown requirement is never reported as missing."""
+    if not is_open(task):
+        return []
+    if task.get("tier") == MATERIAL:
+        if not task.get("change"):
+            return []
+        plan = read_plan(root, task)
+        state = evidence_state(root, task, plan)
+        why = {"not run": "never run", "failed": "last run failed", "stale": "not re-run since the code changed"}
+        return [f"verification `{cmd}` has no passing run on the current code ({why[seen]})"
+                for cmd, seen in state["verify"].items() if seen != "passed"]
+    seen, detail = standard_state(root, task)
+    if seen in ("not required", "passed"):
+        return []
+    return [f"behaviour changed but its test run is {seen} ({detail})"]
+
+
 def complete(root: str, key: str) -> tuple[bool, str]:
     task = load_task(root, key)
     if not task:
@@ -892,7 +1080,7 @@ def complete(root: str, key: str) -> tuple[bool, str]:
     def apply(t):
         t["state"] = COMPLETE
         t["completed_at"] = now()
-        add_history(t, "complete", "evidence passed" if t.get("tier") == MATERIAL else "marked complete")
+        add_history(t, "complete", "evidence passed")
     update_task(root, key, apply)
     lines = [f"{key} is complete."]
     lines += scope_lines(root, task)
@@ -943,7 +1131,7 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
     if task.get("blockers"):
         return f"blocked: {clip(task['blockers'][-1].get('reason'), 160)}"
     if task.get("tier") != MATERIAL:
-        return f"implement and test; then: {task_cli()} complete {key}"
+        return f"implement, run the project's tests; then: {task_cli()} complete {key}"
     plan = plan or read_plan(root, task)
     ph = phase(root, task, plan)
     if ph == "planning":
@@ -958,7 +1146,7 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
 def evidence_summary(root: str, task: dict, plan: dict | None = None, state: dict | None = None) -> str:
     ev = task.get("evidence") or {}
     if task.get("tier") != MATERIAL or not task.get("change"):
-        return f"{len(ev.get('verifications', []))} check run(s), {len(ev.get('reviews', []))} review(s)"
+        return f"{len(ev.get('verifications', []))} test run(s), {len(ev.get('reviews', []))} review(s)"
     state = state or evidence_state(root, task, plan)
     passed = sum(1 for v in state["verify"].values() if v == "passed")
     review = "none" if state["review"] is None else f"{state['review']} must-fix"
@@ -992,6 +1180,9 @@ def render(root: str, task: dict, detail: bool = False) -> str:
         lines.append(f"  last sensitive operation: {op.get('cmd')} at {iso(op.get('ts'))}")
     if is_open(task):
         lines += scope_lines(root, task)
+    if task.get("lessons"):
+        lines.append("  review findings by category: " +
+                     ", ".join(f"{c} {n}" for c, n in lessons([task]).items()))
     if task.get("notes"):
         lines.append("  notes (recorded, not acted on):")
         lines += [f"    {iso(n.get('ts'))}  {n.get('text')}" for n in task["notes"][-8:]]
@@ -1065,6 +1256,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
+    s = sub.add_parser("lessons", help="MUST FIX review findings per category (this repository; --all: every one)")
+    s.add_argument("--all", action="store_true")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")
     a = p.parse_args(argv)
@@ -1091,6 +1284,23 @@ def main(argv=None) -> int:
         print(f"fingerprint: {fp}")
         print(f"head: {(git(root, 'rev-parse', 'HEAD') or '').strip() or 'none'}")
         print(f"A reviewer ends its result with a REVIEW RESULT block that includes 'Reviewed: {fp}'.")
+        return 0
+    if a.cmd == "lessons":
+        if a.all:
+            tasks = [t for r in _all_roots() for t in load_tasks(r)]
+        else:
+            r = repo_root(os.getcwd())
+            if not r:
+                print("not inside a git repository (use --all for every repository)", file=sys.stderr)
+                return 2
+            tasks = load_tasks(r)
+        found = lessons(tasks)
+        if not found:
+            print("no categorised review findings recorded")
+            return 0
+        print("MUST FIX review findings by category (local ledger; categories only, no finding text):")
+        for c, n in found.items():
+            print(f"  {n:4d}  {c}")
         return 0
     if a.cmd == "list" and a.all:
         found = False

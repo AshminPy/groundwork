@@ -24,13 +24,15 @@ the file wholesale — only adds/updates the specific keys Groundwork owns:
   - pluginConfigs["ecc@ecc"].options.hook_profile: set to "standard" only if unset.
   - statusLine: set to Groundwork's statusline script ONLY if the key is entirely
     absent — a user's own configured statusLine is never touched or replaced.
-  - outputStyle: set to the built-in "Concise" style ONLY if the key is entirely
-    absent — a user's own configured outputStyle (any value) is never touched.
+  - outputStyle: set to Groundwork's "Evidence First" style (output-styles/evidence-first.md, installed by
+    install.sh) ONLY if the key is entirely absent, or if it still holds a value an earlier
+    Groundwork install set (the sidecar below proves it) — a user's own outputStyle (any
+    value Groundwork did not set) is never touched.
 
 outputStyle ownership: unlike statusLine (Groundwork's own absolute script path, which a
-user could not plausibly set independently), "Concise" is a plain built-in Claude Code
-style name a user could reasonably have already selected before ever installing
-Groundwork. Value-equality alone (the pattern every other key here uses) cannot tell
+user could not plausibly set independently), a style name such as "Evidence First" (or the
+built-in "Concise" that Groundwork 2.6 set) is one a user could reasonably have selected
+before ever installing Groundwork. Value-equality alone (the pattern every other key here uses) cannot tell
 "the user already had Concise" from "Groundwork set Concise" — so whenever merge() sets
 outputStyle because the key was absent, a small sidecar file next to settings.json
 (<settings.json>.groundwork-owned.json) records that Groundwork made that specific write.
@@ -116,7 +118,9 @@ STATUSLINE_VALUE = {"type": "command", "command": STATUSLINE_CMD}
 # Built-in Claude Code output style (code.claude.com/docs/en/output-styles) that leads with the
 # result and drops preamble/narration/recaps, while keeping full detail for anything needed to act
 # safely (errors, failing tests, security warnings, destructive-action confirmations). Case-sensitive.
-OUTPUT_STYLE_VALUE = "Concise"
+OUTPUT_STYLE_VALUE = "Evidence First"  # the `name:` in output-styles/evidence-first.md
+# Values earlier Groundwork releases set; replaced on upgrade only when the sidecar proves Groundwork set them.
+LEGACY_OUTPUT_STYLE_VALUES = ("Concise",)
 
 GROUNDWORK_DENY = [
     "Bash(sudo *)",
@@ -300,7 +304,8 @@ def parse_args(argv: list[str]) -> tuple[bool, Path]:
     return agent_teams, path
 
 
-def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> list[str]:
+def merge(data: dict, agent_teams: bool = False, profile: str | None = None,
+          owned_output_style: str | None = None) -> list[str]:
     """Apply Groundwork's additive merge to a settings dict in place; return the change list."""
     changed = []
     if profile:
@@ -362,6 +367,10 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None) -> 
     if "outputStyle" not in data:
         data["outputStyle"] = OUTPUT_STYLE_VALUE
         changed.append(f"outputStyle={OUTPUT_STYLE_VALUE}")
+    elif (owned_output_style is not None and data["outputStyle"] == owned_output_style
+          and owned_output_style in LEGACY_OUTPUT_STYLE_VALUES):
+        data["outputStyle"] = OUTPUT_STYLE_VALUE
+        changed.append(f"outputStyle={OUTPUT_STYLE_VALUE} (was {owned_output_style}, set by an earlier Groundwork)")
 
     return changed
 
@@ -376,13 +385,14 @@ def main() -> None:
         if text:
             data = json.loads(text)
 
-    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"])
+    owned_path = ownership_path(path)
+    changed = merge(data, agent_teams=agent_teams, profile=PROFILE_OPT["value"],
+                    owned_output_style=read_owned(owned_path).get("outputStyle"))
     write_atomic(path, json.dumps(data, indent=2) + "\n")
 
     if any(c.startswith("outputStyle=") for c in changed):
         # merge() just set outputStyle because the key was absent -> Groundwork owns this
         # write; record it so unmerge can later prove ownership instead of guessing from value.
-        owned_path = ownership_path(path)
         owned = read_owned(owned_path)
         owned["outputStyle"] = data["outputStyle"]
         write_owned(owned_path, owned)

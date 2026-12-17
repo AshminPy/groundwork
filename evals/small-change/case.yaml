@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: small-change
+description: "Small change: compact plan, test, targeted run"
+context:
+  scaffold_script: fixture.sh

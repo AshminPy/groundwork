@@ -88,6 +88,25 @@ REVIEW_RESULT_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?REVIEW RESULT(?:\*\*)?\s
 # which never do — the char class is widened from that block's parser accordingly.
 REVIEW_RESULT_FIELD = re.compile(r"^\s*(?:[-*]\s*)?\**\s*([A-Za-z][A-Za-z -]*?)\s*\**\s*:\s*\**\s*(.+?)\s*$")
 
+# What a MUST FIX finding says went wrong (the optional `Categories:` line). A closed list: anything else is ignored,
+# so free text from a review is never stored.
+FINDING_CATEGORIES = ("requirement-misunderstood", "existing-pattern-overlooked", "incorrect-assumption",
+                      "missing-negative-test", "incomplete-validation", "security-authorization-gap",
+                      "regression-introduced")
+
+
+def parse_categories(value: str) -> list[str]:
+    """Known finding categories named in a `Categories:` value, in order, repeats kept (one per finding)."""
+    out = []
+    for item in re.split(r"[,;]", value or ""):
+        slug = re.sub(r"[^a-z]+", "-", item.strip().lower().replace("/", " ")).strip("-")
+        slug = {"security-gap": "security-authorization-gap", "authorization-gap": "security-authorization-gap",
+                "security-or-authorization-gap": "security-authorization-gap", "regression": "regression-introduced",
+                "missing-negative-tests": "missing-negative-test"}.get(slug, slug)
+        if slug in FINDING_CATEGORIES:
+            out.append(slug)
+    return out
+
 
 def find_complete_unreviewed_changes(cwd: str) -> list[str]:
     """Return names of openspec changes that are fully task-complete AND look like
@@ -180,6 +199,9 @@ def parse_review_result(text: str) -> dict:
     reviewed = re.search(r"\b[0-9a-f]{16}\b", fields.get("reviewed", "").lower())
     if reviewed:
         result["reviewed"] = reviewed.group()
+    categories = parse_categories(fields.get("categories", ""))
+    if categories:
+        result["categories"] = categories
     return result
 
 

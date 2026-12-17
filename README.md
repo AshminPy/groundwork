@@ -8,7 +8,9 @@ Built and validated by Ashmin ([@AshminPy](https://github.com/AshminPy)). See [C
 
 ## Version history
 
-Groundwork 2.6 (current) binds independent review to the exact code it covered, before a pull request opens and again in CI (`review-check`), checks that files and lines cited in replies exist, warns about changes outside a task's plan, and defines the permission tiers in one place. See [docs/RELEASE-REPORT-2.6.md](docs/RELEASE-REPORT-2.6.md).
+Groundwork 2.8 (current) asks for evidence before any claim, tracks and verifies STANDARD tasks as well as MATERIAL ones, records the categories of MUST FIX review findings locally, asks before Jira writes through an MCP connector, and ships the Evidence First output style. It is built on the 2.6 line with its reliability baseline; 2.7.0's backup and session-approval features are not included. See [CHANGELOG.md](CHANGELOG.md).
+
+Groundwork 2.6 binds independent review to the exact code it covered, before a pull request opens and again in CI (`review-check`), checks that files and lines cited in replies exist, warns about changes outside a task's plan, and defines the permission tiers in one place. See [docs/RELEASE-REPORT-2.6.md](docs/RELEASE-REPORT-2.6.md).
 
 Groundwork 2.5 made the evidence and continuity rules enforced by hooks instead of only asked for, and fixes the security findings of the 2026-10-12 scan. Every tool-using reply is checked for a plain-language result, Technical details, an Evidence & references section with a link or file:line, and the metadata block, and Claude is asked once to add what is missing. A per-branch task brief and an append-only decision log are saved before every compaction and reloaded in every new session. `groundwork usage` shows which sessions used the plan. A new-machine checklist is in [docs/NEW-MACHINE-CHECKS.md](docs/NEW-MACHINE-CHECKS.md); see [docs/RELEASE-REPORT-2.5.md](docs/RELEASE-REPORT-2.5.md).
 
@@ -322,6 +324,7 @@ groundwork/
 │   ├── groundwork_cli.py              the `groundwork` command: one entry point that dispatches to the scripts below
 │   ├── groundwork_update.py           `groundwork update` / `rollback`: install a published release, restore a backup
 │   ├── check_routing.py               live routing check: the twelve reference scenarios through real headless sessions
+│   ├── run_evals.py                   eval comparison: the cases in evals/ against two isolated installs, hard cost cap, dry run by default
 │   ├── groundwork_report.py           health dashboard generator + launchd schedule (installed to ~/.claude/groundwork/bin/)
 │   ├── groundwork_config.py           capability/Routines config: profiles, config.json read/write; `validate` checks for credential-shaped keys on request
 │   ├── groundwork_routines.py         Routines framework: safe headless claude -p invocation, launchd scheduling, telemetry
@@ -331,6 +334,7 @@ groundwork/
 │   ├── merge_settings.py              additive settings.json merge (hooks, deny rules, env, --profile, --agent-teams, statusLine)
 │   ├── unmerge_settings.py            settings.json cleanup (used by uninstall.sh)
 │   └── migrate_legacy_rules.py        moves a pre-Groundwork rules/harness copy to a backup
+├── evals/                             eval cases (prompt, fixture, graders) for scripts/run_evals.py; test data, not installed
 ├── tests/                             deterministic, no model calls: run any file directly or `python3 -m pytest tests -q`
 │   ├── test_hooks.py                  hooks, settings merge/unmerge, legacy migration
 │   ├── test_playbooks.py              routing rule, playbooks, output contract, install.sh / uninstall.sh
@@ -343,6 +347,7 @@ groundwork/
 │   ├── test_groundwork_statusline.py  statusLine (session isolation, cache-only integrations, fail-safe, measured execution time)
 │   ├── test_groundwork_cli.py         the `groundwork` command and its installation
 │   ├── test_groundwork_update.py      update/rollback (release validation, safe archive extraction)
+│   ├── test_run_evals.py              eval cases and the runner's scoring, on synthetic sessions
 │   ├── test_groundwork_copilot.py     `groundwork copilot explain` (read-only terminal help)
 │   ├── test_task_lifecycle.py         task tracking (intake, authorization prompts, shell parsing, evidence, completion)
 │   ├── test_review_independence.py    review bound to the reviewed content, including pull requests

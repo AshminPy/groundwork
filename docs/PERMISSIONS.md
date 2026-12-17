@@ -36,6 +36,10 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 - Elevated privileges (`sudo` also has a deny rule).
 - Changes to Claude Code settings, Groundwork's hooks or the task ledger, including `disableAllHooks`.
 - Any command the gate cannot parse.
+- Writes through an MCP connector that other people see: Jira create, edit, comment and transition tools
+  (`createJiraIssue`, `editJiraIssue`, `addOrEditJiraIssueComment`, `addCommentToJiraIssue`, `transitionJiraIssue`)
+  and a connector's generic `executeWrite` / `executeDestructive` tools, whatever the server's name. Jira reads
+  (get, search, list) get no Groundwork decision and stay with Claude Code's own permission flow.
 
 ## AUTONOMOUS
 
@@ -48,6 +52,13 @@ Groundwork task CLI.
 - Secrets stay in HUMAN APPROVAL, not HARD DENY. The owner sometimes has to check a secret file's metadata or rotate
   a credential, and a deny rule cannot be approved case by case. The owner's rule "never print secret values" still
   applies to what Claude does after approval.
+- Jira writes are matched in the task gate, not with native rules. The connector's server name is per account (a
+  UUID such as `mcp__<uuid>__addOrEditJiraIssueComment`), and the permissions docs
+  (code.claude.com/docs/en/permissions, "Tool name wildcards") document wildcards after the server name
+  (`mcp__server__*`, `mcp__server__get_*`) but none in the server position, so a shipped native rule could only
+  name one account's server. The owner can still add their own native `ask` rule for their server.
+- Every approval prompt states its purpose, target, expected change, risk and why approval is required, and
+  masks secret-shaped values; a connector write shows the issue key, never the content being posted.
 - Exit code 2 is not used. JSON `permissionDecision` and `decision: block` are documented, carry a reason Claude can
   act on, and work in every mode. Every Groundwork hook fails open on unreadable input, so a broken hook never
   locks a session; the review checks fail open only when git or the transcript cannot be read.
