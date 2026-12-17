@@ -584,3 +584,9 @@ ECC's always-on agent/skill catalog roughly doubles cost on trivial work — thi
 Hook latency, measured locally with no API calls involved: both 1.0.0 hooks average 130–200ms per invocation, and a bare `python3` interpreter costs ~120ms to start on its own — almost all of the cost is interpreter startup, not hook logic. Stress-tested `require_material_review.py` against a synthetic 10,000-line/1.2MB transcript (a very long session) and it still completed in ~200ms and blocked correctly — the mechanism does not degrade with session length in the common case, since the transcript scan only runs when a candidate change actually exists.
 
 Per-turn cost is structurally zero for the Stop and PreToolUse hooks — Claude Code hooks cost no context unless they return content, and these only emit anything when actively blocking. The 1.1.0 SessionStart snapshot is the one hook that always emits content: at most 2,500 characters, once per session start.
+
+---
+
+## Known test instability
+
+`tests/test_groundwork_routines.py`, check "`doctor jira_eod` output is byte-identical to format_doctor_text() on just its own row", fails intermittently on a developer machine. It renders the doctor output twice, and each render runs the real `claude mcp list` (15-second timeout, `scripts/groundwork_routines.py`). When one call answers and the other fails or times out, the two renders differ ("MCP server not found" against "'claude mcp list' could not be checked"). It is an environment timing failure, not a product defect, and it passes on rerun. A release records the rerun result and, when it fails, shows that the same check also fails intermittently on `main`. Do not change or skip the check to make a release pass.
