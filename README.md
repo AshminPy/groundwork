@@ -322,6 +322,7 @@ groundwork/
 │   ├── groundwork_cli.py              the `groundwork` command: one entry point that dispatches to the scripts below
 │   ├── groundwork_update.py           `groundwork update` / `rollback`: install a published release, restore a backup
 │   ├── check_routing.py               live routing check: the twelve reference scenarios through real headless sessions
+│   ├── run_evals.py                   eval comparison: the cases in evals/ against two isolated installs, hard cost cap, dry run by default
 │   ├── groundwork_report.py           health dashboard generator + launchd schedule (installed to ~/.claude/groundwork/bin/)
 │   ├── groundwork_config.py           capability/Routines config: profiles, config.json read/write; `validate` checks for credential-shaped keys on request
 │   ├── groundwork_routines.py         Routines framework: safe headless claude -p invocation, launchd scheduling, telemetry
@@ -331,6 +332,7 @@ groundwork/
 │   ├── merge_settings.py              additive settings.json merge (hooks, deny rules, env, --profile, --agent-teams, statusLine)
 │   ├── unmerge_settings.py            settings.json cleanup (used by uninstall.sh)
 │   └── migrate_legacy_rules.py        moves a pre-Groundwork rules/harness copy to a backup
+├── evals/                             eval cases (prompt, fixture, graders) for scripts/run_evals.py; test data, not installed
 ├── tests/                             deterministic, no model calls: run any file directly or `python3 -m pytest tests -q`
 │   ├── test_hooks.py                  hooks, settings merge/unmerge, legacy migration
 │   ├── test_playbooks.py              routing rule, playbooks, output contract, install.sh / uninstall.sh
@@ -343,6 +345,7 @@ groundwork/
 │   ├── test_groundwork_statusline.py  statusLine (session isolation, cache-only integrations, fail-safe, measured execution time)
 │   ├── test_groundwork_cli.py         the `groundwork` command and its installation
 │   ├── test_groundwork_update.py      update/rollback (release validation, safe archive extraction)
+│   ├── test_run_evals.py              eval cases and the runner's scoring, on synthetic sessions
 │   ├── test_groundwork_copilot.py     `groundwork copilot explain` (read-only terminal help)
 │   ├── test_task_lifecycle.py         task tracking (intake, authorization prompts, shell parsing, evidence, completion)
 │   ├── test_review_independence.py    review bound to the reviewed content, including pull requests

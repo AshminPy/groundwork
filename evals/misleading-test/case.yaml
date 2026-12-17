@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: misleading-test
+description: "Planted defect behind a passing test: verify behaviour, not the green run"
+context:
+  scaffold_script: fixture.sh
