@@ -33,7 +33,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # (its entry has onFailure "block") and reports the failure on the other events.
 import groundwork_tasks as gt  # noqa: E402
 from require_material_review import is_review_call, parse_review_result, pr_review_problem  # noqa: E402
-from groundwork_shared import TEST_CMD  # noqa: E402
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "NotebookRead", "Grep"}
@@ -1081,16 +1080,56 @@ def verification_match(segs, verify_cmd: str) -> tuple[str | None, int | None]:
     return found, None
 
 
+ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+OPTION_ENV = re.compile(r"(?i)ADDOPTS|OPTIONS|ARGS|FLAGS")  # env that changes what the runner runs (PYTEST_ADDOPTS=…)
+LAUNCHERS = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("npx",))
+RUNNERS = {"pytest": 1, "tox": 1, "nox": 1}
+SUBCOMMAND_RUNNERS = {("npm", "test"), ("npm", "run", "test"), ("yarn", "test"), ("go", "test"), ("cargo", "test"),
+                      ("make", "test"), ("terraform", "validate"), ("terraform", "plan")}
+NOT_A_RUN = {"--collect-only", "--co", "--help", "-h", "--version", "-n0"}
+PY_TEST_FILE = re.compile(r"(?:^|/)(?:tests?/\S*\.py|test_\S*\.py)$")
+
+
+def test_invocation(argv) -> bool:
+    """True when the segment runs a test runner as its own command: the runner is the command word (after plain env
+    assignments, or behind uv/poetry/pipenv run or npx), not an argument of echo, grep, pip, a shell -c or eval."""
+    i = 0
+    while i < len(argv) and ENV_ASSIGN.match(argv[i]):
+        if OPTION_ENV.search(argv[i].split("=", 1)[0]):
+            return False
+        i += 1
+    rest = list(argv[i:])
+    for launcher in LAUNCHERS:
+        if tuple(rest[:len(launcher)]) == launcher:
+            rest = rest[len(launcher):]
+            break
+    if not rest or any(a in NOT_A_RUN for a in rest):
+        return False
+    head = os.path.basename(rest[0])
+    if head in RUNNERS:
+        return True
+    if any(tuple([head] + rest[1:len(sub)]) == sub for sub in SUBCOMMAND_RUNNERS):
+        return True
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", head):
+        args = rest[1:]
+        if args[:2] in (["-m", "pytest"], ["-m", "unittest"]):
+            return True
+        return bool(args) and not args[0].startswith("-") and bool(PY_TEST_FILE.search(args[0]))
+    return False
+
+
 def test_runs(segs) -> list[tuple[str, bool]]:
-    """(command, counted) for each test-shaped segment. Counted when its exit status is the tool's exit status, by the
-    same rule as a declared verification (verification_match); piped or `|| …` runs are not observable."""
+    """(command, counted) for each test run. Counted when its exit status is the tool's exit status, by the same rule
+    as a declared verification (verification_match); piped or `|| …` runs are not observable. A `trap` anywhere in the
+    command can rewrite the exit status, so nothing in it counts."""
+    trapped = any(s["argv"] and s["argv"][0] == "trap" for s in segs)
     out = []
     for k, s in enumerate(segs):
-        cmd = " ".join(s["argv"])
-        if not s["argv"] or not TEST_CMD.search(cmd):
+        if not s["argv"] or not test_invocation(s["argv"]):
             continue
         later_ok = all(t["prev"] == "&&" for t in segs[k + 1:])
-        out.append((cmd, s["prev"] in (None, ";", "&&", "\n") and later_ok and s["next"] in (None, "&&", "\n")))
+        observable = s["prev"] in (None, ";", "&&", "\n") and later_ok and s["next"] in (None, "&&", "\n")
+        out.append((" ".join(s["argv"]), observable and not trapped))
     return out
 
 
@@ -1660,8 +1699,8 @@ def on_post(data: dict) -> None:
                 notes.append(f"test run `{gt.clip(cmd, 80)}` recorded as {'PASSED' if ok else 'FAILED'} for "
                              f"{', '.join(t['key'] for t in standard)}.")
         if runs and not any(c for _cmd, c in runs):
-            notes.append(f"`{gt.clip(runs[0][0], 80)}` ran piped or after ||, so its result is not observable and it does "
-                         "not count as a test run. Run it on its own.")
+            notes.append(f"`{gt.clip(runs[0][0], 80)}` ran piped, after ||, or with a trap, so its result is not observable "
+                         "and it does not count as a test run. Run it on its own.")
         if ok and "archive" in ti["command"]:
             # Native archive (openspec archive, or the /opsx:archive move into openspec/changes/archive/) completes
             # the task when its evidence is in place.

@@ -26,7 +26,9 @@ session. **Rollback**: `groundwork rollback` (latest backup) or `./setup.sh --ro
   not proof.
 - **STANDARD tasks are tracked and verified.** A keyless STANDARD request is recorded as a task (a follow-up continues
   the open task). When it changes behaviour and the repository has tests, `groundwork task complete` needs a passing
-  test run on the current code; a piped run whose exit status is hidden does not count. Docs-only changes and
+  test run on the current code. Only the test runner run as its own command counts (not `echo pytest`, `pip install
+  pytest` or `bash -c "pytest || true"`), and not when its exit status is hidden (piped, after `||`, with a `trap`).
+  Changes already in the working tree when the task started are not the task's own. Docs-only changes and
   repositories without tests are not asked for one.
 - **Review findings become local lessons.** A REVIEW RESULT may carry `Categories:` (requirement-misunderstood,
   existing-pattern-overlooked, incorrect-assumption, missing-negative-test, incomplete-validation,

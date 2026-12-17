@@ -1232,11 +1232,54 @@ def test_review_lessons() -> None:
         check("a code change after the approval needs a fresh review", e.evidence(a, "COR-300")["review"] is None)
     finish()
 
+def test_standard_test_run_matching() -> None:
+    print("STANDARD evidence: only a real, observable test run counts")
+    def counted(cmd):
+        return [c for _cmd, c in gate.test_runs(gate.split_segments(cmd))]
+    for cmd in ("echo pytest", "cat pytest.ini", "pip install pytest", "grep -r unittest .",
+                'bash -c "pytest || true"', 'bash -c "pytest | tail -5"', 'sh -c "pytest; true"',
+                'zsh -c "pytest"', "eval pytest", "env pytest", "PYTEST_ADDOPTS=--collect-only pytest",
+                "pytest --collect-only", "python3 -m pytest --co", "npm test -- --help"):
+        check(f"not a test run: {cmd}", not any(counted(cmd)), str(counted(cmd)))
+    for cmd in ('trap "exit 0" EXIT; pytest', "pytest || true", "pytest | tee out.txt", "pytest; exit 0", "pytest &"):
+        check(f"a test run whose exit status is hidden does not count: {cmd}", counted(cmd) and not any(counted(cmd)),
+              str(counted(cmd)))
+    for cmd in ("pytest", "python3 -m pytest -q", "python3 -m unittest", "CI=1 npm test", "uv run pytest",
+                "go test ./...", "make test", "python3 tests/test_hooks.py", "cd sub && pytest -q"):
+        check(f"a test run counts: {cmd}", counted(cmd) == [True], str(counted(cmd)))
+    finish()
+
+def test_standard_preexisting_changes() -> None:
+    """Work already in the tree when a STANDARD task starts is not that task's behaviour change."""
+    print("STANDARD tasks: changes made before the task are not counted")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        e = Env(tmp)
+        a = make_repo(tmp, "dirty")
+        (a / "tests" / "test_vm.py").write_text("def test_ok():\n    assert 1\n")  # tracked, modified before intake
+        (a / "scratch_notes.py").write_text("x = 1\n")  # untracked before intake
+        e.prompt(a, "update the wording in the README")
+        key = sorted(p.stem for p in e.ledgers("GW-*.json") if "closed" not in p.name)[-1]
+        (a / "README.md").write_text("# Project\nBetter wording.\n")
+        state = e._with_cfg(lambda: gt.standard_state(gt.repo_root(a), e.task(a, key)))
+        check("pre-existing modified and untracked code is not counted: docs-only task needs no test run",
+              state[0] == "not required", str(state))
+        gaps = e._with_cfg(lambda: gt.verification_gaps(gt.repo_root(a), e.task(a, key)))
+        check("the reply check sees no gap for it", not gaps, str(gaps))
+        (a / "scratch_notes.py").write_text("x = 2\n")
+        state = e._with_cfg(lambda: gt.standard_state(gt.repo_root(a), e.task(a, key)))
+        check("a pre-existing file edited after intake counts again", state[0] == "missing", str(state))
+        (a / "scratch_notes.py").write_text("x = 1\n")
+        out = e.cli(a, "complete", key)
+        check("restored to its intake content: the docs-only task completes", out.returncode == 0,
+              out.stdout + out.stderr)
+    finish()
+
 
 if __name__ == "__main__":
     for test in (test_classifier, test_plan_reader, test_authorization_classes, test_shell_parser_regressions,
                  test_security_scan_regressions, test_native_first_permissions, test_material_lifecycle,
-                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store, test_standard_tracked_and_verified, test_review_lessons):
+                 test_archive_completes_and_recovery, test_tracking_and_boundaries, test_openspec_store, test_standard_tracked_and_verified, test_review_lessons, test_standard_test_run_matching, test_standard_preexisting_changes):
         try:
             test()
         except AssertionError:

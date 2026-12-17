@@ -488,6 +488,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             task["openspec_intake"] = status
         head = (git(root, "rev-parse", "HEAD") or "").strip()
         task["base_commit"] = head or EMPTY_TREE
+        task["preexisting"] = preexisting_changes(root, task["base_commit"])
         add_history(task, "intake", f"{task['tier']} task recorded from a prompt")
         save_task(root, task)
     return {"action": "created", "tasks": [task], "root": root, "openspec": status}
@@ -968,12 +969,42 @@ def _doc_only(rel: str) -> bool:
     return rel.startswith(("docs/", "doc/", "openspec/")) or name.lower().endswith(DOC_SUFFIXES) or name in DOC_NAMES
 
 
-def behaviour_changes(root: str, task: dict) -> list[str]:
-    """Files changed since the task started that can change behaviour (documentation and OpenSpec excluded)."""
-    base = task.get("base_commit") or EMPTY_TREE
+PREEXISTING_MAX = 2000  # beyond this many dirty paths at intake, nothing is excluded (the check stays strict)
+
+
+def _changed_paths(root: str, base: str) -> list[str]:
     tracked = (git(root, "diff", "--name-only", "-z", base, "--") or "").split("\0")
     untracked = (git(root, "ls-files", "-z", "--others", "--exclude-standard") or "").split("\0")
-    return sorted({f for f in tracked + untracked if f and not _doc_only(f) and not _generated(f)})
+    return sorted({f for f in tracked + untracked if f})
+
+
+def _content_hash(root: str, rel: str) -> str:
+    h = hashlib.sha256()
+    try:
+        with open(os.path.join(root, rel), "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return "absent"
+    return h.hexdigest()[:16]
+
+
+def preexisting_changes(root: str, base: str) -> dict:
+    """{path: content hash} of files already modified or untracked when the task started, so they are not counted as
+    the task's own changes while their content stays the same."""
+    paths = [f for f in _changed_paths(root, base) if not _doc_only(f) and not _generated(f)]
+    if len(paths) > PREEXISTING_MAX:
+        return {}
+    return {f: _content_hash(root, f) for f in paths}
+
+
+def behaviour_changes(root: str, task: dict) -> list[str]:
+    """Files changed since the task started that can change behaviour (documentation and OpenSpec excluded). A file
+    that was already changed when the task started counts only once its content differs from then."""
+    base = task.get("base_commit") or EMPTY_TREE
+    before = task.get("preexisting") or {}
+    return [f for f in _changed_paths(root, base) if not _doc_only(f) and not _generated(f)
+            and not (f in before and _content_hash(root, f) == before[f])]
 
 
 def verification_applies(root: str, changed: list[str]) -> bool:
