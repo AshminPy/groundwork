@@ -309,9 +309,39 @@ def test_setup_node_still_too_old_after_install() -> None:
     finish()
 
 
+
+def test_engineering_precedence() -> None:
+    """The discovery order, source precedence and pre-review self-check are always-loaded rule text."""
+    print("engineering precedence and first-pass quality")
+    wf = (REPO_ROOT / "rules" / "engineering-workflow.md").read_text()
+    section = wf.split("## 2a.", 1)[1].split("\n## 3.", 1)[0] if "## 2a." in wf else ""
+    check("§2a exists and the Understand and Review steps point to it",
+          bool(section) and "Follow the discovery order in §2a." in wf and "after the self-check in §2a" in wf)
+    order = ["the request itself", "Obsidian", "approved standards", "closest comparable implementation", "the runtime",
+             "official documentation", "smallest solution"]
+    pos = [section.find(w) for w in order]
+    check("discovery order: request, notes/Jira, standards, repositories, runtime, vendor docs, then smallest solution",
+          all(p >= 0 for p in pos) and pos == sorted(pos), str(pos))
+    check("precedence: notes are context, runtime/code is behaviour, approved standards are conventions",
+          all(w in section for w in ("*context*", "*behaviour*", "*conventions*", "CONFLICTING EVIDENCE")))
+    check("Claude solutions are never auto-promoted into standards; existing checks are reused; patterns recorded",
+          "never promoted into a standard" in section and "checks the project already has" in section
+          and "design.md" in section)
+    check("self-check covers acceptance criteria, failure/bypass paths, negative tests, unchanged behaviour, tests "
+          "that can fail", all(w in section for w in ("acceptance criterion", "bypass", "negative tests",
+                                                       "should not change", "can actually fail")))
+    check("testing depth is proportional (OpenSpec/BDD/TDD/functional/integration/regression/DDD), not all by default",
+          all(w in section for w in ("OpenSpec", "BDD", "TDD", "functional", "integration", "regression", "DDD",
+                                     "never all by default")))
+    check("a self-review checklist is not proof", "is preparation, not proof" in section)
+    check("architecture-quality.md is reused, not duplicated", "architecture-quality.md" in section
+          and "Governing principle" not in section)
+    finish()
+
+
 if __name__ == "__main__":
     for t in (test_router_and_playbooks, test_install_copies_playbooks, test_install_node_version_check,
-              test_setup_node_still_too_old_after_install):
+              test_setup_node_still_too_old_after_install, test_engineering_precedence):
         try:
             t()
         except AssertionError:
