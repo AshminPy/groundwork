@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.8.1 — 2026-12-17
+
+**Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
+Claude Code session.
+
+- Fix: the task intake classifier no longer treats "non-prod", "nonprod", "non-production" or "non production" as
+  production. A prompt that mentioned only a non-production environment was recorded as a MATERIAL task with risk
+  "high (production)". Plain "prod" and "production" still count, and non-production infrastructure work is still
+  MATERIAL through the cloud, infrastructure and deployment categories.
+
 ## 2.8.0 — 2026-12-17
 
 Groundwork 2.8.0 is the 2.6 reliability baseline (OpenSpec change `fix-2-6-hook-health`) plus the Evidence First output
