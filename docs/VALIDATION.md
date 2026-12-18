@@ -22,6 +22,37 @@ Owner-approved on 2026-12-06. They apply to every GW-3.0 milestone and are input
 
 ---
 
+## Development and release workflow
+
+Owner-approved on 2026-12-17. It applies to Groundwork and to Herdr, which is validated against a specific Groundwork release. It is a working agreement; no hook or framework enforces it.
+
+### Repository
+
+1. `main` is the authoritative, release-ready source.
+2. Start every change from the latest `main`, in its own branch and worktree.
+3. Never edit installed Groundwork files (`~/.claude`) by hand. Change the repository and install a release.
+4. Do not reuse an abandoned release branch wholesale. Cherry-pick only the commits a change needs.
+5. One feature or one bug fix per pull request.
+
+### Quality and safety
+
+1. Preserve accuracy, safety controls, permissions, the Evidence First output style and the user's own settings.
+2. Prefer the smallest reliable implementation.
+3. Run the full regression suite and the targeted acceptance tests for the change.
+4. Show that existing behaviour is unchanged when the feature is inactive.
+5. Get one focused independent review (`REVIEW RESULT` block, see `rules/output-contract.md`). Fix material findings and re-review only what changed. Do not loop on minor findings. Never ship an unresolved material defect.
+6. Validate fresh install, upgrade from the current release, rollback and uninstall in an isolated `HOME` and `CLAUDE_CONFIG_DIR`, never in the live installation.
+
+### Releases
+
+1. Semantic versioning: patch for fixes, minor for new user-facing features, major for breaking changes.
+2. Publish only validated, user-facing changes, not every development commit.
+3. Every release has a `CHANGELOG.md` entry (the first `## x.y.z` heading sets the installed version) and an immutable `vX.Y.Z` tag on the merge commit. Never move or reuse a tag.
+4. The owner approves merging, publishing and upgrading the live installation, asked together in one request where possible. The owner performs the merge.
+5. Upgrade the live installation with `groundwork update`, which backs it up first, then check the installed version and `./setup.sh --verify`. Roll back with `groundwork rollback`.
+
+---
+
 ## Groundwork 2.1.0 (2026-09-28) — context engineering, capability resolution, Routines, setup capability configurator, ECC pinning
 
 Scope: `rules/engineering-workflow.md` (§6a, new), `rules/task-routing.md` (§4, new; output-contract renumbered), `scripts/groundwork_config.py` (new), `scripts/groundwork_routines.py` (new), `setup.sh` (`--doctor`/`--configure`/`--routines`, `choose_capabilities`/`apply_capabilities`/`verify_capabilities`), `install.sh` (ECC pinning), `uninstall.sh` (config.json + Routines cleanup), `docs/CONTEXT-ENGINEERING.md` (new), `docs/INTEGRATIONS.md` (new), `docs/FUTURE-SCOPE.md` (extended), `docs/ROUTINES.md` (new). Tracked in `openspec/changes/groundwork-2.1-context-routines-ux/`.
