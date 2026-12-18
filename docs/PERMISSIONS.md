@@ -35,13 +35,17 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
   `~/.aws/credentials`, `~/.ssh/`), and credential commands (`gh auth`, `gcloud auth`, `kubectl get secret`).
 - Elevated privileges (`sudo` also has a deny rule).
 - Changes to Claude Code settings, Groundwork's hooks or the task ledger, including `disableAllHooks`.
+- `groundwork workflow publish`, which posts a pr-feedback workflow's replies. Only while a pr-feedback workflow is
+  active in the repository: direct GitHub writes through `gh` are HARD DENY and `git push` asks. Outside an active
+  workflow the gate behaves exactly as without workflows ([WORKFLOWS.md](WORKFLOWS.md#security-model)).
 - Any command the gate cannot parse.
 
 ## AUTONOMOUS
 
 Reading and searching the repository, editing files in the working tree, running tests and linters, local Git
-(`status`, `diff`, `add`, `commit`, branch creation), pushing a feature branch, opening a draft PR, and running the
-Groundwork task CLI.
+(`status`, `diff`, `add`, `commit`, branch creation), pushing a feature branch (outside an active pr-feedback
+workflow), opening a draft PR, reading GitHub with `gh` (and writing to it, unless a pr-feedback workflow is active),
+and running the Groundwork task and workflow CLIs (except `workflow publish`).
 
 ## Decisions
 

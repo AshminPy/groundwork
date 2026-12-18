@@ -239,6 +239,8 @@ A prompt with a ticket key (`COR-123`), or MATERIAL engineering work, becomes a 
 
 Ordinary work never prompts. Sensitive actions show Claude Code's normal permission prompt, in every repository. This is a controlled pilot. Use the normal permission modes (default or `acceptEdits`, not `bypassPermissions`). Do not let unattended runs (`claude -p`, scheduled Routines, background agents) perform production, destructive or credential-related actions. In a headless run nobody can answer the prompt, so such an action is denied. It is not a sandbox. Full detail and limits: [docs/TASK-LIFECYCLE.md](docs/TASK-LIFECYCLE.md).
 
+An optional `pr-feedback` workflow runs one batch of review feedback on your own pull request as a ledger task: verified just in time, one run per PR, replies posted only through `groundwork workflow publish` after the owner approves. Its permission rules apply only while a workflow is active; outside one, nothing changes. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
+
 ## How Claude chooses main session, subagents, or an Agent Team
 
 Claude uses the simplest model that produces the result. The main session handles sequential work that shares context. A subagent handles a focused, isolated investigation or review whose result comes back. An Agent Team is Claude Code's native, experimental feature. It is enabled only by `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, in interactive sessions only. It is used when two or more genuinely independent workstreams benefit from parallelism or independent reasoning. Examples are architecture + implementation + validation, infrastructure + application, competing incident hypotheses, and implementation plus independent security validation. Teams are sized to the work (2 to 4). Each teammate owns its files, specialists are derived from the task, and the lead synthesizes. When teams are off or the session is `-p`, the same decomposition runs on subagents. Groundwork adds no orchestration code of its own.
@@ -319,6 +321,7 @@ groundwork/
 │   ├── groundwork_telemetry.py        Stop: one schema-2 JSONL record per tool-using task (observed vs declared); PostToolUse/PostToolUseFailure: one minimal per-tool-call record (tool, category, success) to a sibling file — both fail-open
 │   ├── groundwork_task_gate.py        task tracking: intake on each prompt, Claude Code's permission prompt before sensitive actions, evidence recording
 │   ├── groundwork_tasks.py            task ledger, plan reader and the `groundwork task` CLI; imported by the task gate, not a hook itself
+│   ├── groundwork_workflows.py        optional workflows (`pr-feedback`) and the `groundwork workflow` CLI; imported by the task gate, not a hook itself
 │   └── groundwork_shared.py           helpers shared by the hooks above (dirty-change detection, test-command detection); not a hook itself
 ├── scripts/
 │   ├── groundwork_cli.py              the `groundwork` command: one entry point that dispatches to the scripts below
@@ -350,7 +353,8 @@ groundwork/
 │   ├── test_review_independence.py    review bound to the reviewed content, including pull requests
 │   ├── test_evidence_validation.py    cited files and lines resolve
 │   ├── test_scope_control.py          task notes and scope warnings
-│   └── test_permission_boundaries.py  hard deny, human approval and autonomous probes through the real hooks
+│   ├── test_permission_boundaries.py  hard deny, human approval and autonomous probes through the real hooks
+│   └── test_workflow.py               the pr-feedback workflow against a fixture `gh` (no network)
 ├── .claude/ · .agents/                OpenSpec slash commands and skills for developing this repository itself; install.sh does not ship them
 ├── openspec/                          Groundwork's own spec-driven changes (dogfooding; archive/ holds finished ones)
 └── docs/
@@ -373,6 +377,7 @@ groundwork/
     ├── ROUTINES.md                    the six shipped Routines, safety contract, configuration, commands, telemetry
     ├── TASK-LIFECYCLE.md              task tracking: intake, plan, evidence, completion, what asks for authorization, pilot scope
     ├── PERMISSIONS.md                 the three permission tiers and what enforces each
+    ├── WORKFLOWS.md                   optional workflows: pr-feedback commands, states, security model, limits
     ├── COORDINATION.md                running several tasks with background sessions, worktrees and the task ledger
     └── images/                        overview diagram and dashboard screenshot
 ```
