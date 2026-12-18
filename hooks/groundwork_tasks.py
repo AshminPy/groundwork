@@ -285,6 +285,9 @@ STOPWORDS = {"a", "an", "the", "in", "on", "for", "to", "of", "and", "with", "in
              "can", "you", "could", "would", "we", "our", "my", "new"}
 
 
+NON_PROD_RE = re.compile(r"(?<![a-z0-9])non[-\s]?prod(?:uction)?(?![a-z0-9])")
+
+
 def _has(text: str, phrase: str) -> bool:
     return re.search(r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])", text) is not None
 
@@ -324,9 +327,11 @@ def classify(text: str) -> dict | None:
     keys = find_keys(head)
     question = bool(QUESTION_RE.match(head))
     action = ACTION_RE.search(head)
+    lower_no_nonprod = NON_PROD_RE.sub(" ", lower)
     categories, signals = [], []
     for cat, phrases in RISK_SIGNALS.items():
-        hits = [p for p in phrases if _has(lower, p)]
+        scanned = lower_no_nonprod if cat == "production" else lower
+        hits = [p for p in phrases if _has(scanned, p)]
         if hits:
             categories.append(cat)
             signals.extend(h for h in hits if h not in signals)

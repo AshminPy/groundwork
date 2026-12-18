@@ -243,6 +243,16 @@ def test_classifier() -> None:
     check("chat without action or key -> nothing", gt.classify("thanks, that helps") is None)
     p = gt.classify("Please rotate the production database password")
     check("production + security + data -> MATERIAL, high", bool(p) and p["tier"] == "MATERIAL" and p["level"] == "high", str(p))
+    for phrase in ("non-prod", "nonprod", "non-production", "nonproduction", "non production"):
+        n = gt.classify(f"Update the demo app description, it says {phrase} suggested")
+        check(f"'{phrase}' is not production", bool(n) and "production" not in n["categories"] and n["tier"] == "STANDARD", str(n))
+    d = gt.classify("Deploy the app to the non-prod GKE cluster")
+    check("non-prod infra work is still MATERIAL, without the production category",
+          bool(d) and d["tier"] == "MATERIAL" and "production" not in d["categories"], str(d))
+    m = gt.classify("Update the demo app in prod")
+    check("plain 'prod' is still production", bool(m) and "production" in m["categories"], str(m))
+    x = gt.classify("Move the app from non-prod to prod")
+    check("non-prod next to prod keeps the production category", bool(x) and "production" in x["categories"], str(x))
     finish()
 
 
