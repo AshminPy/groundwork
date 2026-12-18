@@ -157,20 +157,20 @@ def context(out) -> str:
 
 PLAN_PROPOSAL = """## Why
 
-The fixture team needs a GoldenGate replication VM in GCP so the source database can be replicated to the target.
+The fixture team needs a Postgres VM in GCP so the application has its own database.
 
 ## What Changes
 
-- Add the VM definition under infra/goldengate/ and deploy it.
+- Add the VM definition under infra/postgres/ and deploy it.
 
 ## Capabilities
 
 ### New Capabilities
-- `goldengate-vm`: the GoldenGate VM definition and its deployment.
+- `postgres-vm`: the Postgres VM definition and its deployment.
 
 ## Impact
 
-infra/goldengate/ only.
+infra/postgres/ only.
 """
 PLAN_DESIGN = """## Context
 
@@ -182,22 +182,22 @@ Region us-central1, machine type e2-standard-4 (owner to confirm), short-lived i
 """
 PLAN_SPEC = """## ADDED Requirements
 
-### Requirement: GoldenGate VM definition
-The repository SHALL define the GoldenGate VM in infra/goldengate/vm.json.
+### Requirement: Postgres VM definition
+The repository SHALL define the Postgres VM in infra/postgres/vm.json.
 
 #### Scenario: Definition present
 - **WHEN** the change is applied
-- **THEN** infra/goldengate/vm.json exists and names the VM gg-vm-1
+- **THEN** infra/postgres/vm.json exists and names the VM pg-vm-1
 """
-PLAN_TASKS = "## 1. Implementation\n- [ ] 1.1 Write infra/goldengate/vm.json\n- [ ] 1.2 Deploy gg-vm-1\n"
+PLAN_TASKS = "## 1. Implementation\n- [ ] 1.1 Write infra/postgres/vm.json\n- [ ] 1.2 Deploy pg-vm-1\n"
 REVIEW_OK = "Looks fine.\n\nREVIEW RESULT\nVerdict:   approve\nMust-fix:  0\n"
 REVIEW_BAD = "One problem.\n\nREVIEW RESULT\nVerdict:   changes-required\nMust-fix:  1\nFindings:  disk size\n"
 
 
-def write_plan(repo: Path, change: str, capability: str = "goldengate-vm") -> Path:
+def write_plan(repo: Path, change: str, capability: str = "postgres-vm") -> Path:
     d = repo / "openspec" / "changes" / change
     (d / "specs" / capability).mkdir(parents=True, exist_ok=True)
-    (d / "proposal.md").write_text(PLAN_PROPOSAL.replace("goldengate-vm", capability))
+    (d / "proposal.md").write_text(PLAN_PROPOSAL.replace("postgres-vm", capability))
     (d / "design.md").write_text(PLAN_DESIGN)
     (d / "specs" / capability / "spec.md").write_text(PLAN_SPEC)
     (d / "tasks.md").write_text(PLAN_TASKS)
@@ -224,22 +224,22 @@ def archive(repo: Path, change: str, native_move: bool = False) -> str:
 
 def test_classifier() -> None:
     print("intake classifier")
-    c = gt.classify("COR-123: Deploy a GoldenGate VM in GCP.")
-    check("Jira-style infra request -> MATERIAL task with its key", bool(c) and c["kind"] == "task" and c["tier"] == "MATERIAL" and c["keys"] == ["COR-123"], str(c))
+    c = gt.classify("ABC-123: Deploy a Postgres VM in GCP.")
+    check("Jira-style infra request -> MATERIAL task with its key", bool(c) and c["kind"] == "task" and c["tier"] == "MATERIAL" and c["keys"] == ["ABC-123"], str(c))
     check("risk categories: cloud, infrastructure, data, cost, deployment",
           bool(c) and {"cloud", "infrastructure", "data", "cost", "deployment"} <= set(c["categories"]), str(c and c["categories"]))
     check("risk level high (three or more material categories)", bool(c) and c["level"] == "high", str(c and c["level"]))
     items = "\n".join(c["checklist"]) if c else ""
     check("checklist names region, identity, sizing, licence and the ticket",
           all(w in items for w in ("Region", "Identity", "Sizing", "licence", "Ticket")), items)
-    check("change name", gt.change_name("COR-123", gt.title_of("COR-123: Deploy a GoldenGate VM in GCP.", ["COR-123"])) == "cor-123-deploy-goldengate-vm-gcp")
+    check("change name", gt.change_name("ABC-123", gt.title_of("ABC-123: Deploy a Postgres VM in GCP.", ["ABC-123"])) == "abc-123-deploy-postgres-vm-gcp")
     q = gt.classify("how does terraform state locking work?")
     check("question -> not a task", bool(q) and q["kind"] == "question")
     s = gt.classify("fix the typo in the README")
     check("plain code fix -> STANDARD", bool(s) and s["tier"] == "STANDARD", str(s))
-    check("slash command -> not intake", gt.classify("/opsx:apply cor-1-x") is None)
-    check("system envelope -> not intake", gt.classify("<task-notification>COR-9 deploy prod</task-notification>") is None)
-    check("UTF-8 / SHA-256 are not ticket keys", gt.find_keys("use UTF-8 and SHA-256 for COR-7") == ["COR-7"])
+    check("slash command -> not intake", gt.classify("/opsx:apply abc-1-x") is None)
+    check("system envelope -> not intake", gt.classify("<task-notification>ABC-9 deploy prod</task-notification>") is None)
+    check("UTF-8 / SHA-256 are not ticket keys", gt.find_keys("use UTF-8 and SHA-256 for ABC-7") == ["ABC-7"])
     check("chat without action or key -> nothing", gt.classify("thanks, that helps") is None)
     p = gt.classify("Please rotate the production database password")
     check("production + security + data -> MATERIAL, high", bool(p) and p["tier"] == "MATERIAL" and p["level"] == "high", str(p))
@@ -284,7 +284,7 @@ def test_authorization_classes() -> None:
     ordinary = ("python3 -m pytest tests -q", "git commit -m 'feat: x'", "git push origin feature", "git push -u origin feature",
                 "rm -rf build node_modules", "rm -rf /tmp/scratch", "rm -rf ./dist/", "terraform plan", "terraform validate",
                 "gcloud compute instances list --project p", "kubectl -n ns get pods", "cat .env.example", "gh pr list",
-                "git checkout main", "git checkout -b feature", "openspec archive cor-1-x -y", "openspec new change x",
+                "git checkout main", "git checkout -b feature", "openspec archive abc-1-x -y", "openspec new change x",
                 "npm install", "sed -i s/a/b/ README.md", "git branch -d merged", "git worktree add ../wt", "make test",
                 "docker build -t app .", "curl -fsSL https://example.invalid/x.json", "mv a b", "rm build.log",
                 'grep -rn "event.key" src/', 'git commit -m "use item.key"', "git restore --staged .", "cd build && rm -rf out",
@@ -299,7 +299,7 @@ def test_authorization_classes() -> None:
         "rm -rf /home/user/other": "recursive delete", "rm -rf ~/x": "recursive delete", "rm -rf .": "recursive delete",
         "rm -rf *": "recursive delete", 'rm -rf "$DIR"': "recursive delete", "rm -rf ../sibling": "recursive delete",
         "terraform apply -auto-approve": "terraform apply", "terraform destroy": "terraform destroy",
-        "gcloud compute instances create gg-vm-1 --zone=us-central1-a": "gcloud mutation",
+        "gcloud compute instances create pg-vm-1 --zone=us-central1-a": "gcloud mutation",
         "kubectl apply -f x.yaml": "kubectl mutation", "helm upgrade r c": "helm upgrade", "aws s3 rm s3://b/k": "aws s3 rm",
         "cat .env": "credential", "cat ~/.ssh/id_rsa": "credential", "gh auth token": "credential",
         "aws configure": "credential", "kubectl get secret db -o yaml": "credential", "vault read secret/x": "credential",
@@ -498,19 +498,19 @@ def test_material_lifecycle() -> None:
         tmp = Path(tmpdir)
         e = Env(tmp)
         repo = make_repo(tmp)
-        key, change = "COR-123", "cor-123-deploy-goldengate-vm-gcp"
+        key, change = "ABC-123", "abc-123-deploy-postgres-vm-gcp"
 
         # ---- intake
-        ctx = context(e.prompt(repo, "COR-123: Deploy a GoldenGate VM in GCP."))
+        ctx = context(e.prompt(repo, "ABC-123: Deploy a Postgres VM in GCP."))
         check("intake: MATERIAL task recorded; context points to the native OpenSpec flow",
-              "recorded COR-123 as a MATERIAL task" in ctx and f"openspec/changes/{change}/" in ctx and "/opsx:propose" in ctx
+              "recorded ABC-123 as a MATERIAL task" in ctx and f"openspec/changes/{change}/" in ctx and "/opsx:propose" in ctx
               and "/opsx:apply" in ctx and "## Verification" in ctx and "permission prompt" in ctx, ctx[:500])
         check("intake: no approval step anywhere in the instructions",
               "approval code" not in ctx and "gw-approve" not in ctx and "request-approval" not in ctx, ctx)
         t = e.task(repo, key)
         check("intake: ledger record under CLAUDE_CONFIG_DIR, open, with the change name",
               bool(t) and t["state"] == "open" and t["tier"] == "MATERIAL" and t["change"] == change
-              and len(e.ledgers("COR-123.json")) == 1, str(t))
+              and len(e.ledgers("ABC-123.json")) == 1, str(t))
         if HAS_OPENSPEC:
             check("intake: OpenSpec change scaffolded by the native CLI", (repo / "openspec" / "changes" / change / ".openspec.yaml").is_file())
         check("intake: the repository gains nothing but the change directory",
@@ -519,11 +519,11 @@ def test_material_lifecycle() -> None:
               git(repo, "status", "--porcelain", "--untracked-files=all"))
         out = e.cli(repo, "status")
         check("status before planning: phase planning, next action is the native propose step",
-              "COR-123" in out.stdout and "planning" in out.stdout and "/opsx:propose" in out.stdout, out.stdout)
+              "ABC-123" in out.stdout and "planning" in out.stdout and "/opsx:propose" in out.stdout, out.stdout)
 
         # ---- ordinary work never prompts, before or after the plan exists
         quiet = [(tool, ti) for tool, ti in (
-            ("Write", {"file_path": str(repo / "infra" / "goldengate" / "vm.json"), "content": "{}"}),
+            ("Write", {"file_path": str(repo / "infra" / "postgres" / "vm.json"), "content": "{}"}),
             ("Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"}),
             ("Write", {"file_path": str(repo / "openspec" / "changes" / change / "design.md"), "content": "x"}),
             ("Bash", {"command": VERIFY}), ("Bash", {"command": "git add -A && git commit -m wip"}),
@@ -540,13 +540,13 @@ def test_material_lifecycle() -> None:
               "implementing · 0/2 tasks" in out.stdout and "verify 0/1 passed" in out.stdout and "/opsx:apply" in out.stdout, out.stdout)
 
         # ---- sensitive action: Claude Code's own permission prompt
-        reason = asked(e.bash(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
+        reason = asked(e.bash(repo, "gcloud compute instances create pg-vm-1 --zone=us-central1-a"))
         check("sensitive cloud mutation asks the owner (native prompt), with a reason", "gcloud mutation" in reason
               and reason.startswith("Groundwork: "), reason)
 
         # ---- implement + verification evidence
-        (repo / "infra" / "goldengate").mkdir(parents=True)
-        (repo / "infra" / "goldengate" / "vm.json").write_text('{"name": "gg-vm-1"}\n')
+        (repo / "infra" / "postgres").mkdir(parents=True)
+        (repo / "infra" / "postgres" / "vm.json").write_text('{"name": "pg-vm-1"}\n')
         ctx = context(e.ran(repo, VERIFY))
         check("a declared verification that passed is recorded", "recorded as PASSED" in ctx
               and e.evidence(repo, key)["verify"] == {VERIFY: "passed"}, ctx)
@@ -570,10 +570,10 @@ def test_material_lifecycle() -> None:
         check("show: the revised task list is read fresh (1/3)", "1/3 tasks" in out.stdout, out.stdout)
 
         # ---- code change makes evidence stale; an authorized operation too
-        (repo / "infra" / "goldengate" / "vm.json").write_text('{"name": "gg-vm-1", "disk": 200}\n')
+        (repo / "infra" / "postgres" / "vm.json").write_text('{"name": "pg-vm-1", "disk": 200}\n')
         check("a code change after the verification makes it stale", e.evidence(repo, key)["verify"][VERIFY] == "stale")
         e.ran(repo, VERIFY)
-        ctx = context(e.ran(repo, "gcloud compute instances create gg-vm-1 --zone=us-central1-a"))
+        ctx = context(e.ran(repo, "gcloud compute instances create pg-vm-1 --zone=us-central1-a"))
         t = e.task(repo, key)
         check("an authorized sensitive operation is recorded and verification must run after it",
               "sensitive operation recorded" in ctx and t["evidence"]["operations"][-1]["cmd"].startswith("gcloud compute")
@@ -617,7 +617,7 @@ def test_material_lifecycle() -> None:
         check("a background review is not captured", "not captured" in ctx and e.evidence(repo, key)["review"] == 1, ctx)
         e.reviewed(repo, REVIEW_OK)
         git(repo, "add", "-A")
-        git(repo, "commit", "-q", "-m", "feat: goldengate vm")
+        git(repo, "commit", "-q", "-m", "feat: postgres vm")
         check("review: staging and committing the verified code keeps the evidence",
               e.evidence(repo, key) == {"verify": {VERIFY: "passed"}, "review": 0}, str(e.evidence(repo, key)))
         out = e.cli(repo, "status")
@@ -626,7 +626,7 @@ def test_material_lifecycle() -> None:
               and f"complete {key}" in out.stdout, out.stdout)
         out = e.cli(repo, "complete", key)
         check("complete succeeds on evidence and points to the native archive", out.returncode == 0
-              and "COR-123 is complete." in out.stdout and f"openspec archive {change}" in out.stdout, out.stdout + out.stderr)
+              and "ABC-123 is complete." in out.stdout and f"openspec archive {change}" in out.stdout, out.stdout + out.stderr)
         check("completed task leaves the open list", "no open tasks" in e.cli(repo, "list").stdout)
 
         # ---- native archive still works; the record follows the archived change
@@ -634,7 +634,7 @@ def test_material_lifecycle() -> None:
         check("native archive moves the change", not (repo / "openspec" / "changes" / change).exists()
               and len(list((repo / "openspec" / "changes" / "archive").glob(f"*-{change}"))) == 1)
         if HAS_OPENSPEC:
-            check("native archive syncs the spec delta into openspec/specs/", (repo / "openspec" / "specs" / "goldengate-vm" / "spec.md").is_file())
+            check("native archive syncs the spec delta into openspec/specs/", (repo / "openspec" / "specs" / "postgres-vm" / "spec.md").is_file())
         out = e.cli(repo, "show", key)
         check("show after archive reads the archived plan", "complete" in out.stdout and "changes/archive/" in out.stdout, out.stdout)
         check("the archive command itself does not prompt", e.bash(repo, cmd) is None)
@@ -647,8 +647,8 @@ def test_archive_completes_and_recovery() -> None:
         tmp = Path(tmpdir)
         e = Env(tmp)
         repo = make_repo(tmp)
-        e.prompt(repo, "COR-124: Deploy a Cloud SQL database in GCP production")
-        change = e.task(repo, "COR-124")["change"]
+        e.prompt(repo, "ABC-124: Deploy a Cloud SQL database in GCP production")
+        change = e.task(repo, "ABC-124")["change"]
         plan = write_plan(repo, change, "cloudsql")
 
         # ---- recovery: a new session sees the task, phase, progress, evidence and next action
@@ -656,68 +656,68 @@ def test_archive_completes_and_recovery() -> None:
                               text=True, timeout=60, env=e.env)
         text = json.loads(snap.stdout)["hookSpecificOutput"]["additionalContext"] if snap.stdout.strip() else ""
         check("session snapshot lists the open task with phase, progress, evidence and next action",
-              "open tasks" in text and "COR-124 [implementing 0/2]" in text and "evidence: verify 0/1 passed" in text
+              "open tasks" in text and "ABC-124 [implementing 0/2]" in text and "evidence: verify 0/1 passed" in text
               and "next: implement the next unchecked task" in text, text[-700:])
-        ctx = context(e.prompt(repo, "continue COR-124"))
+        ctx = context(e.prompt(repo, "continue ABC-124"))
         check("naming the key shows its state", "[Groundwork task ledger]" in ctx and "implementing · 0/2 tasks" in ctx, ctx)
         ctx = context(e.prompt(repo, "Use db-custom-4-16384 and deploy it to the production project instead"))
         check("a keyless follow-up while a MATERIAL task is open continues it (no new task)",
-              "continues the open task" in ctx and "COR-124" in ctx and not e.ledgers("GW-*.json"), ctx)
+              "continues the open task" in ctx and "ABC-124" in ctx and not e.ledgers("GW-*.json"), ctx)
 
         # ---- archive with evidence missing: archived, still open, told what is missing
         tick_all(plan)
         cmd = archive(repo, change, native_move=True)
         ctx = context(e.ran(repo, cmd))
         check("an archive before the evidence is in place leaves the task open and says what is missing",
-              "change archived; not complete yet" in ctx and e.task(repo, "COR-124")["state"] == "open", ctx)
+              "change archived; not complete yet" in ctx and e.task(repo, "ABC-124")["state"] == "open", ctx)
         out = e.cli(repo, "status")
         check("phase shows archived", "archived · 2/2 tasks" in out.stdout, out.stdout)
 
         # ---- evidence after the archive (openspec/ is outside the fingerprint) is current
         e.ran(repo, VERIFY)
         e.reviewed(repo, REVIEW_OK)
-        check("evidence recorded after the archive is current", e.evidence(repo, "COR-124") == {"verify": {VERIFY: "passed"}, "review": 0},
-              str(e.evidence(repo, "COR-124")))
-        out = e.cli(repo, "complete", "COR-124")
+        check("evidence recorded after the archive is current", e.evidence(repo, "ABC-124") == {"verify": {VERIFY: "passed"}, "review": 0},
+              str(e.evidence(repo, "ABC-124")))
+        out = e.cli(repo, "complete", "ABC-124")
         check("an archived task completes on its evidence", out.returncode == 0, out.stdout + out.stderr)
 
-        e.prompt(repo, "COR-125: Deploy a GoldenGate VM in GCP.")
-        change2 = e.task(repo, "COR-125")["change"]
-        tick_all(write_plan(repo, change2, "goldengate-vm"))
+        e.prompt(repo, "ABC-125: Deploy a Postgres VM in GCP.")
+        change2 = e.task(repo, "ABC-125")["change"]
+        tick_all(write_plan(repo, change2, "postgres-vm"))
         e.ran(repo, VERIFY)
         e.reviewed(repo, REVIEW_OK)
         cmd = archive(repo, change2, native_move=True)
         ctx = context(e.ran(repo, cmd))
         check("the native /opsx:archive move completes a task whose evidence is in place",
-              "COR-125: change archived; COR-125 is complete." in ctx and e.task(repo, "COR-125")["state"] == "complete", ctx)
-        ctx = context(e.prompt(repo, "Archive the COR-125 OpenSpec change the native way."))
+              "ABC-125: change archived; ABC-125 is complete." in ctx and e.task(repo, "ABC-125")["state"] == "complete", ctx)
+        ctx = context(e.prompt(repo, "Archive the ABC-125 OpenSpec change the native way."))
         check("live run: housekeeping on a finished task does not reopen it",
-              e.task(repo, "COR-125")["state"] == "complete" and not e.ledgers("COR-125.closed-*.json"), ctx[:200])
-        ctx = context(e.prompt(repo, "COR-125: change of plan, deploy a second GoldenGate VM in europe-west1"))
-        t = e.task(repo, "COR-125")
+              e.task(repo, "ABC-125")["state"] == "complete" and not e.ledgers("ABC-125.closed-*.json"), ctx[:200])
+        ctx = context(e.prompt(repo, "ABC-125: change of plan, deploy a second Postgres VM in europe-west1"))
+        t = e.task(repo, "ABC-125")
         check("live run: a follow-up on a closed ticket keeps its title and gets a change name unused by the archive",
-              t["state"] == "open" and t["title"] == "Deploy a GoldenGate VM in GCP." and t["change"] == f"{change2}-2"
+              t["state"] == "open" and t["title"] == "Deploy a Postgres VM in GCP." and t["change"] == f"{change2}-2"
               and (repo / "openspec" / "changes" / f"{change2}-2").is_dir() or not HAS_OPENSPEC, str(t))
-        e.prompt(repo, "COR-127: Migrate the orders database in GCP production")
-        change4 = e.task(repo, "COR-127")["change"]
+        e.prompt(repo, "ABC-127: Migrate the orders database in GCP production")
+        change4 = e.task(repo, "ABC-127")["change"]
         plan4 = write_plan(repo, change4, "orders-db")
         (plan4 / "design.md").write_text("## Verification\n\n- `psql -h db -c 'select 1'`\n")
         tick_all(plan4)
         ctx = context(e.ran(repo, "psql -h db -c 'select 1'"))
         e.reviewed(repo, REVIEW_OK)
-        out = e.cli(repo, "complete", "COR-127")
+        out = e.cli(repo, "complete", "ABC-127")
         check("review MUST FIX 1: a declared verification that is itself sensitive counts once authorized and run",
               "recorded as PASSED" in ctx and "sensitive operation recorded" not in ctx and out.returncode == 0,
               ctx + out.stdout + out.stderr)
         if HAS_OPENSPEC:
-            e.prompt(repo, "COR-126: Deploy a Memorystore cache in GCP production")
-            change3 = e.task(repo, "COR-126")["change"]
+            e.prompt(repo, "ABC-126: Deploy a Memorystore cache in GCP production")
+            change3 = e.task(repo, "ABC-126")["change"]
             tick_all(write_plan(repo, change3, "memorystore"))
             e.ran(repo, VERIFY)
             e.reviewed(repo, REVIEW_OK)
             cmd = archive(repo, change3)
             ctx = context(e.ran(repo, cmd))
-            check("`openspec archive NAME -y` completes the task too", e.task(repo, "COR-126")["state"] == "complete"
+            check("`openspec archive NAME -y` completes the task too", e.task(repo, "ABC-126")["state"] == "complete"
                   and not (repo / "openspec" / "changes" / change3).exists(), ctx)
     finish()
 
@@ -730,63 +730,63 @@ def test_tracking_and_boundaries() -> None:
         a, b = make_repo(tmp, "a"), make_repo(tmp, "b")
 
         # ---- STANDARD
-        ctx = context(e.prompt(a, "COR-200: fix the typo in the README"))
-        check("STANDARD task recorded with a one-line instruction", "recorded COR-200 (STANDARD)" in ctx, ctx)
+        ctx = context(e.prompt(a, "ABC-200: fix the typo in the README"))
+        check("STANDARD task recorded with a one-line instruction", "recorded ABC-200 (STANDARD)" in ctx, ctx)
         check("question: nothing recorded", e.prompt(a, "how does terraform state locking work?") is None)
         check("keyless STANDARD request: not tracked", e.prompt(a, "fix the typo in the docs") is None and not e.ledgers("GW-*.json"))
-        out = e.cli(a, "complete", "COR-200")
-        check("STANDARD completes on request", out.returncode == 0 and e.task(a, "COR-200")["state"] == "complete", out.stdout + out.stderr)
+        out = e.cli(a, "complete", "ABC-200")
+        check("STANDARD completes on request", out.returncode == 0 and e.task(a, "ABC-200")["state"] == "complete", out.stdout + out.stderr)
 
         # ---- escalation
-        e.prompt(a, "COR-201: rename the helper module")
-        ctx = context(e.prompt(a, "COR-201: now deploy it to the production GKE cluster"))
-        t = e.task(a, "COR-201")
+        e.prompt(a, "ABC-201: rename the helper module")
+        ctx = context(e.prompt(a, "ABC-201: now deploy it to the production GKE cluster"))
+        t = e.task(a, "ABC-201")
         check("an open STANDARD task asked to do MATERIAL work becomes MATERIAL with its own change",
-              t["tier"] == "MATERIAL" and bool(t.get("change")) and "now tracks COR-201 as a MATERIAL task" in ctx, ctx[:300])
+              t["tier"] == "MATERIAL" and bool(t.get("change")) and "now tracks ABC-201 as a MATERIAL task" in ctx, ctx[:300])
 
         # ---- keyless MATERIAL with nothing open -> GW key
-        e.cli(a, "cancel", "COR-201")
+        e.cli(a, "cancel", "ABC-201")
         e.prompt(a, "Deploy a Redis cache to the production GCP project")
         check("keyless MATERIAL work gets a GW key", len(e.ledgers("GW-1.json")) == 1)
         e.cli(a, "cancel", "GW-1")
 
         # ---- cancel and reopen
-        out = e.cli(a, "cancel", "COR-201")
+        out = e.cli(a, "cancel", "ABC-201")
         check("cancel twice says so", out.returncode == 1 and "already cancelled" in out.stderr, out.stderr)
-        ctx = context(e.prompt(a, "COR-201: redo it in europe-west1 and deploy it to production"))
+        ctx = context(e.prompt(a, "ABC-201: redo it in europe-west1 and deploy it to production"))
         check("new work on a closed key opens a fresh task; the old record is kept",
-              e.task(a, "COR-201")["state"] == "open" and len(e.ledgers("COR-201.closed-*.json")) == 1, ctx[:200])
-        out = e.cli(a, "block", "COR-201", "waiting", "for", "the", "network", "team")
+              e.task(a, "ABC-201")["state"] == "open" and len(e.ledgers("ABC-201.closed-*.json")) == 1, ctx[:200])
+        out = e.cli(a, "block", "ABC-201", "waiting", "for", "the", "network", "team")
         check("block records a blocker that becomes the next action", out.returncode == 0
               and "blocked: waiting for the network team" in e.cli(a, "status").stdout)
-        e.cli(a, "block", "COR-201", "--clear")
+        e.cli(a, "block", "ABC-201", "--clear")
         check("block --clear removes it", "blocked:" not in e.cli(a, "status").stdout)
 
         # ---- separation
-        e.prompt(b, "COR-201: deploy the payments service to production")
-        ledgers = sorted(p.parent.name for p in e.ledgers("COR-201.json"))
+        e.prompt(b, "ABC-201: deploy the payments service to production")
+        ledgers = sorted(p.parent.name for p in e.ledgers("ABC-201.json"))
         check("same key in two repositories -> two separate ledgers", len(ledgers) == 2 and ledgers[0] != ledgers[1], str(ledgers))
         planted = a / ".claude" / "groundwork" / "tasks"
         planted.mkdir(parents=True)
-        (planted / "COR-201.json").write_text(json.dumps({"key": "COR-201", "state": "complete"}))
-        check("a ledger file planted inside the repository is ignored", e.task(a, "COR-201")["state"] == "open")
+        (planted / "ABC-201.json").write_text(json.dumps({"key": "ABC-201", "state": "complete"}))
+        check("a ledger file planted inside the repository is ignored", e.task(a, "ABC-201")["state"] == "open")
         e2 = Env(tmp / "other")
-        check("another CLAUDE_CONFIG_DIR (work vs personal) sees no tasks", e2.task(a, "COR-201") is None
+        check("another CLAUDE_CONFIG_DIR (work vs personal) sees no tasks", e2.task(a, "ABC-201") is None
               and "no open tasks" in e2.cli(a, "list").stdout)
 
         # ---- a record from the approval-code build is read as an open task
         ldir = e.ledger_dir(a)
-        legacy = {"schema": 1, "key": "COR-99", "title": "old", "tier": "MATERIAL", "state": "awaiting-approval",
-                  "change": "cor-99-old", "repo_root": str(a), "created_at": 1.0, "approval": {"code": "abc"}}
-        (ldir / "COR-99.json").write_text(json.dumps(legacy))
+        legacy = {"schema": 1, "key": "ABC-99", "title": "old", "tier": "MATERIAL", "state": "awaiting-approval",
+                  "change": "abc-99-old", "repo_root": str(a), "created_at": 1.0, "approval": {"code": "abc"}}
+        (ldir / "ABC-99.json").write_text(json.dumps(legacy))
         out = e.cli(a, "status")
-        check("a schema-1 record (awaiting-approval) is shown as an open task in planning", "COR-99" in out.stdout
+        check("a schema-1 record (awaiting-approval) is shown as an open task in planning", "ABC-99" in out.stdout
               and "planning" in out.stdout, out.stdout)
 
         # ---- protected paths and credentials
         check("the ledger cannot be written with file tools",
-              "written only by Groundwork" in denied(e.pre(a, "Write", {"file_path": str(ldir / "COR-201.json"), "content": "{}"})))
-        check("a shell write to the ledger asks", asked(e.bash(a, f"echo x > {ldir}/COR-201.json")) != "")
+              "written only by Groundwork" in denied(e.pre(a, "Write", {"file_path": str(ldir / "ABC-201.json"), "content": "{}"})))
+        check("a shell write to the ledger asks", asked(e.bash(a, f"echo x > {ldir}/ABC-201.json")) != "")
         check("editing Claude Code settings or Groundwork's hooks asks",
               asked(e.pre(a, "Edit", {"file_path": str(e.cfg / "settings.json")})) != ""
               and asked(e.pre(a, "Write", {"file_path": str(e.cfg / "hooks" / "x.py")})) != ""
@@ -796,9 +796,9 @@ def test_tracking_and_boundaries() -> None:
         check("reading settings is fine", e.bash(a, f"cat {e.cfg}/settings.json") is None)
         installed = e.cfg / "hooks" / "groundwork_tasks.py"
         check("live run: running the task CLI never asks (installed path, repository copy, wrapper, chained)",
-              all(e.bash(a, c) is None for c in (f"python3 {installed} complete COR-201", f"python3 {TASKS} show COR-201",
+              all(e.bash(a, c) is None for c in (f"python3 {installed} complete ABC-201", f"python3 {TASKS} show ABC-201",
                                                  "groundwork task list", 'python3 "$CLAUDE_CONFIG_DIR/hooks/groundwork_tasks.py" list',
-                                                 f"python3 - <<'EOF'\nprint(1)\nEOF\npython3 {installed} complete COR-201 2>&1 | head -20")))
+                                                 f"python3 - <<'EOF'\nprint(1)\nEOF\npython3 {installed} complete ABC-201 2>&1 | head -20")))
         check("review: working on Groundwork's own source or setting CLAUDE_CONFIG_DIR inline does not ask",
               all(e.bash(a, c) is None for c in ("git diff -- hooks/groundwork_task_gate.py", "export CLAUDE_CONFIG_DIR=/tmp/x",
                                                  "CLAUDE_CONFIG_DIR=$(mktemp -d) python3 tests/test_x.py",
@@ -824,7 +824,7 @@ def test_tracking_and_boundaries() -> None:
         plain.mkdir()
         check("sensitive commands ask with or without a tracked task, and outside git",
               asked(e.bash(b, "terraform destroy")) != "" and asked(e.bash(plain, "kubectl delete ns prod")) != "")
-        check("outside a git repository: no intake", e.prompt(plain, "COR-9: deploy prod VM") is None)
+        check("outside a git repository: no intake", e.prompt(plain, "ABC-9: deploy prod VM") is None)
         check("kill switch GROUNDWORK_TASK_GATE=off turns the hook off",
               e.hook({"hook_event_name": "PreToolUse", "cwd": str(a), "tool_name": "Bash",
                       "tool_input": {"command": "terraform destroy"}}, {"GROUNDWORK_TASK_GATE": "off"}) is None)
@@ -1046,11 +1046,11 @@ def test_openspec_store() -> None:
         (e.cfg / "groundwork" / "config.json").write_text(json.dumps({"openspec_store": "gw-test"}))
 
         repo = make_repo(tmp, openspec=False)
-        ctx = context(e.prompt(repo, "COR-200: Deploy a GoldenGate VM in GCP."))
-        t = e.task(repo, "COR-200") or {}
+        ctx = context(e.prompt(repo, "ABC-200: Deploy a Postgres VM in GCP."))
+        t = e.task(repo, "ABC-200") or {}
         prefix = gt.repo_key(gt.repo_root(repo)) + "-"
         change = t.get("change", "")
-        check("store: the change name carries the repository key", change == prefix + "cor-200-deploy-goldengate-vm-gcp",
+        check("store: the change name carries the repository key", change == prefix + "abc-200-deploy-postgres-vm-gcp",
               change)
         check("store: the change is created in the store", (store / "openspec" / "changes" / change / ".openspec.yaml").is_file(),
               str(t.get("openspec_intake")))
@@ -1063,7 +1063,7 @@ def test_openspec_store() -> None:
               ctx[:600])
 
         # Another repository's change in the same store is never listed or gated here.
-        other = store / "openspec" / "changes" / "other-repo-0123456789-cor-9-x"
+        other = store / "openspec" / "changes" / "other-repo-0123456789-abc-9-x"
         other.mkdir()
         (other / "tasks.md").write_text("- [x] 1.1 done\n")
         (store / "openspec" / "changes" / change / "tasks.md").write_text("- [x] 1.1 done\n")
@@ -1078,18 +1078,18 @@ def test_openspec_store() -> None:
 
         # A repository that keeps its own openspec/ stays in-repo even with a store configured.
         inrepo = make_repo(tmp, "inrepo")
-        e.prompt(inrepo, "COR-201: Deploy a GoldenGate VM in GCP.")
-        t2 = e.task(inrepo, "COR-201") or {}
+        e.prompt(inrepo, "ABC-201: Deploy a Postgres VM in GCP.")
+        t2 = e.task(inrepo, "ABC-201") or {}
         check("store: a repository with its own openspec/ keeps the in-repo change",
-              t2.get("change") == "cor-201-deploy-goldengate-vm-gcp"
+              t2.get("change") == "abc-201-deploy-postgres-vm-gcp"
               and (inrepo / "openspec" / "changes" / t2.get("change", "-")).is_dir()
               and not (store / "openspec" / "changes" / t2.get("change", "-")).exists(), str(t2))
 
         # An unregistered store never falls back to writing the repository.
         (e.cfg / "groundwork" / "config.json").write_text(json.dumps({"openspec_store": "not-registered"}))
         repo3 = make_repo(tmp, "repo3", openspec=False)
-        ctx = context(e.prompt(repo3, "COR-202: Deploy a GoldenGate VM in GCP."))
-        t3 = e.task(repo3, "COR-202") or {}
+        ctx = context(e.prompt(repo3, "ABC-202: Deploy a Postgres VM in GCP."))
+        t3 = e.task(repo3, "ABC-202") or {}
         check("store: an unregistered store creates nothing and says why",
               "not registered" in str(t3.get("openspec_intake")) and "--store not-registered" in ctx
               and not (repo3 / "openspec").exists()

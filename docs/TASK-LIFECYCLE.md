@@ -20,7 +20,7 @@ This is a controlled pilot.
 
 | Step | Who | What Groundwork does |
 |---|---|---|
-| Intake | the prompt hook | A ticket key (`COR-123`) or MATERIAL engineering work becomes a task. Questions, slash commands and keyless STANDARD work do not. MATERIAL when cloud, infrastructure, data, security, production or deployment words appear. MATERIAL tasks get a native OpenSpec change (`openspec new change <key>-<slug>`). Claude is told to plan and implement it the native way. |
+| Intake | the prompt hook | A ticket key (`ABC-123`) or MATERIAL engineering work becomes a task. Questions, slash commands and keyless STANDARD work do not. MATERIAL when cloud, infrastructure, data, security, production or deployment words appear. MATERIAL tasks get a native OpenSpec change (`openspec new change <key>-<slug>`). Claude is told to plan and implement it the native way. |
 | Plan | Claude, with the owner | The native OpenSpec artifacts are the plan. Add an un-numbered `## Verification` section (in `design.md`, `proposal.md` or `tasks.md`) with one line per command, each starting with the command in backticks (`` - `pytest -q` — unit tests ``). Revise any artifact at any time. Groundwork reads them fresh on every check. |
 | Implement | Claude | Ordinary edits, builds, tests, commits and pushes run without prompts. Sensitive actions show Claude Code's permission prompt (below). |
 | Evidence | the hook | Records each run of a declared verification command (passed or failed, on which version of the code), each foreground review's `REVIEW RESULT`, and each sensitive operation that ran. |
@@ -49,12 +49,12 @@ Commands are checked inside wrappers, nested shells, scripts run directly, comma
 
 ```bash
 groundwork task list            # open tasks in this repository (--all: every repository)
-groundwork task show COR-123    # one task: phase, progress, verification state, review, history
-groundwork task complete COR-123
-groundwork task cancel COR-123
-groundwork task block COR-123 "waiting for the network team"   # or --clear
+groundwork task show ABC-123    # one task: phase, progress, verification state, review, history
+groundwork task complete ABC-123
+groundwork task cancel ABC-123
+groundwork task block ABC-123 "waiting for the network team"   # or --clear
 groundwork task intake "deploy the cache to production"        # record work the intake missed
-groundwork task note COR-123 "the retry helper has a stale TODO"  # record an unrelated finding; no task, no change
+groundwork task note ABC-123 "the retry helper has a stale TODO"  # record an unrelated finding; no task, no change
 groundwork task fingerprint     # the content fingerprint a reviewer reports as `Reviewed:` (--commit REV for a commit)
 ```
 

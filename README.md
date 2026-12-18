@@ -167,8 +167,8 @@ groundwork statusline config list    # every statusLine display setting and its 
 groundwork usage --window 5h         # which sessions used the plan most (also: --window 7d)
 groundwork statusline config set show_cost true   # change one setting (`config unset KEY` reverts it)
 groundwork task list                 # open tasks in this repository (--all: every repository)
-groundwork task show COR-123         # one task: phase, progress, verification, review, history
-groundwork task complete COR-123     # complete a task (MATERIAL: only on evidence)
+groundwork task show ABC-123         # one task: phase, progress, verification, review, history
+groundwork task complete ABC-123     # complete a task (MATERIAL: only on evidence)
 
 groundwork copilot explain           # read-only: what went wrong in THIS terminal (tmux), and what to check next
 groundwork copilot explain --dry-run # show exactly what would be sent; send nothing
@@ -235,7 +235,7 @@ Full text: [rules/engineering-workflow.md](rules/engineering-workflow.md).
 
 ## Task tracking
 
-A prompt with a ticket key (`COR-123`), or MATERIAL engineering work, becomes a tracked task. The prompt hook decides this from the text alone, with no model call and no approval codes. A MATERIAL task gets a native OpenSpec change. Its OpenSpec artifacts are the plan, and you can revise them at any time. Groundwork records verification runs, review results and sensitive operations against a fingerprint of the code. A MATERIAL task completes only when three things hold: every task in `tasks.md` is checked, every declared verification passed on the current code, and the latest review reports zero MUST FIX. It completes with `groundwork task complete` or a native OpenSpec archive. Open tasks appear in the session-start snapshot, so a fresh session picks them up.
+A prompt with a ticket key (`ABC-123`), or MATERIAL engineering work, becomes a tracked task. The prompt hook decides this from the text alone, with no model call and no approval codes. A MATERIAL task gets a native OpenSpec change. Its OpenSpec artifacts are the plan, and you can revise them at any time. Groundwork records verification runs, review results and sensitive operations against a fingerprint of the code. A MATERIAL task completes only when three things hold: every task in `tasks.md` is checked, every declared verification passed on the current code, and the latest review reports zero MUST FIX. It completes with `groundwork task complete` or a native OpenSpec archive. Open tasks appear in the session-start snapshot, so a fresh session picks them up.
 
 Ordinary work never prompts. Sensitive actions show Claude Code's normal permission prompt, in every repository. This is a controlled pilot. Use the normal permission modes (default or `acceptEdits`, not `bypassPermissions`). Do not let unattended runs (`claude -p`, scheduled Routines, background agents) perform production, destructive or credential-related actions. In a headless run nobody can answer the prompt, so such an action is denied. It is not a sandbox. Full detail and limits: [docs/TASK-LIFECYCLE.md](docs/TASK-LIFECYCLE.md).
 

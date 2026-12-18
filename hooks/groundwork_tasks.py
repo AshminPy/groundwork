@@ -310,8 +310,8 @@ def housekeeping(text: str) -> bool:
 
 
 def work_key(text: str, key: str) -> bool:
-    """True when `key` names the work: it starts the prompt (`COR-1 …`, `[COR-1] …`) or heads a clause (`COR-1:`,
-    `COR-1 - …`). A key elsewhere ("after COR-1 is merged", "depends on COR-2") is a reference."""
+    """True when `key` names the work: it starts the prompt (`ABC-1 …`, `[ABC-1] …`) or heads a clause (`ABC-1:`,
+    `ABC-1 - …`). A key elsewhere ("after ABC-1 is merged", "depends on ABC-2") is a reference."""
     k = re.escape(key)
     return bool(re.match(r"^\W*" + k + r"(?![A-Za-z0-9_-])", text or "") or re.search(
         r"(?<![A-Za-z0-9_-])" + k + r"\s*(?:[:–—]|-(?=\s))", text or ""))
@@ -431,8 +431,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     is_task = bool(cls) and cls["kind"] == "task"
     # Which key the work is for (follow-up tickets name the old ticket too, in any order): a new key that starts the
     # prompt or heads a clause; else an open key; else a closed key that starts the prompt or heads a clause (a fresh
-    # task when the prompt asks for work); else any new key ("after COR-1 is merged, deploy COR-2"); else the first
-    # key. A new key next to an open one ("depends on COR-122") is a reference.
+    # task when the prompt asks for work); else any new key ("after ABC-1 is merged, deploy ABC-2"); else the first
+    # key. A new key next to an open one ("depends on ABC-122") is a reference.
     primary = None
     if is_task and cls["keys"]:
         known = {k: load_task(root, k) for k in cls["keys"]}
@@ -446,7 +446,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         return _escalate(root, current, cls, text)
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
-    # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
+    # native OpenSpec housekeeping ("archive the ABC-1 change" is about the finished task, found in the live run).
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text)
     if not is_task or (current and not reopen):

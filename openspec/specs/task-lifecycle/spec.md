@@ -25,24 +25,24 @@ The ticket a prompt is for SHALL be:
 A keyless prompt while a MATERIAL task is open SHALL be treated as more of that task. STANDARD work without a key SHALL NOT be recorded.
 
 #### Scenario: Jira-style infrastructure request
-- **WHEN** the prompt `COR-123: Deploy a GoldenGate VM in GCP.` is submitted in a repository
-- **THEN** task `COR-123` is recorded as MATERIAL with cloud, infrastructure, data, cost and deployment risk, the OpenSpec change `cor-123-deploy-goldengate-vm-gcp` exists, and Claude is told to plan it with `/opsx:propose` and implement it with `/opsx:apply`
+- **WHEN** the prompt `ABC-123: Deploy a Postgres VM in GCP.` is submitted in a repository
+- **THEN** task `ABC-123` is recorded as MATERIAL with cloud, infrastructure, data, cost and deployment risk, the OpenSpec change `abc-123-deploy-postgres-vm-gcp` exists, and Claude is told to plan it with `/opsx:propose` and implement it with `/opsx:apply`
 
 #### Scenario: A question is not a task
 - **WHEN** the prompt `how does terraform state locking work?` is submitted
 - **THEN** no task is created and no context is added
 
 #### Scenario: A known task is resumed
-- **WHEN** a prompt mentions `COR-123` while it is open
-- **THEN** no second task is created and Claude receives COR-123's phase, progress, evidence and next action
+- **WHEN** a prompt mentions `ABC-123` while it is open
+- **THEN** no second task is created and Claude receives ABC-123's phase, progress, evidence and next action
 
 #### Scenario: Housekeeping on a finished task
-- **WHEN** COR-123 is complete and the prompt `Archive the COR-123 OpenSpec change` arrives
-- **THEN** COR-123 stays complete and no new task is created
+- **WHEN** ABC-123 is complete and the prompt `Archive the ABC-123 OpenSpec change` arrives
+- **THEN** ABC-123 stays complete and no new task is created
 
 #### Scenario: The owner revises a task without a key
-- **WHEN** COR-123 is open and the owner sends a keyless message changing the machine type
-- **THEN** no new task is created and Claude receives COR-123's state
+- **WHEN** ABC-123 is open and the owner sends a keyless message changing the machine type
+- **THEN** no new task is created and Claude receives ABC-123's state
 
 ### Requirement: Native OpenSpec is the plan
 Groundwork SHALL read the task's OpenSpec change as it is on every check, and SHALL NOT keep a separate copy of the plan. It SHALL take:
@@ -90,7 +90,7 @@ It SHALL check commands inside wrappers, nested shells, scripts, command substit
 - **THEN** no prompt is shown
 
 #### Scenario: Cloud mutation
-- **WHEN** Claude runs `gcloud compute instances create gg-vm-1`
+- **WHEN** Claude runs `gcloud compute instances create pg-vm-1`
 - **THEN** the user's permission prompt is shown, with a reason naming a gcloud mutation
 
 #### Scenario: Destructive Git
