@@ -613,6 +613,7 @@ def _shell_command_arg(args: list[str]):
 ELEVATORS = {"sudo", "doas", "su", "pkexec"}
 GH_WRITE = "a GitHub write"
 WORKFLOW_PUBLISH = "a Groundwork workflow publish"
+WORKFLOW_PUSH = "a Groundwork workflow push"
 WORKFLOW_MARKER = ".workflow-active"  # groundwork_workflows.ACTIVE_MARKER
 GH_PR_WRITES = {"comment", "review", "merge", "close", "reopen", "ready", "lock", "unlock", "update-branch"}
 GH_ISSUE_WRITES = {"comment", "close", "reopen", "lock", "unlock"}
@@ -622,6 +623,10 @@ _ACTIVE: dict | None = None  # the repository's non-terminal workflow while chec
 
 class WorkflowDeny(Exception):
     """A GitHub write found while a workflow is active: check_command turns it into a hard deny."""
+
+
+class WorkflowHold(Exception):
+    """A push that a workflow active here does not allow: check_command denies it with the reason."""
 
 
 def _gh_api_write(args: list[str]) -> str | None:
@@ -694,9 +699,10 @@ def _github_write(argv: list[str]) -> str | None:
     return None
 
 
-def _workflow_publish(argv: list[str]) -> str | None:
-    """The workflow id when the command is `groundwork workflow publish ID` in any spelling of the CLI
-    (`groundwork`, its installed path, python running groundwork_workflows.py or groundwork_cli.py)."""
+def _workflow_write(argv: list[str]) -> tuple[str, str, list[str]] | None:
+    """(verb, workflow id, the arguments after the verb) when the command is `groundwork workflow publish|push ID`
+    in any spelling of the CLI (`groundwork`, its installed path, python running groundwork_workflows.py or
+    groundwork_cli.py); ("?", "?", []) for a form that names them but cannot be checked."""
     if not argv:
         return None
     name, rest = os.path.basename(argv[0]), argv[1:]
@@ -721,23 +727,37 @@ def _workflow_publish(argv: list[str]) -> str | None:
             "groundwork_cli.py" if script == "-m:groundwork_cli" else os.path.basename(script)
         if name == "groundwork_workflows.py":
             words = [w for w in rest if not w.startswith("-")]
-            return (words[1] if len(words) > 1 else "?") if words[:1] == ["publish"] else None
+            if words[:1] in (["publish"], ["push"]):
+                k = rest.index(words[0])
+                return words[0], (words[1] if len(words) > 1 else "?"), rest[k + 1:]
+            return None
     if name in ("groundwork", "groundwork_cli.py"):
         words = [w for w in rest if not w.startswith("-")]
-        if words[:2] == ["workflow", "publish"]:
-            return words[2] if len(words) > 2 else "?"
+        if words[:1] == ["workflow"] and words[1:2] in (["publish"], ["push"]):
+            k = rest.index(words[1])
+            return words[1], (words[2] if len(words) > 2 else "?"), rest[k + 1:]
         return None
-    if program.startswith("python") or (name in SHELLS and _shell_invocation(rest)[0] != "c") or name == "xargs":
+    if _ACTIVE is not None and (program.startswith("python") or (name in SHELLS and _shell_invocation(rest)[0] != "c")
+                                or name == "xargs"):
         text = " ".join(argv)
-        if _names_workflow_publish(text):
-            return "?"  # names the workflow CLI and publish in a form that cannot be checked: ask
+        if _names_workflow_write(text):
+            return "?", "?", []  # where a workflow is active: names the CLI and a write in a form that cannot be checked
     return None
 
 
-def _names_workflow_publish(text: str) -> bool:
-    """`publish` as a word together with the workflow CLI: groundwork_workflows or groundwork_cli, or the words
-    groundwork and workflow."""
-    return bool(re.search(r"\bpublish\b", text)) and bool(
+def _option(args: list[str], name: str) -> str:
+    for i, a in enumerate(args):
+        if a == name:
+            return args[i + 1] if i + 1 < len(args) else ""
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return ""
+
+
+def _names_workflow_write(text: str) -> bool:
+    """`publish` or `push` as a word together with the workflow CLI: groundwork_workflows or groundwork_cli, or the
+    words groundwork and workflow."""
+    return bool(re.search(r"\b(?:publish|push)\b", text)) and bool(
         re.search(r"\bgroundwork_(?:workflows|cli)\b", text)
         or (re.search(r"\bgroundwork\b", text) and re.search(r"\bworkflow\b", text)))
 
@@ -760,13 +780,6 @@ def _python_reads_stdin(argv: list[str]) -> bool:
     return True
 
 
-def _push_branch(args: list[str], cwd: str) -> str:
-    words = _words(args)
-    if len(words) >= 2:
-        src = words[1].lstrip("+").split(":", 1)[0]
-        if src and src != "HEAD":
-            return src
-    return (gt.git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD") or "").strip() or "an unknown branch"
 # CLIs whose --help (or `help` subcommand) only prints help. Not rm and the like: BSD rm reads a late `--help` as a file.
 HELP_CLIS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "docker", "oc"}
 
@@ -787,9 +800,18 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     argv = unwrapped
     if not argv:
         return None
-    publish_id = _workflow_publish(argv)
-    if publish_id:
-        target = gwf.publish_target(publish_id, cwd) if gwf else f"the replies of workflow {publish_id[:20]}"
+    write = _workflow_write(argv)
+    if write:
+        verb, wid, rest = write
+        if verb == "push":
+            commit = _option(rest, "--commit")
+            target, problem = gwf.push_target(wid, commit, cwd) if gwf else (f"workflow {wid[:20]}", None)
+            if problem and _ACTIVE is not None:
+                raise WorkflowHold(f"groundwork workflow push {wid[:20]} would be refused: {problem}")
+            return f"{WORKFLOW_PUSH} ({target})"
+        if verb == "?":
+            return f"{WORKFLOW_PUBLISH} (a workflow publish or push in a form that cannot be checked)"
+        target = gwf.publish_target(wid, cwd) if gwf else f"the replies of workflow {wid[:20]}"
         return f"{WORKFLOW_PUBLISH} ({target})"
     name, args = os.path.basename(argv[0]), argv[1:]
     words = _words(args)
@@ -902,10 +924,11 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     if name == "git":
         sub_args = _git_subcommand_args(args)
         found = _git_destructive(_words(sub_args), sub_args)
-        if found or _ACTIVE is None or sub_args[:1] != ["push"]:
-            return found
-        return (f"a git push while PR feedback workflow {_ACTIVE['id']} is active (branch "
-                f"{_push_branch(sub_args[1:], cwd)}, {_ACTIVE['repo']}#{_ACTIVE['number']})")
+        if _ACTIVE is not None and sub_args[:1] == ["push"]:
+            raise WorkflowHold(f"a raw git push is not used while PR feedback workflow {_ACTIVE['id']} is active here; "
+                               f"push the verified commit with `groundwork workflow push {_ACTIVE['id']} --commit "
+                               "<full id of HEAD>`, which checks the proof, asks the owner and reads the push back")
+        return found
     return None
 
 
@@ -1215,9 +1238,9 @@ def embedded_sensitive(cmd: str, segs: list[dict], cwd: str, depth: int = 0) -> 
             if k and s.get("prev") in ("|", "|&"):
                 text += segs[k - 1]["argv"]
             text = " ".join(text)
-            if _names_workflow_publish(text):
+            if _ACTIVE is not None and _names_workflow_write(text):
                 target = gwf.publish_target("?", cwd) if gwf else "the replies of workflow ?"
-                found = f"{WORKFLOW_PUBLISH} ({target}) (in the program python reads from stdin)"
+                found = f"{WORKFLOW_PUBLISH} ({target}; or a workflow push) (in the program python reads from stdin)"
                 if _ACTIVE is None:
                     return found
                 first = first or found
@@ -1302,8 +1325,8 @@ EXPLANATIONS = (
      "other people see it at once and it cannot be taken back silently", "GitHub writes need the owner's approval"),
     ((WORKFLOW_PUBLISH,), "posts the workflow's recorded replies to the pull request",
      "other people see the replies at once", "publishing needs the owner's approval"),
-    (("PR feedback workflow",), "pushes commits to the pull request branch",
-     "the push can start CI or deployment automation", "the workflow publishes only with the owner's approval"),
+    ((WORKFLOW_PUSH,), "pushes the verified fix commit to the pull request branch (no force)",
+     "the push can start CI or deployment automation", "the workflow pushes only with the owner's approval"),
     (("settings", "hooks", "ledger"), "may change Claude Code settings, Groundwork's hooks or its task records",
      "it can weaken or switch off the safety checks", "changes to the safety controls are the owner's decision"),
     (("credential",), "reads, prints, stores or changes credentials", "a secret can be exposed or an identity changed",
@@ -1498,9 +1521,30 @@ def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
             dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[:32]
 
 
+def _workflow_applies(cwd: str) -> bool:
+    """Without git: whether any active-workflow marker could cover `cwd`. A marker names its workflows' worktrees;
+    an empty or unreadable one could cover any repository, so the full check runs."""
+    try:
+        markers = list(gt.tasks_root().glob(f"*/{WORKFLOW_MARKER}"))
+    except OSError:
+        return True
+    if not markers:
+        return False
+    here = os.path.realpath(cwd)
+    for m in markers:
+        info = gwf.read_marker(m) if gwf else None
+        if info is None or not info["worktrees"]:
+            return True
+        if any(here == w or here.startswith(w.rstrip(os.sep) + os.sep) for w in info["worktrees"]):
+            return True
+    return False
+
+
 def _active_workflow(cwd: str) -> dict | None:
     """The repository's non-terminal workflow; when it cannot be read but the ledger marker exists, an unknown one
-    (fail closed)."""
+    (fail closed). No git and no ledger read when no active workflow marker covers the working directory."""
+    if not _workflow_applies(cwd):
+        return None
     root = gt.repo_root(cwd)
     if not root:
         return None
@@ -1526,6 +1570,8 @@ def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
              f"{a.get('repo')}#{a.get('number')}. Post replies only with `groundwork workflow publish {a.get('id')}`; "
              "merging, closing, approving, editing or deleting comments and resolving threads are not part of the "
              "workflow.")
+    except WorkflowHold as exc:
+        deny(f"Groundwork: {exc}.")
     finally:
         _ACTIVE = None
 
@@ -1825,7 +1871,7 @@ def on_post(data: dict) -> None:
                                  "as the declared verification. Run it exactly as declared, on its own.")
         for k, (seg, argv, label) in enumerate(checked_segments(segs, cwd)):
             if label and not _credential_read(label) and seg["argv"] not in declared \
-                    and not label.startswith((GH_WRITE, WORKFLOW_PUBLISH)):
+                    and not label.startswith((GH_WRITE, WORKFLOW_PUBLISH, WORKFLOW_PUSH)):
                 events.append((k, 0, None, " ".join(argv)))
         ops = 0
         for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):

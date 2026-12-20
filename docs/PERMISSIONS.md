@@ -35,9 +35,15 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
   `~/.aws/credentials`, `~/.ssh/`), and credential commands (`gh auth`, `gcloud auth`, `kubectl get secret`).
 - Elevated privileges (`sudo` also has a deny rule).
 - Changes to Claude Code settings, Groundwork's hooks or the task ledger, including `disableAllHooks`.
-- `groundwork workflow publish`, which posts a pr-feedback workflow's replies. Only while a pr-feedback workflow is
-  active in the repository: direct GitHub writes through `gh` are HARD DENY and `git push` asks. Outside an active
-  workflow the gate behaves exactly as without workflows ([WORKFLOWS.md](WORKFLOWS.md#security-model)).
+- `groundwork workflow publish`, which posts a pr-feedback workflow's replies, and `groundwork workflow push`,
+  which pushes the workflow's verified commit without force and reads it back (each also refuses by itself until
+  the change has passing tests and a clean independent review). Only while a pr-feedback workflow is active in the
+  working directory's worktree: direct GitHub writes through `gh` and every raw `git push` are HARD DENY; the typed
+  push is the agent's push route and pushes only to the PR's own repository. Pushes the gate cannot see (a program,
+  a git alias for `push`, `git send-pack`, another session, a non-Bash tool) are not
+  blocked and not authorized for the agent ([coverage matrix](WORKFLOWS.md#coverage-matrix)). Outside an active
+  workflow the gate behaves exactly as without workflows, with no extra git call
+  ([WORKFLOWS.md](WORKFLOWS.md#security-model)).
 - Any command the gate cannot parse.
 
 ## AUTONOMOUS
@@ -45,7 +51,7 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 Reading and searching the repository, editing files in the working tree, running tests and linters, local Git
 (`status`, `diff`, `add`, `commit`, branch creation), pushing a feature branch (outside an active pr-feedback
 workflow), opening a draft PR, reading GitHub with `gh` (and writing to it, unless a pr-feedback workflow is active),
-and running the Groundwork task and workflow CLIs (except `workflow publish`).
+and running the Groundwork task and workflow CLIs (except `workflow publish` and `workflow push`).
 
 ## Decisions
 

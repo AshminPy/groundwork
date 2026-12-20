@@ -130,10 +130,28 @@ GH_READS = ["gh pr view 5", "gh pr list", "gh pr diff 5", "gh pr checks 5", "gh 
             "gh api repos/acme/app/pulls/5", "gh api -X GET repos/acme/app/issues/5/comments -f per_page=100",
             "gh api graphql -f query='query { viewer { login } }'", "gh pr create --draft -t t -b b"]
 # (command, with no workflow, with an active workflow). With no workflow every decision is the one Groundwork made
-# before workflows existed (GitHub writes are allowed); only `workflow publish` is new and asks.
+# before workflows existed (GitHub writes are allowed); only a directly named `workflow publish` is new and asks.
 WORKFLOW_TABLE = ([(c, "allow", "deny") for c in GH_WRITES] + [(c, "allow", "allow") for c in GH_READS] + [
-    ("git push origin feature/x", "allow", "ask"),
-    ("git push -u origin HEAD", "allow", "ask"),
+    # While a workflow is active here every raw git push is denied (the narrow subcommand check); the typed
+    # `groundwork workflow push` is the push route. Representative covered spellings, not every shell form.
+    ("git push origin feature/x", "allow", "deny"),
+    ("git push -u origin HEAD", "allow", "deny"),
+    ("git push origin HEAD:feature/x", "allow", "deny"),
+    ("git push origin :feature/x", "allow", "deny"),
+    ("git -C ../scratch push origin HEAD:feature/x", "allow", "deny"),
+    ("git --git-dir=../x/.git push origin feature/x", "allow", "deny"),
+    ("cd ../scratch && git push origin HEAD:feature/x", "allow", "deny"),
+    ("GIT_WORK_TREE=../scratch git push origin feature/x", "allow", "deny"),
+    ("env GIT_DIR=../x/.git git push origin feature/x", "allow", "deny"),
+    ("export GIT_DIR=../other/.git; git push origin feature/x", "allow", "deny"),
+    ("declare -x GIT_DIR=../other/.git; git push origin feature/x", "allow", "deny"),
+    ("bash -c 'git push origin feature/x'", "allow", "deny"),
+    ("cd src && ls", "allow", "allow"),
+    ("cd .. && git status", "allow", "allow"),
+    # the typed push asks the owner; with no new verified commit in this fixture it is refused before it runs
+    ("groundwork workflow push GW-1 --commit " + "a" * 40, "ask", "deny"),
+    ("python3 hooks/groundwork_workflows.py push GW-1 --commit " + "a" * 40, "ask", "deny"),
+    ("git push origin feature/x:main", "deny", "deny"),
     ("groundwork workflow publish GW-1 --json", "ask", "ask"),
     ("python3 hooks/groundwork_workflows.py publish GW-1 --json", "ask", "ask"),
     ("python3 -m groundwork_workflows publish GW-1", "ask", "ask"),
@@ -152,19 +170,20 @@ WORKFLOW_TABLE = ([(c, "allow", "deny") for c in GH_WRITES] + [(c, "allow", "all
         "bash -c 'groundwork workflow publish GW-1 | gh api -X DELETE repos/acme/app/issues/comments/1'")] + [
     (c, "ask", "ask") for c in (  # publish spellings with interpreter options, -c strings and modules
         "python3 -X utf8 /x/groundwork_workflows.py publish GW-1", "python3 -W ignore /x/groundwork_workflows.py publish GW-1",
+        "python3 -I -m groundwork_workflows publish GW-1", "python3 /x/groundwork_cli.py workflow publish GW-1")] + [
+    (c, "allow", "ask") for c in (  # publish visible only as text: checked only while a workflow covers the directory
         "python3 -c \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
-        "python3 -I -m groundwork_workflows publish GW-1", "python3 /x/groundwork_cli.py workflow publish GW-1",
         "bash run.sh groundwork workflow publish GW-1",
         # python reading its program from stdin: here-document, here-string, pipe
         "python3 - <<'X'\nimport groundwork_workflows as w; w.main(['publish', 'GW-1'])\nX",
         "python3 <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX",
         "python3 - <<< \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\"",
-        "echo \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\" | python3 -")] + [
+        "echo \"import groundwork_workflows as w; w.main(['publish', 'GW-1'])\" | python3 -",
+        "python3 - <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX")] + [
     (c, "ask", "ask") for c in (  # more real publish forms
         "groundwork --verbose workflow publish GW-1", "python3 ~/.local/x/groundwork_workflows.py publish GW-1",
         "sh -c 'groundwork workflow publish GW-1'", "echo GW-1 | xargs groundwork workflow publish",
-        "xargs -n1 python3 /x/groundwork_workflows.py publish < ids.txt",
-        "python3 - <<'X'\nimport subprocess\nsubprocess.run(['groundwork', 'workflow', 'publish', 'GW-1'])\nX")] + [
+        "xargs -n1 python3 /x/groundwork_workflows.py publish < ids.txt")] + [
     (c, "allow", "allow") for c in (  # ordinary commands that mention publish and groundwork: not a publish
         "python3 tools/publish_notes.py ~/src/groundwork/docs", "python3 manage.py publish --site groundwork",
         "bash scripts/publish.sh groundwork", "xargs -n1 echo publish groundwork < list.txt",
@@ -185,6 +204,7 @@ def _record_active_workflow(cfg: Path, repo: Path) -> None:
         sys.path.insert(0, str(HOOKS))
         import groundwork_tasks as gt
         root = gt.repo_root(repo)
+        head = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         item = {"kind": "inline", "id": 7, "outcome": "invalid", "reply": "planned", "draft": "evidence"}
         task = {"schema": gt.SCHEMA, "key": "GW-1", "title": "PR feedback acme/app#5", "tier": gt.STANDARD,
                 "state": gt.OPEN, "created_at": gt.now(), "repo_root": root,
@@ -192,10 +212,11 @@ def _record_active_workflow(cfg: Path, repo: Path) -> None:
                 "workflow": {"name": "pr-feedback", "state": "awaiting_approval", "run": "0011aabb",
                              "pr": {"host": "github.com", "repo": "acme/app", "number": 5,
                                     "key": "github.com/acme/app#5"},
-                             "account": "alice", "branch": "feature/x", "items": [item, dict(item, id=8)],
-                             "publish": {}}}
+                             "account": "alice", "branch": "feature/x", "cwd": root, "head_sha": head,
+                             "items": [item, dict(item, id=8)], "publish": {}}}
         gt.save_task(root, task)
-        (gt.ledger_dir(root) / ".workflow-active").touch()
+        (gt.ledger_dir(root) / ".workflow-active").write_text(json.dumps({"worktrees": [root], "prs": [
+            "github.com/acme/app#5"]}))
     finally:
         if old is None:
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
@@ -231,12 +252,12 @@ def test_workflow_enforcement() -> None:
         r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
                            timeout=30, env=env)
         check("publish prompt names the reply count and the pull request",
-              "2 push-confirmed replies to acme/app#5" in r.stdout, r.stdout)
+              "2 repl(ies) to acme/app#5" in r.stdout, r.stdout)
         payload["tool_input"] = {"command": "git push origin feature/x"}
         r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
                            timeout=30, env=env)
-        check("push prompt names the workflow and the exact branch",
-              "workflow GW-1" in r.stdout and "branch feature/x" in r.stdout, r.stdout)
+        check("raw push denial points to the typed workflow push",
+              '"deny"' in r.stdout and "groundwork workflow push GW-1" in r.stdout, r.stdout)
         payload["tool_input"] = {"command": "gh pr comment 5 -b hi"}
         r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
                            timeout=30, env=env)
@@ -254,9 +275,9 @@ def test_workflow_enforcement() -> None:
                            timeout=30, env=env)
         check("unreadable workflows module, no marker -> gh write allowed as before workflows", not r.stdout.strip(),
               r.stdout)
-        # A corrupt workflow record with the ledger marker present: still active (deny / ask), never released.
+        # A corrupt workflow record with the ledger marker present: still active and closed; the owner pushes by hand.
         next(p for p in (tmp / "cfg").rglob("GW-1.json")).write_text("{ truncated")
-        for cmd, want in (("gh pr comment 5 -b hi", "deny"), ("git push origin feature/x", "ask"),
+        for cmd, want in (("gh pr comment 5 -b hi", "deny"), ("git push origin feature/x", "deny"),
                           ("gh pr merge 5 && echo ok", "deny")):
             got = tier(repos["active"], env, "Bash", {"command": cmd})
             check(f"corrupt workflow record + marker -> {want}: {cmd}", got == want, got)

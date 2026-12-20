@@ -53,6 +53,9 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's well-known empt
 GIT_TIMEOUT = 5
 OPENSPEC_TIMEOUT = 30
 MAX_MISSION = 2000
+# First words of the session brief groundwork_workflows.launch() writes. That brief names the workflow key and the
+# actions the workflow never takes ("delete", "permissions"), so it is not read as a request to escalate the task.
+WORKFLOW_BRIEF_PREFIX = "Groundwork pr-feedback workflow brief:"
 MAX_HISTORY = 60
 MAX_EVIDENCE = 30
 
@@ -443,7 +446,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
     current = load_task(root, primary) if primary else None
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
-            and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
+            and cls.get("action") and not (current.get("workflow")
+                                           and (text or "").lstrip().startswith(WORKFLOW_BRIEF_PREFIX)):
         return _escalate(root, current, cls, text)
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
