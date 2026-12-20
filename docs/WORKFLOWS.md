@@ -263,6 +263,7 @@ Code.
 |---|---|---|
 | `groundwork workflow push <ID> --commit <SHA>` (also the installed module path and `python3 hooks/groundwork_workflows.py push`) | Asks; denied when its checks already fail; the module re-checks, pushes one commit without force, reads it back | `tests/test_workflow.py` (real hooks, a real local bare remote), `tests/test_permission_boundaries.py` |
 | Bash `git push` in any form the gate parses as a git `push` subcommand: plain, `-u`, refspecs, `:branch`, `--force`, `git -C`, `--git-dir`, after a `cd`, with `GIT_DIR`/`GIT_WORK_TREE` (inline, `env`, `export`, `declare -x`), inside `bash -c` | Denied | `tests/test_workflow.py`, `tests/test_permission_boundaries.py` |
+| Settings that route the connection instead of the URL: `core.sshCommand` or `GIT_SSH_COMMAND`, an ssh `Host` alias or `ProxyCommand` in the ssh configuration, `http.proxy` or a proxy environment variable, a git remote or credential helper | Not checked: the typed push checks the URL, not the server the connection reaches. The read-back uses the same route, so a push routed to another server is read back as confirmed. `publish` and `finish` still refuse replies and completion unless GitHub's PR head is the pushed commit, which limits the effect to an unauthorized push; it does not prevent or undo it | none |
 | `git push` run by a program (for example `subprocess.run(["git", "push", …])` or a script file), a push from a session whose directory is outside the worktree, or a push through a non-Bash tool | Not covered: not technically blocked, not authorized for the agent; owner-manual if needed | none |
 | A push through a git alias (`git -c alias.p=push p …`, or an alias in `.git/config` or a global config) or the plumbing command `git send-pack` | Not covered: the gate's check is the git subcommand `push`, so these run without a denial; not authorized for the agent; owner-manual if needed | manual probe against the real hooks (2026-12-20), no automated test |
 | `groundwork workflow publish`, the installed module path, `python3 -m` | Asks; the module re-checks readiness | `tests/test_workflow.py` |
@@ -299,6 +300,12 @@ read it back; they do not prove GitHub's behaviour.
   `finish` refuse replies and completion about an unverified PR head, which is a backstop for the reply, not
   pre-push protection.
 - A command name held in a variable from outside the command (`$GH pr comment`) is not resolved.
+- Transport routing is not checked. The typed push proves the push URL names the pull request's repository, not
+  which server the connection reaches: an ssh command (`core.sshCommand`, `GIT_SSH_COMMAND`), an ssh `Host` alias
+  or `ProxyCommand`, an HTTP proxy, or a remote or credential helper can send the approved commit elsewhere, and the
+  read-back follows the same route and confirms it. Keep these settings to ones you trust in the workflow worktree
+  and your ssh and git configuration. GitHub's PR head check in `publish` and `finish` is the backstop for replies
+  and completion only; no new enforcement is added for this.
 - The typed push checks its push URL just before it runs git; a git configuration change made by another process
   in the moment between that check and the push is not detected before the push. The read-back and GitHub's PR
   head check in `publish` and `finish` still refuse replies and completion when the PR did not receive the commit.
