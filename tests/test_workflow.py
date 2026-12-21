@@ -302,13 +302,38 @@ def launched(main: Path, call: str, at: float | None = None, name: str = "Agent"
     sub = main.with_suffix("") / "subagents"
     sub.mkdir(parents=True, exist_ok=True)
     (sub / f"agent-{call}.meta.json").write_text(json.dumps({"toolUseId": call}))
-    asked(main, call, at)
+    logged(main, call, at, message={"role": "user", "content": "Review the change."})
+
+
+# A follow-up as Claude Code 2.1.316 recorded it in a subagent's log; only its text, ids and paths are replaced.
+FOLLOW_UP = {"parentUuid": "u0", "isSidechain": True, "promptId": "p0", "agentId": "a0", "type": "user",
+             "message": {"role": "user", "content": "The coordinator sent a message while you were working:\nCheck it "
+                                                    "again.\n\nAddress this before completing your current task."},
+             "isMeta": True, "uuid": "u1", "origin": {"kind": "coordinator"}, "userType": "external",
+             "entrypoint": "claude-desktop", "cwd": "/w", "sessionId": "s0", "version": "2.1.316", "gitBranch": "HEAD"}
+
+
+def logged(main: Path, call: str, at: float | None = None, **row) -> None:
+    with open(main.with_suffix("") / "subagents" / f"agent-{call}.jsonl", "a") as fh:
+        fh.write(json.dumps({"type": "user", **row, "timestamp": stamp(time.time() if at is None else at)}) + "\n")
 
 
 def asked(main: Path, call: str, at: float | None = None) -> None:
-    with open(main.with_suffix("") / "subagents" / f"agent-{call}.jsonl", "a") as fh:
-        fh.write(json.dumps({"type": "user", "timestamp": stamp(time.time() if at is None else at),
-                             "message": {"content": "Review the change."}}) + "\n")
+    logged(main, call, at, **FOLLOW_UP)
+
+
+def said(main: Path, call: str, text: str, at: float) -> None:
+    logged(main, call, at, type="assistant", message={"content": [{"type": "text", "text": text}]})
+
+
+def sent(main: Path, to: str, send: str, at: float, error: bool = False) -> None:
+    """The session's own record of a message to a subagent, written seconds before the subagent's log shows it."""
+    with open(main, "a") as fh:
+        for row in ({"type": "assistant", "timestamp": stamp(at), "message": {"content": [
+                        {"type": "tool_use", "id": send, "name": "SendMessage", "input": {"to": to, "message": "x"}}]}},
+                    {"type": "user", "timestamp": stamp(at), "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": send, "is_error": error, "content": "x"}]}}):
+            fh.write(json.dumps(row) + "\n")
 
 
 def ended(main: Path, call: str, status: str = "completed") -> None:
@@ -1461,7 +1486,12 @@ def test_p1_reviews() -> None:
                 reported(m, "a", 0, None, text, at=now + 70)
             main = case(f"clean, then a report with {label}", "deny", incomplete)
             clean(main, "again", now + 80)
-            check(f"{label}, then a fresh clean review -> ask", push(main) == "ask")
+            want = "deny" if label in ("a list under Findings", "no Reviewed line", "no Must-fix count") else "ask"
+            check(f"{label}, then a fresh clean review -> {want}", push(main) == want)
+            if label == "no Reviewed line":
+                asked(main, "a", now + 90)
+                reported(main, "a", 1, "0" * 16, at=now + 95)
+                check("its reviewer then names other code -> ask", push(main) == "ask")
 
         def follow_up(m):
             clean(m)
@@ -1471,7 +1501,52 @@ def test_p1_reviews() -> None:
         check("its new MUST FIX -> deny", push(main) == "deny")
         asked(main, "ok", now + 80)
         reported(main, "ok", 0, fp, at=now + 90)
-        check("its new approval -> ask", push(main) == "ask")
+        check("it withdraws the MUST FIX on unchanged code -> deny", push(main) == "deny")
+
+        def reopened(*then):
+            def build(m):
+                clean(m)
+                asked(m, "ok", now + 60)
+                for step in then:
+                    step(m)
+            return build
+        case("a clean reviewer asked again approves again", "ask", reopened(lambda m: reported(m, "ok", 0, fp, at=now + 70)))
+        case("asked again, answers in prose", "deny", reopened(lambda m: said(m, "ok", "Yes, checked.", now + 70)))
+        case("asked again, a draft approval while it still works", "deny", reopened(
+            lambda m: said(m, "ok", f"REVIEW RESULT\nVerdict: approve\nMust-fix: 0\nReviewed: {fp}\n", now + 70),
+            lambda m: logged(m, "ok", now + 71, type="assistant",
+                             message={"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]})))
+        case("asked again and silent, a newer clean review", "deny", reopened(lambda m: clean(m, "b", now + 80)))
+        main = case("asked again and stopped, a newer clean review", "ask", reopened(
+            lambda m: (sent(m, "ok", "toolu1", now + 59), ended(m, "toolu1", "killed")), lambda m: clean(m, "b", now + 80)))
+        case("a message sent but not yet in the reviewer's log", "deny",
+             lambda m: (clean(m), sent(m, "ok", "toolu1", now + 60)))
+        case("the same, addressed by name", "deny",
+             lambda m: (clean(m), sent(m, "code-reviewer", "toolu1", now + 60)))
+        case("a message Claude Code refused to send", "ask",
+             lambda m: (clean(m), sent(m, "ok", "toolu1", now + 60, error=True)))
+        case("a message to another subagent", "ask", lambda m: (clean(m), sent(m, "other", "toolu1", now + 60)))
+        case("Claude Code's own reminders after a clean review", "ask", lambda m: (clean(m), [
+            logged(m, "ok", now + 60, isMeta=True, message={"role": "user", "content": text}, **origin) for text, origin in (
+                ("<system-reminder>\nYour final", {}), ("[handback-send-enforce] Your", {}),
+                ("[SYSTEM NOTIFICATION", {"origin": {"kind": "task-notification"}}))]))
+
+        def flagged(*then, agent="code-reviewer"):
+            def build(m):
+                launched(m, "a", now, agent=agent)
+                reported(m, "a", 1, fp, at=now + 5)
+                asked(m, "a", now + 10)
+                for step in then:
+                    step(m)
+                clean(m, "b", now + 60)
+            return build
+        prose = "Yes, the finding stands."
+        for label, build in {
+                "asked again and unanswered": flagged(),
+                "then confirmed in prose": flagged(lambda m: reported(m, "a", 0, None, prose, at=now + 20)),
+                "then withdrawn": flagged(lambda m: reported(m, "a", 0, fp, at=now + 20)),
+                "from a subagent not named a reviewer, asked again": flagged(agent="helper")}.items():
+            case(f"a MUST FIX {label}, then a clean second reviewer", "deny", build)
 
         first = case("a MUST FIX in the first session", "deny", lambda m: (launched(m, "a", now), reported(m, "a", 1, fp)))
         second = fx.base / "second.jsonl"
@@ -1519,6 +1594,31 @@ def test_p1_reviews() -> None:
         fx.ran("python3 -c pass")
         head = git(fx.repo, "rev-parse", "HEAD")
         check("code changed after the review -> deny", push(main) == "deny")
+
+        main = session()
+        launched(main, "a", now)
+        reported(main, "a", 1, gt.fingerprint(str(fx.repo), {}), at=now + 5)
+        old = (fx.repo / "app.py").read_text()
+
+        def change(text: str) -> str:
+            (fx.repo / "app.py").write_text(text)
+            git(fx.repo, "commit", "-qam", "change")
+            return git(fx.repo, "rev-parse", "HEAD")
+        head = change("def helper():\n    return 5\n")
+        fp = gt.fingerprint(str(fx.repo), {})
+        check("a MUST FIX, then only a code change -> deny", push(main) == "deny")
+        fx.ran("python3 -c pass")
+        check("and passing tests without a review -> deny", push(main) == "deny")
+        clean(main, "b", now + 60)
+        check("and a clean review of the new code -> ask", push(main) == "ask")
+        head = change(old)
+        fx.ran("python3 -c pass")
+        fp = gt.fingerprint(str(fx.repo), {})
+        clean(main, "c", now + 120)
+        check("the change undone, even with a clean review -> deny", push(main) == "deny")
+        rc, out = fx.wf("push", "GW-1", "--commit", head)
+        check("the refusal says what to do about a wrong finding", out.get("code") == "push_refused"
+              and "needs_decision" in out.get("message", ""), out)
     finish()
 
 

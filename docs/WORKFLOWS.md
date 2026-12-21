@@ -144,10 +144,15 @@ A review subagent has "review" in its name or type; a MUST FIX counts from any s
 | Review | Effect on push, publish and finish |
 |---|---|
 | Every review of the current content is approved with `Must-fix: 0` | allowed |
-| Any review of the current content reports a MUST FIX | refused until the content changes |
+| Any report about the current content has a MUST FIX, even if a later report is clean or withdraws it | refused until the content changes and the new content has passing tests and its own clean review |
+| A MUST FIX report that does not name the content | refused until the same reviewer repeats its result with `Reviewed:` |
 | Names other content in `Reviewed:` | ignored |
-| Still running, asked again and not yet answered, stopped, or without `Verdict`, `Must-fix` or `Reviewed` | refused until it reports, or a clean review is launched after it stopped (10 minutes of silence when Claude Code recorded no end) |
+| Still running, asked again and not yet answered, stopped, or incomplete without a MUST FIX | refused until it reports, or a clean review is launched after it stopped (10 minutes of silence when Claude Code recorded no end) |
 | A session's records cannot be read | refused; cancel the workflow and start again |
+
+The next reviewer is told to confirm earlier findings; Groundwork checks only that its review of the new content is
+clean. When a finding is wrong, the session moves the workflow to `needs_decision` with the evidence and stops. There is
+no override: if the owner agrees, the owner pushes by hand and cancels the workflow.
 
 Risk: a workflow keeps its own proof rules and never becomes a MATERIAL task with an OpenSpec change. When a fix would
 change security controls, IAM or permissions, secrets, production or deployment, or data, the session records the item

@@ -452,8 +452,8 @@ def remember_session(wid: str, cwd: str | None, transcript_path: str) -> None:
 
 def review_state(root: str, task: dict) -> tuple[str, str | None]:
     """("approved" | "changes_required" | "none", why the reviews do not allow a push or reply). Every review of the
-    current code must be clean, so reviewers that run side by side cannot hide each other's findings. A review
-    without a usable result blocks until a clean one is launched after it stopped."""
+    current code must be clean, and no later report clears a MUST FIX about it: only changed code with its own clean
+    review does. A review without a usable result blocks until a clean one is launched after it stopped."""
     fp = gt.fingerprint(root, task)
     reviews = []
     for path in task["workflow"].get("sessions", []):
@@ -464,11 +464,16 @@ def review_state(root: str, task: dict) -> tuple[str, str | None]:
                             f"{path}), so its reviews cannot be checked; cancel the workflow and start it again")
     clean, unusable = [], []
     for r in reviews:
+        if fp in r["findings"]:
+            return "changes_required", (f"a review of the current code reported {r['findings'][fp]} MUST FIX finding(s), "
+                                        "and no later review of the same code clears them; fix them and get a fresh "
+                                        "review that confirms the fix. If a finding is wrong, do not change the code: "
+                                        "move the workflow to needs_decision, show the owner the evidence and stop")
+        if None in r["findings"]:
+            return "changes_required", ("a review reported MUST FIX findings without naming the code it reviewed; ask "
+                                        "that reviewer to repeat its REVIEW RESULT with the Reviewed line")
         if r["reviewed"] and r["reviewed"] != fp and r["must_fix"] is not None:
             continue
-        if r["reviewed"] == fp and (r["must_fix"] or 0) > 0:
-            return "changes_required", (f"a review of the current code reported {r['must_fix']} MUST FIX finding(s); "
-                                        "fix them and get a fresh review")
         ok = r["reviewed"] == fp and r["must_fix"] == 0 and r["verdict"] == "approve" and r["ended"]
         (clean if ok else unusable).append(r)
     for r in unusable:
@@ -981,6 +986,9 @@ def launch(task: dict, resume: bool) -> dict:
         "independent review of the final code: a subagent with \"review\" in its name or type, given the output of "
         f"{cli.replace('groundwork_workflows.py', 'groundwork_tasks.py')} fingerprint, that ends with a REVIEW RESULT "
         "block (Verdict, Must-fix, Findings on one line, Reviewed: <that fingerprint>). Wait for its report before the push. "
+        "After a MUST FIX, fix it, rerun the tests and give the next reviewer every earlier finding to confirm. If a "
+        "finding is wrong, do not change the code for it: move the workflow to needs_decision, show the owner the "
+        "evidence and stop. "
         "Groundwork refuses the push and the replies until both pass on the current code.",
         "6. Write each reply to a file (what changed, the commit, verification, limits; or the evidence). "
         "Informational items get no reply. Never post with gh directly.",
