@@ -934,7 +934,7 @@ def launch(task: dict, resume: bool) -> dict:
         "5. For any code change: declare each test command with --verify, run each exactly as declared, then get an "
         "independent review of the final code: a subagent with \"review\" in its name or type, given the output of "
         f"{cli.replace('groundwork_workflows.py', 'groundwork_tasks.py')} fingerprint, that ends with a REVIEW RESULT "
-        "block (Verdict, Must-fix, Reviewed: <that fingerprint>). Wait for its report before the push. "
+        "block (Verdict, Must-fix, Findings on one line, Reviewed: <that fingerprint>). Wait for its report before the push. "
         "Groundwork refuses the push and the replies until both pass on the current code.",
         "6. Write each reply to a file (what changed, the commit, verification, limits; or the evidence). "
         "Informational items get no reply. Never post with gh directly.",

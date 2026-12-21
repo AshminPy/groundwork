@@ -803,6 +803,13 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     write = _workflow_write(argv)
     if write:
         verb, wid, rest = write
+        if _ACTIVE is not None:
+            try:
+                problem = _collect_background_reviews(*_ACTIVE.get("session", (cwd, "")))
+            except Exception as exc:
+                problem = f"the session's reviews could not be read ({type(exc).__name__}: {exc})"
+            if problem:
+                raise WorkflowHold(f"this push or publish is refused: {problem}")
         if verb == "push":
             commit = _option(rest, "--commit")
             target, problem = gwf.push_target(wid, commit, cwd) if gwf else (f"workflow {wid[:20]}", None)
@@ -1559,26 +1566,37 @@ def _active_workflow(cwd: str) -> dict | None:
     return found
 
 
-def _collect_background_reviews(cwd: str, transcript_path: str) -> None:
-    """Record the finished background reviews of this session for the active workflow. Claude Code launches
-    subagents in the background, so their Agent call returns before there is a result. Nothing is recorded for a
-    review that is unfinished, inline, or names no fingerprint, so the push stays refused."""
+def _collect_background_reviews(cwd: str, transcript_path: str) -> str | None:
+    """Record the finished background reviews of this session for the active workflow, and return why the most
+    recent reviewer blocks a push or publish, or None. Claude Code launches subagents in the background, so their
+    Agent call returns before there is a result. As in pr_review_problem, the most recent reviewer decides: while it
+    is unfinished, incomplete or reports MUST FIX, an earlier approval does not count (independent review)."""
     root = gt.repo_root(cwd)
     if not root or not _ACTIVE or not transcript_path:
-        return
-    for r in scan_transcript(transcript_path)[0] or []:
-        if r["subagent"] and r["background"] and r["id"] and r["must_fix"] is not None and r["reviewed"]:
+        return None
+    reviews = scan_transcript(transcript_path)[0]
+    if reviews is None:
+        return "the session transcript could not be read, so its reviews cannot be checked"
+    reviews = [r for r in reviews if r["subagent"]]
+    for r in reviews:
+        if r["background"] and r["id"] and r["must_fix"] is not None and r["reviewed"]:
             gt.record_review(root, _ACTIVE["id"], "background reviewer", r, call=r["id"])
+    last = reviews[-1] if reviews else None
+    if last is None or not last["background"]:
+        return None  # a foreground result is recorded when it returns
+    if last["must_fix"] is None or not last["reviewed"]:
+        return ("the most recent reviewer has not finished, or its REVIEW RESULT block has no Must-fix and Reviewed "
+                "lines (keep Findings on one line); wait for its report or get a fresh review")
+    if last["must_fix"] > 0:
+        return f"the most recent review reported {last['must_fix']} MUST FIX finding(s); fix them and get a fresh review"
+    return None
 
 
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     global _ACTIVE
     _ACTIVE = _active_workflow(cwd)
-    if _ACTIVE and ("groundwork_workflows" in cmd or "groundwork workflow" in cmd):
-        try:
-            _collect_background_reviews(cwd, transcript_path)
-        except Exception as exc:  # without the evidence the push is refused, so a failure here never allows one
-            print(f"Groundwork task gate: background reviews not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+    if _ACTIVE:
+        _ACTIVE = {**_ACTIVE, "session": (cwd, transcript_path)}
     try:
         _check_command(cmd, cwd, transcript_path)
     except WorkflowDeny as exc:

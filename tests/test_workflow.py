@@ -1307,9 +1307,9 @@ def test_p1_background_review() -> None:
                 fh.write("".join(json.dumps(r) + "\n" for r in rows))
             (sub / f"agent-{call}.meta.json").write_text(json.dumps({"toolUseId": call}))
 
-        def reported(call: str, must_fix: int, reviewed: str | None) -> None:
-            text = (f"REVIEW RESULT\nVerdict: {'changes-required' if must_fix else 'approve'}\nMust-fix: {must_fix}\nFindings:\n"
-                    + (f"Reviewed: {reviewed}\n" if reviewed else ""))
+        def reported(call: str, must_fix: int, reviewed: str | None, block: str = "") -> None:
+            text = block or (f"REVIEW RESULT\nVerdict: {'changes-required' if must_fix else 'approve'}\n"
+                             f"Must-fix: {must_fix}\nFindings:\n" + (f"Reviewed: {reviewed}\n" if reviewed else ""))
             with open(sub / f"agent-{call}.jsonl", "a") as fh:
                 fh.write(json.dumps({"type": "assistant", "message": {"content": [
                     {"type": "tool_use", "id": "h", "name": "SubagentHandback", "input": {"message": text}}]}}) + "\n")
@@ -1343,6 +1343,25 @@ def test_p1_background_review() -> None:
         check("the reviewer's later MUST FIX replaces its approval", push() == "deny", reviews())
         reported("a2", 0, fp)
         check("approved again -> asks", push() == "ask", reviews())
+        launched("a3")
+        check("a newer reviewer still running -> the earlier approval does not count", push() == "deny", reviews())
+        for label, block in {
+                "a list under Findings": f"Verdict: changes-required\nMust-fix: 2\nFindings:\n- one\n- two\nReviewed: {fp}\n",
+                "no Reviewed line": "Verdict: changes-required\nMust-fix: 1\n",
+                "no Must-fix count": f"Verdict: changes-required\nReviewed: {fp}\n",
+                "no result block": ""}.items():
+            reported("a3", 0, None, "REVIEW RESULT\n" + block if block else "Two problems found.")
+            check(f"the newest report has {label} -> the earlier approval does not count", push() == "deny", reviews())
+        head = git(fx.repo, "rev-parse", "HEAD")
+        for spelled in (f"groundwork  workflow push GW-1 --commit {head}", "groundwork workflow publish GW-1",
+                        f"python3 {gwf.__file__} push GW-1 --commit {head}",
+                        f"cd . && groundwork workflow push GW-1 --commit {head}"):
+            res = fx.hook({"hook_event_name": "PreToolUse", "tool_name": "Bash", "transcript_path": str(main),
+                           "tool_input": {"command": spelled}})
+            check(f"refused however it is written: {spelled.split(' GW-1')[0][-40:]}",
+                  _decision(res) == "deny" and "most recent" in json.dumps(res), res)
+        reported("a3", 0, fp)
+        check("the newest reviewer approves -> asks", push() == "ask", reviews())
         (fx.repo / "app.py").write_text("def helper():\n    return 4\n")
         git(fx.repo, "commit", "-qam", "more")
         fx.ran("python3 -c pass")
