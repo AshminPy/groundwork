@@ -87,6 +87,7 @@ REVIEW_RESULT_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?REVIEW RESULT(?:\*\*)?\s
 # Field names may contain a hyphen ("Must-fix") unlike the Harness metadata block's fields,
 # which never do — the char class is widened from that block's parser accordingly.
 REVIEW_RESULT_FIELD = re.compile(r"^\s*(?:[-*]\s*)?\**\s*([A-Za-z][A-Za-z -]*?)\s*\**\s*:\s*\**\s*(.+?)\s*$")
+EMPTY_FINDINGS = re.compile(r"^\s*(?:[-*]\s*)?\**\s*Findings\s*\**\s*:\s*\**\s*$", re.IGNORECASE)
 
 
 def find_complete_unreviewed_changes(cwd: str) -> list[str]:
@@ -162,6 +163,8 @@ def parse_review_result(text: str) -> dict:
                 break
             continue
         f = REVIEW_RESULT_FIELD.match(line)
+        if not f and EMPTY_FINDINGS.match(line):
+            continue  # a reviewer with nothing to report leaves `Findings:` empty; `Reviewed:` still follows
         if not f:
             if fields:
                 break
@@ -241,7 +244,8 @@ def scan_transcript(transcript_path: str):
                         name = block_.get("name", "")
                         if is_review_call(name, block_.get("input")):
                             reviews.append({"must_fix": None, "reviewed": None,
-                                            "subagent": is_subagent_call(name)})
+                                            "subagent": is_subagent_call(name), "id": block_.get("id"),
+                                            "background": False})
                             tid = block_.get("id")
                             if tid:
                                 # Correlatable with a later tool_result; if it never arrives (or
@@ -263,6 +267,7 @@ def scan_transcript(transcript_path: str):
                                 # A background subagent's tool_result only says it launched; its own
                                 # final answer is in the transcript Claude Code writes for it.
                                 parsed = parse_review_result(subagent_final_text(transcript_path, tid))
+                                reviews[idx]["background"] = True
                             mf = parsed.get("must_fix")
                             if mf is None and parsed.get("verdict") == "approve":
                                 mf = 0

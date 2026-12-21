@@ -723,15 +723,22 @@ def record_verification(root: str, key: str, cmd: str, ok: bool, detail: str = "
     update_task(root, key, apply)
 
 
-def record_review(root: str, key: str, reviewer: str, result: dict) -> None:
+def record_review(root: str, key: str, reviewer: str, result: dict, call: str | None = None) -> None:
+    """`call` is the tool-use id of a background reviewer. Its result counts for the fingerprint it names, not for
+    the code at the time it is read, and is stored once unless the reviewer reported again."""
     def apply(t):
         ev = t.setdefault("evidence", {})
         must_fix = result.get("must_fix")
         if must_fix is None and result.get("verdict") == "approve":
             must_fix = 0
+        fp = result.get("reviewed") if call else fingerprint(root, t)
+        if call:
+            seen = [r for r in ev.get("reviews", []) if r.get("call") == call][-1:]
+            if seen and (seen[0].get("fp"), seen[0].get("must_fix")) == (fp, must_fix):
+                return
         ev["reviews"] = (ev.get("reviews", []) + [{"reviewer": clip(reviewer, 80), "must_fix": must_fix,
-                                                   "verdict": result.get("verdict"), "ts": now(),
-                                                   "fp": fingerprint(root, t)}])[-MAX_EVIDENCE:]
+                                                   "verdict": result.get("verdict"), "ts": now(), "fp": fp,
+                                                   **({"call": call} if call else {})}])[-MAX_EVIDENCE:]
         add_history(t, "review", f"{reviewer}: must_fix={must_fix}")
     update_task(root, key, apply)
 

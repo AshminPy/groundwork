@@ -1277,6 +1277,79 @@ def test_p1_dedicated_mode() -> None:
     finish()
 
 
+def test_p1_background_review() -> None:
+    print("P1: a review that ran in the background counts for exactly the code it names")
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        brief = fx.start()[1]["launch"]["task"]
+        check("the brief tells Claude to give the reviewer the fingerprint", "groundwork_tasks.py fingerprint" in brief
+              and "Reviewed:" in brief and "never through a shell variable" in brief, brief)
+        fx.wf("context", "GW-1")
+        (fx.repo / "app.py").write_text("def helper():\n    return 3\n")
+        fx.wf("record", "GW-1", "--item", "inline:201", "--outcome", "valid", "--fixed", "--evidence", "app.py:2",
+              "--verify", "python3 -c pass", "--reply-file", reply_file(fx, "Fixed."))
+        _record_all_no_code(fx)
+        git(fx.repo, "commit", "-qam", "fix")
+        fx.ran("python3 -c pass")
+        fp = gt.fingerprint(str(fx.repo), {})
+        main, sub = Path(d) / "s1.jsonl", Path(d) / "s1" / "subagents"
+        sub.mkdir(parents=True)
+
+        def launched(call: str, tool: str = "Agent") -> None:
+            ti = ({"subagent_type": "general-purpose", "name": "code-reviewer"} if tool == "Agent"
+                  else {"skill": "review"})
+            rows = [{"type": "assistant", "message": {"content": [
+                        {"type": "tool_use", "id": call, "name": tool, "input": ti}]}},
+                    {"type": "user", "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": call,
+                         "content": "Async agent launched successfully."}]}}]
+            with open(main, "a") as fh:
+                fh.write("".join(json.dumps(r) + "\n" for r in rows))
+            (sub / f"agent-{call}.meta.json").write_text(json.dumps({"toolUseId": call}))
+
+        def reported(call: str, must_fix: int, reviewed: str | None) -> None:
+            text = (f"REVIEW RESULT\nVerdict: {'changes-required' if must_fix else 'approve'}\nMust-fix: {must_fix}\nFindings:\n"
+                    + (f"Reviewed: {reviewed}\n" if reviewed else ""))
+            with open(sub / f"agent-{call}.jsonl", "a") as fh:
+                fh.write(json.dumps({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "h", "name": "SubagentHandback", "input": {"message": text}}]}}) + "\n")
+
+        def push() -> str:
+            head = git(fx.repo, "rev-parse", "HEAD")
+            return _decision(fx.hook({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                      "transcript_path": str(main),
+                                      "tool_input": {"command": f"groundwork workflow push GW-1 --commit {head}"}}))
+
+        def reviews() -> list:
+            return fx.workflow_tasks()[0]["evidence"]["reviews"]
+
+        launched("skill1", "Skill")
+        reported("skill1", 0, fp)
+        check("an inline review -> push denied", push() == "deny" and reviews() == [], reviews())
+        launched("a1")
+        check("still running -> push denied", push() == "deny" and reviews() == [], reviews())
+        reported("a1", 0, None)
+        check("approved without naming the code -> push denied", push() == "deny" and reviews() == [], reviews())
+        reported("a1", 0, "0" * 16)
+        check("approved other code -> push denied", push() == "deny", reviews())
+        reported("a1", 1, fp)
+        check("a MUST FIX on this code -> push denied", push() == "deny", reviews())
+        launched("a2")
+        reported("a2", 0, fp)
+        check("a fresh approval of this code -> the push asks the owner", push() == "ask", reviews())
+        n = len(reviews())
+        check("the same report is stored once", push() == "ask" and len(reviews()) == n, reviews())
+        reported("a2", 2, fp)
+        check("the reviewer's later MUST FIX replaces its approval", push() == "deny", reviews())
+        reported("a2", 0, fp)
+        check("approved again -> asks", push() == "ask", reviews())
+        (fx.repo / "app.py").write_text("def helper():\n    return 4\n")
+        git(fx.repo, "commit", "-qam", "more")
+        fx.ran("python3 -c pass")
+        check("code changed after the review -> push denied", push() == "deny", reviews())
+    finish()
+
+
 def test_p1_manual_parity_and_scope() -> None:
     print("P1 A11/A12: no workflow git calls or prompts where no workflow applies; blocking scoped to its worktree")
     import groundwork_task_gate as gate
@@ -1379,6 +1452,7 @@ if __name__ == "__main__":
                  test_p1_push_destination_is_the_pr_repo,
                  test_p1_no_code_and_stale_comment,
                  test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_dedicated_mode,
+                 test_p1_background_review,
                  test_p1_manual_parity_and_scope, test_p1_unreadable_scoped_start):
         try:
             test()

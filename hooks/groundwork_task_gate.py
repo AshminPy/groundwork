@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # A missing or broken sibling module is an exception here, so the hook fails: Claude Code blocks the PreToolUse call
 # (its entry has onFailure "block") and reports the failure on the other events.
 import groundwork_tasks as gt  # noqa: E402
-from require_material_review import is_review_call, parse_review_result, pr_review_problem  # noqa: E402
+from require_material_review import is_review_call, parse_review_result, pr_review_problem, scan_transcript  # noqa: E402
 try:
     import groundwork_workflows as gwf  # optional workflows module; without it only the ledger marker is read
 except Exception:
@@ -1559,9 +1559,26 @@ def _active_workflow(cwd: str) -> dict | None:
     return found
 
 
+def _collect_background_reviews(cwd: str, transcript_path: str) -> None:
+    """Record the finished background reviews of this session for the active workflow. Claude Code launches
+    subagents in the background, so their Agent call returns before there is a result. Nothing is recorded for a
+    review that is unfinished, inline, or names no fingerprint, so the push stays refused."""
+    root = gt.repo_root(cwd)
+    if not root or not _ACTIVE or not transcript_path:
+        return
+    for r in scan_transcript(transcript_path)[0] or []:
+        if r["subagent"] and r["background"] and r["id"] and r["must_fix"] is not None and r["reviewed"]:
+            gt.record_review(root, _ACTIVE["id"], "background reviewer", r, call=r["id"])
+
+
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     global _ACTIVE
     _ACTIVE = _active_workflow(cwd)
+    if _ACTIVE and ("groundwork_workflows" in cmd or "groundwork workflow" in cmd):
+        try:
+            _collect_background_reviews(cwd, transcript_path)
+        except Exception as exc:  # without the evidence the push is refused, so a failure here never allows one
+            print(f"Groundwork task gate: background reviews not read ({type(exc).__name__}: {exc})", file=sys.stderr)
     try:
         _check_command(cmd, cwd, transcript_path)
     except WorkflowDeny as exc:
@@ -1896,8 +1913,11 @@ def on_post(data: dict) -> None:
     if tool in ("Agent", "Task") and is_review_call(tool, ti):
         resp = data.get("tool_response")
         if isinstance(resp, dict) and resp.get("status") not in (None, "completed"):
-            notes.append(f"A review that has not finished ({resp.get('status')}) is not captured as evidence; run the "
-                         "review in the foreground so its result is returned.")
+            notes.append(f"A review that has not finished ({resp.get('status')}) is not captured as evidence; "
+                         + ("wait for its report, then run the workflow command: Groundwork reads the report then. It "
+                            "must end with a REVIEW RESULT block that names Reviewed: <fingerprint>."
+                            if any(t.get("workflow") for t in tasks) else
+                            "run the review in the foreground so its result is returned."))
         else:
             result = parse_review_result(_response_text(resp))
             reviewer = str(ti.get("subagent_type") or ti.get("name") or "reviewer")

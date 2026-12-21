@@ -137,6 +137,10 @@ current content, both recorded by the task gate as for any task. The commands ar
 Committing does not change the content fingerprint, so tests are not rerun just
 to commit or push; any content change makes the proof stale.
 
+A review subagent that runs in the background counts too: when a workflow command runs, the gate reads the
+finished report from the transcript Claude Code writes for that subagent and records it for the fingerprint its
+`Reviewed:` line names. A report that is unfinished, inline, or names no fingerprint is not recorded.
+
 Risk: a workflow keeps its own proof rules and never becomes a MATERIAL task with an OpenSpec change. When a fix would
 change security controls, IAM or permissions, secrets, production or deployment, or data, the session records the item
 as `needs_decision` and stops, whether it finds this while investigating or in review. `push`, and `publish` for a
