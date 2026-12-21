@@ -66,6 +66,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -244,8 +245,7 @@ def scan_transcript(transcript_path: str):
                         name = block_.get("name", "")
                         if is_review_call(name, block_.get("input")):
                             reviews.append({"must_fix": None, "reviewed": None,
-                                            "subagent": is_subagent_call(name), "id": block_.get("id"),
-                                            "background": False})
+                                            "subagent": is_subagent_call(name)})
                             tid = block_.get("id")
                             if tid:
                                 # Correlatable with a later tool_result; if it never arrives (or
@@ -267,7 +267,6 @@ def scan_transcript(transcript_path: str):
                                 # A background subagent's tool_result only says it launched; its own
                                 # final answer is in the transcript Claude Code writes for it.
                                 parsed = parse_review_result(subagent_final_text(transcript_path, tid))
-                                reviews[idx]["background"] = True
                             mf = parsed.get("must_fix")
                             if mf is None and parsed.get("verdict") == "approve":
                                 mf = 0
@@ -336,6 +335,99 @@ def subagent_final_text(transcript_path: str, tool_use_id: str) -> str:
     except Exception:
         return ""
     return ""
+
+
+TASK_NOTICE = re.compile(r"<tool-use-id>(\w+)</tool-use-id>.{0,600}?<status>\w+</status>")
+
+
+def _epoch(stamp) -> float:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _rows(path):
+    """The JSON objects of a transcript; a line still being written is skipped."""
+    with open(path, "r", errors="ignore") as f:
+        for line in f:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                yield entry, line
+
+
+def _blocks(entry: dict) -> list:
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _asked_again(log) -> tuple[bool, float]:
+    """(a message to the subagent is still unanswered, time of its last activity)."""
+    waiting, last = False, 0.0
+    for entry, _line in _rows(log):
+        last = max(last, _epoch(entry.get("timestamp")))
+        blocks = _blocks(entry)
+        if entry.get("type") == "user" and not entry.get("isMeta"):
+            message = entry.get("message")
+            if isinstance(message, dict) and isinstance(message.get("content"), str) \
+                    or any(b.get("type") == "text" for b in blocks):
+                waiting = True
+        elif entry.get("type") == "assistant" and any(
+                b.get("type") == "tool_use" and b.get("name") == HANDBACK_TOOL
+                or b.get("type") == "text" and parse_review_result(str(b.get("text") or "")) for b in blocks):
+            waiting = False
+    return waiting, last
+
+
+def session_reviews(transcript_path: str) -> list[dict]:
+    """Every review subagent the session launched, read from the report files Claude Code writes, so a foreground,
+    background or handed-back report counts alike. Each: `launched` and `quiet` (last activity) in epoch seconds,
+    `ended`, and the latest report's `verdict`, `must_fix` and `reviewed` (None when absent or superseded by an
+    unanswered message). A subagent without "review" in its name or type cannot approve, but its MUST FIX counts.
+    Raises OSError when the session's transcript cannot be read."""
+    launches: dict = {}
+    named: set = set()
+    ended: set = set()
+    refused: set = set()
+    for entry, line in _rows(transcript_path):
+        ended.update(TASK_NOTICE.findall(line))
+        for b in _blocks(entry):
+            if b.get("type") == "tool_use" and b.get("id") and is_subagent_call(b.get("name", "")):
+                if is_review_call(b["name"], b.get("input")):
+                    named.add(b["id"])
+                launches.setdefault(b["id"], _epoch(entry.get("timestamp")))
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in launches:
+                result = entry.get("toolUseResult")
+                if isinstance(result, dict) and result.get("status") == "completed":
+                    ended.add(b["tool_use_id"])
+                if b.get("is_error"):
+                    refused.add(b["tool_use_id"])
+    logs = {}
+    if launches:
+        for meta in (Path(transcript_path).with_suffix("") / "subagents").glob("agent-*.meta.json"):
+            try:
+                info = json.loads(meta.read_text(errors="ignore"))
+            except ValueError:
+                continue
+            if isinstance(info, dict) and info.get("toolUseId") in launches:
+                logs[info["toolUseId"]] = meta.with_name(meta.name[: -len(".meta.json")] + ".jsonl")
+                if info.get("finished") is True:
+                    ended.add(info["toolUseId"])
+    reviews = []
+    for call, launched in launches.items():
+        if call not in logs and call in refused:
+            continue  # the launch was denied or failed, so no reviewer ever ran
+        waiting, quiet = _asked_again(logs[call]) if call in logs and logs[call].is_file() else (True, launched)
+        result = {} if waiting else parse_review_result(subagent_final_text(transcript_path, call))
+        if call not in named and not result.get("must_fix"):
+            continue
+        reviews.append({"launched": launched, "quiet": max(quiet, launched), "ended": call in ended,
+                        **{k: result.get(k) for k in ("verdict", "must_fix", "reviewed")}})
+    return reviews
 
 
 def current_fingerprint(cwd: str) -> str | None:

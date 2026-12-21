@@ -133,14 +133,21 @@ drafted reply posted. Otherwise it rejects with `evidence_missing`, `not_pushed`
 
 Readiness, one predicate shared by `push`, `publish` and `finish`: nothing waits for the owner's decision, each
 declared verification command passed on the current content, and an independent review with `Must-fix: 0` on the
-current content, both recorded by the task gate as for any task. The commands are the workflow's `--verify` list.
+current content. The commands are the workflow's `--verify` list.
 Committing does not change the content fingerprint, so tests are not rerun just
 to commit or push; any content change makes the proof stale.
 
-A review subagent that runs in the background counts too: when a workflow command runs, the gate reads the
-finished report from the transcript Claude Code writes for that subagent and records it for the fingerprint its
-`Reviewed:` line names. The most recent reviewer decides: while it is unfinished, its result has no `Must-fix` or
-`Reviewed` line, or it reports a MUST FIX, push and publish are refused even when an earlier review approved.
+Reviews are read from the reports Claude Code writes for each review subagent, in every Claude session that worked on
+the workflow, when readiness is checked. Whether the reviewer ran in the foreground or background does not matter.
+A review subagent has "review" in its name or type; a MUST FIX counts from any subagent.
+
+| Review | Effect on push, publish and finish |
+|---|---|
+| Every review of the current content is approved with `Must-fix: 0` | allowed |
+| Any review of the current content reports a MUST FIX | refused until the content changes |
+| Names other content in `Reviewed:` | ignored |
+| Still running, asked again and not yet answered, stopped, or without `Verdict`, `Must-fix` or `Reviewed` | refused until it reports, or a clean review is launched after it stopped (10 minutes of silence when Claude Code recorded no end) |
+| A session's records cannot be read | refused; cancel the workflow and start again |
 
 Risk: a workflow keeps its own proof rules and never becomes a MATERIAL task with an OpenSpec change. When a fix would
 change security controls, IAM or permissions, secrets, production or deployment, or data, the session records the item

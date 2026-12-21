@@ -5,12 +5,14 @@ Run: python3 tests/test_workflow.py   (or: python3 -m pytest tests -q)
 GitHub is never contacted: a `gh` stand-in on PATH serves a JSON fixture and records every call. Each test uses a
 temporary CLAUDE_CONFIG_DIR and temporary git repositories whose origin remote URL names the fixture repository.
 """
+import datetime
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -257,6 +259,7 @@ class Fixture:
 
     def hook(self, payload: dict) -> dict | None:
         r = subprocess.run([sys.executable, str(GATE)], input=json.dumps({"cwd": str(self.repo), "session_id": "s1",
+                                                                         "transcript_path": str(self.transcript),
                                                                          **payload}),
                            capture_output=True, text=True, timeout=60, env=self.env)
         return json.loads(r.stdout) if r.stdout.strip() else None
@@ -265,11 +268,66 @@ class Fixture:
         self.hook({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": command},
                    "tool_response": {"stdout": "", "stderr": ""}})
 
+    @property
+    def transcript(self) -> Path:
+        return self.base / "s1.jsonl"
+
     def reviewed(self, must_fix: int) -> None:
-        text = f"REVIEW RESULT\nVerdict: {'approve' if must_fix == 0 else 'changes-required'}\nMust-fix: {must_fix}\n"
-        self.hook({"hook_event_name": "PostToolUse", "tool_name": "Agent",
+        call = f"r{os.urandom(3).hex()}"
+        launched(self.transcript, call)
+        reported(self.transcript, call, must_fix, gt.fingerprint(str(self.repo), {}))
+        self.hook({"hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": call,
                    "tool_input": {"subagent_type": "ecc:code-reviewer", "prompt": "review"},
-                   "tool_response": {"status": "completed", "content": [{"type": "text", "text": text}]}})
+                   "tool_response": {"status": "completed", "content": [{"type": "text", "text": "delivered"}]}})
+
+
+def stamp(at: float) -> str:
+    return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def launched(main: Path, call: str, at: float | None = None, name: str = "Agent", error: bool = False,
+             agent: str = "code-reviewer") -> None:
+    """A review launch as Claude Code writes it: the call, its immediate result, and the subagent's own files."""
+    at = time.time() if at is None else at
+    ti = {"subagent_type": "general-purpose", "name": agent} if name == "Agent" else {"skill": "review"}
+    with open(main, "a") as fh:
+        for row in ({"type": "assistant", "timestamp": stamp(at), "message": {"content": [
+                        {"type": "tool_use", "id": call, "name": name, "input": ti}]}},
+                    {"type": "user", "timestamp": stamp(at), "toolUseResult": {"status": "async_launched"},
+                     "message": {"content": [{"type": "tool_result", "tool_use_id": call, "is_error": error,
+                                              "content": "Async agent launched successfully."}]}}):
+            fh.write(json.dumps(row) + "\n")
+    if error:
+        return
+    sub = main.with_suffix("") / "subagents"
+    sub.mkdir(parents=True, exist_ok=True)
+    (sub / f"agent-{call}.meta.json").write_text(json.dumps({"toolUseId": call}))
+    asked(main, call, at)
+
+
+def asked(main: Path, call: str, at: float | None = None) -> None:
+    with open(main.with_suffix("") / "subagents" / f"agent-{call}.jsonl", "a") as fh:
+        fh.write(json.dumps({"type": "user", "timestamp": stamp(time.time() if at is None else at),
+                             "message": {"content": "Review the change."}}) + "\n")
+
+
+def ended(main: Path, call: str, status: str = "completed") -> None:
+    with open(main, "a") as fh:
+        fh.write(json.dumps({"type": "queue-operation", "content": f"<task-notification>\n<tool-use-id>{call}</tool-use-id>"
+                             f"\n<status>{status}</status>"}) + "\n")
+
+
+def reported(main: Path, call: str, must_fix: int, fp: str | None, block: str | None = None, at: float | None = None,
+             end: bool = True) -> None:
+    text = block if block is not None else (
+        f"REVIEW RESULT\nVerdict: {'changes-required' if must_fix else 'approve'}\nMust-fix: {must_fix}\nFindings:\n"
+        + (f"Reviewed: {fp}\n" if fp else ""))
+    with open(main.with_suffix("") / "subagents" / f"agent-{call}.jsonl", "a") as fh:
+        fh.write(json.dumps({"type": "assistant", "timestamp": stamp(time.time() if at is None else at),
+                             "message": {"content": [{"type": "tool_use", "id": "h", "name": "SubagentHandback",
+                                                      "input": {"message": text}}]}}) + "\n")
+    if end:
+        ended(main, call)
 
 
 def reply_file(fx: Fixture, text: str) -> str:
@@ -564,6 +622,8 @@ def test_fix_publish_and_resume() -> None:
         rc, st = fx.wf("status", "GW-1")
         check("projection: verification passed, review changes_required",
               st["workflow"]["verification"] == {"tests": "passed", "review": "changes_required"}, st["workflow"])
+        (fx.repo / "app.py").write_text("def helper():\n    return 3  # reviewed\n")
+        fx.ran("python3 -c pass")
         fx.reviewed(0)
         rc, out = fx.wf("stage", "GW-1", "awaiting_approval", "--summary", "1 fix, 2 replies")
         aw = out["workflow"]["publish"]["awaiting"]
@@ -846,6 +906,14 @@ def test_p1_publish_requires_proof() -> None:
         check("review with MUST FIX -> typed push refused, remote unchanged",
               out.get("code") == "push_refused" and "MUST FIX" in out.get("message", "")
               and fx.remote_head() == fx.head, out)
+        fx.reviewed(0)
+        rc, out = fx.wf("push", "GW-1", "--commit", new_head)
+        check("a second opinion on unchanged code does not clear the MUST FIX", out.get("code") == "push_refused", out)
+        with open(fx.repo / "app.py", "a") as fh:
+            fh.write("# reviewed\n")
+        git(fx.repo, "commit", "-qam", "address the review")
+        new_head = git(fx.repo, "rev-parse", "HEAD")
+        fx.ran("python3 -c pass")
         fx.reviewed(0)
         res = _pre(fx, f"groundwork workflow push GW-1 --commit {new_head}")
         prompt = json.dumps(res)
@@ -1277,8 +1345,8 @@ def test_p1_dedicated_mode() -> None:
     finish()
 
 
-def test_p1_background_review() -> None:
-    print("P1: a review that ran in the background counts for exactly the code it names")
+def test_p1_reviews() -> None:
+    print("P1: every review of the current code must be clean, wherever, whenever and however the reviewer ran")
     with tempfile.TemporaryDirectory() as d:
         fx = Fixture(Path(d))
         brief = fx.start()[1]["launch"]["task"]
@@ -1292,80 +1360,165 @@ def test_p1_background_review() -> None:
         git(fx.repo, "commit", "-qam", "fix")
         fx.ran("python3 -c pass")
         fp = gt.fingerprint(str(fx.repo), {})
-        main, sub = Path(d) / "s1.jsonl", Path(d) / "s1" / "subagents"
-        sub.mkdir(parents=True)
-
-        def launched(call: str, tool: str = "Agent") -> None:
-            ti = ({"subagent_type": "general-purpose", "name": "code-reviewer"} if tool == "Agent"
-                  else {"skill": "review"})
-            rows = [{"type": "assistant", "message": {"content": [
-                        {"type": "tool_use", "id": call, "name": tool, "input": ti}]}},
-                    {"type": "user", "message": {"content": [
-                        {"type": "tool_result", "tool_use_id": call,
-                         "content": "Async agent launched successfully."}]}}]
-            with open(main, "a") as fh:
-                fh.write("".join(json.dumps(r) + "\n" for r in rows))
-            (sub / f"agent-{call}.meta.json").write_text(json.dumps({"toolUseId": call}))
-
-        def reported(call: str, must_fix: int, reviewed: str | None, block: str = "") -> None:
-            text = block or (f"REVIEW RESULT\nVerdict: {'changes-required' if must_fix else 'approve'}\n"
-                             f"Must-fix: {must_fix}\nFindings:\n" + (f"Reviewed: {reviewed}\n" if reviewed else ""))
-            with open(sub / f"agent-{call}.jsonl", "a") as fh:
-                fh.write(json.dumps({"type": "assistant", "message": {"content": [
-                    {"type": "tool_use", "id": "h", "name": "SubagentHandback", "input": {"message": text}}]}}) + "\n")
-
-        def push() -> str:
-            head = git(fx.repo, "rev-parse", "HEAD")
-            return _decision(fx.hook({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                                      "transcript_path": str(main),
-                                      "tool_input": {"command": f"groundwork workflow push GW-1 --commit {head}"}}))
-
-        def reviews() -> list:
-            return fx.workflow_tasks()[0]["evidence"]["reviews"]
-
-        launched("skill1", "Skill")
-        reported("skill1", 0, fp)
-        check("an inline review -> push denied", push() == "deny" and reviews() == [], reviews())
-        launched("a1")
-        check("still running -> push denied", push() == "deny" and reviews() == [], reviews())
-        reported("a1", 0, None)
-        check("approved without naming the code -> push denied", push() == "deny" and reviews() == [], reviews())
-        reported("a1", 0, "0" * 16)
-        check("approved other code -> push denied", push() == "deny", reviews())
-        reported("a1", 1, fp)
-        check("a MUST FIX on this code -> push denied", push() == "deny", reviews())
-        launched("a2")
-        reported("a2", 0, fp)
-        check("a fresh approval of this code -> the push asks the owner", push() == "ask", reviews())
-        n = len(reviews())
-        check("the same report is stored once", push() == "ask" and len(reviews()) == n, reviews())
-        reported("a2", 2, fp)
-        check("the reviewer's later MUST FIX replaces its approval", push() == "deny", reviews())
-        reported("a2", 0, fp)
-        check("approved again -> asks", push() == "ask", reviews())
-        launched("a3")
-        check("a newer reviewer still running -> the earlier approval does not count", push() == "deny", reviews())
-        for label, block in {
-                "a list under Findings": f"Verdict: changes-required\nMust-fix: 2\nFindings:\n- one\n- two\nReviewed: {fp}\n",
-                "no Reviewed line": "Verdict: changes-required\nMust-fix: 1\n",
-                "no Must-fix count": f"Verdict: changes-required\nReviewed: {fp}\n",
-                "no result block": ""}.items():
-            reported("a3", 0, None, "REVIEW RESULT\n" + block if block else "Two problems found.")
-            check(f"the newest report has {label} -> the earlier approval does not count", push() == "deny", reviews())
         head = git(fx.repo, "rev-parse", "HEAD")
+        now = time.time()
+        count = [0]
+
+        def session() -> Path:
+            """A new Claude session that is the only one of the workflow."""
+            count[0] += 1
+            main = fx.base / f"case{count[0]}.jsonl"
+            main.write_text("")
+            path = next((fx.cfg / "groundwork" / "tasks").rglob("GW-1.json"))
+            task = json.loads(path.read_text())
+            task["workflow"]["sessions"] = []
+            path.write_text(json.dumps(task))
+            return main
+
+        def push(main: Path, cwd: Path | None = None, command: str = "") -> str:
+            return _decision(fx.hook({"hook_event_name": "PreToolUse", "tool_name": "Bash", "transcript_path": str(main),
+                                      "cwd": str(cwd or fx.repo), "tool_input": {
+                                          "command": command or f"groundwork workflow push GW-1 --commit {head}"}}))
+
+        def case(label: str, want: str, build) -> Path:
+            main = session()
+            build(main)
+            got = push(main)
+            check(f"{label} -> {want}", got == want, got)
+            return main
+
+        def clean(main: Path, call: str = "ok", at: float = now) -> None:
+            launched(main, call, at)
+            reported(main, call, 0, fp, at=at + 5)
+
+        case("no review", "deny", lambda m: None)
+        case("one clean review", "ask", clean)
+        case("an inline review skill", "deny", lambda m: launched(m, "s", name="Skill"))
+
+        def helper(must_fix):
+            return lambda m: (clean(m), launched(m, "h", now + 60, agent="helper"),
+                              reported(m, "h", must_fix, fp, at=now + 70))
+        case("a subagent not named a reviewer reports a MUST FIX", "deny", helper(1))
+        case("a subagent not named a reviewer reports none", "ask", helper(0))
+        case("only an approval by a subagent not named a reviewer", "deny",
+             lambda m: (launched(m, "h", now, agent="helper"), reported(m, "h", 0, fp)))
+        case("a helper subagent still running", "ask", lambda m: (clean(m), launched(m, "h", now + 60, agent="helper")))
+
+        def running(m):
+            clean(m)
+            launched(m, "b", now + 60)
+        case("clean, then a newer reviewer still running", "deny", running)
+
+        def early_block(m):
+            launched(m, "a", now)
+            reported(m, "a", 0, fp, at=now + 5, end=False)
+        case("an approval written before the reviewer ended", "deny", early_block)
+
+        def side_by_side(m):
+            launched(m, "a", now)
+            launched(m, "b", now + 1)
+            reported(m, "a", 1, fp, at=now + 20)
+            reported(m, "b", 0, fp, at=now + 30)
+        case("two reviewers side by side, the first finds a MUST FIX", "deny", side_by_side)
+
+        def still_running_older(m):
+            launched(m, "a", now)
+            clean(m, "b", now + 1)
+        case("a newer clean review while the older one still runs", "deny", still_running_older)
+
+        def killed(m):
+            launched(m, "a", now)
+            ended(m, "a", "killed")
+            clean(m, "b", now + 1)
+        case("a stopped reviewer, then a clean one", "ask", killed)
+
+        def crashed(m):
+            launched(m, "a", now - 700)
+            clean(m, "b", now)
+        case("a reviewer silent for over ten minutes, then a clean one", "ask", crashed)
+
+        def denied_launch(m):
+            clean(m)
+            launched(m, "a", now + 60, error=True)
+        case("a launch that never ran", "ask", denied_launch)
+
+        def other_code(m):
+            clean(m)
+            launched(m, "a", now + 60)
+            reported(m, "a", 3, "0" * 16, at=now + 70)
+        case("a MUST FIX about other code", "ask", other_code)
+        case("only a review of other code", "deny", lambda m: (launched(m, "a", now), reported(m, "a", 0, "0" * 16)))
+
+        blocks = {"a list under Findings": f"Verdict: changes-required\nMust-fix: 2\nFindings:\n- one\n- two\nReviewed: {fp}\n",
+                  "no Reviewed line": "Verdict: changes-required\nMust-fix: 1\n",
+                  "no Must-fix count": f"Verdict: changes-required\nReviewed: {fp}\n",
+                  "a verdict that contradicts its count": f"Verdict: changes-required\nMust-fix: 0\nReviewed: {fp}\n",
+                  "no result block": ""}
+        for label, block in blocks.items():
+            def incomplete(m, text="REVIEW RESULT\n" + block if block else "Two problems found."):
+                clean(m)
+                launched(m, "a", now + 60)
+                reported(m, "a", 0, None, text, at=now + 70)
+            main = case(f"clean, then a report with {label}", "deny", incomplete)
+            clean(main, "again", now + 80)
+            check(f"{label}, then a fresh clean review -> ask", push(main) == "ask")
+
+        def follow_up(m):
+            clean(m)
+            asked(m, "ok", now + 60)
+        main = case("a clean reviewer asked again and not yet answered", "deny", follow_up)
+        reported(main, "ok", 1, fp, at=now + 70)
+        check("its new MUST FIX -> deny", push(main) == "deny")
+        asked(main, "ok", now + 80)
+        reported(main, "ok", 0, fp, at=now + 90)
+        check("its new approval -> ask", push(main) == "ask")
+
+        first = case("a MUST FIX in the first session", "deny", lambda m: (launched(m, "a", now), reported(m, "a", 1, fp)))
+        second = fx.base / "second.jsonl"
+        second.write_text("")
+        clean(second, "b", now + 60)
+        check("a clean review in a new session does not hide it", push(second) == "deny")
+        first.rename(first.with_suffix(".gone"))
+        check("a session's records are missing -> deny", push(second) == "deny")
+
+        main = session()
+        clean(main)
+        elsewhere = fx.base / "elsewhere"
+        elsewhere.mkdir()
+        check("clean, push from the worktree -> ask", push(main) == "ask")
+        outside = fx.base / "outside.jsonl"
+        outside.write_text("")
+        launched(outside, "a", now)
+        reported(outside, "a", 2, fp)
+        push(outside, elsewhere, f"cd {fx.repo} && groundwork workflow push GW-1 --commit {head}")
+        rc, out = fx.wf("push", "GW-1", "--commit", head)
+        check("a MUST FIX from a session outside the worktree is found by the push itself",
+              out.get("code") == "push_refused" and "MUST FIX" in out.get("message", "")
+              and fx.remote_head() == fx.head, out)
+        check("and by the gate", push(main) == "deny")
+
+        main = session()
+        clean(main)
+        launched(main, "x", now + 60)
+        reported(main, "x", 1, fp, at=now + 70)
         for spelled in (f"groundwork  workflow push GW-1 --commit {head}", "groundwork workflow publish GW-1",
                         f"python3 {gwf.__file__} push GW-1 --commit {head}",
                         f"cd . && groundwork workflow push GW-1 --commit {head}"):
-            res = fx.hook({"hook_event_name": "PreToolUse", "tool_name": "Bash", "transcript_path": str(main),
-                           "tool_input": {"command": spelled}})
-            check(f"refused however it is written: {spelled.split(' GW-1')[0][-40:]}",
-                  _decision(res) == "deny" and "most recent" in json.dumps(res), res)
-        reported("a3", 0, fp)
-        check("the newest reviewer approves -> asks", push() == "ask", reviews())
+            rc = push(main, command=spelled)
+            check(f"a MUST FIX, written as {spelled.split(' GW-1')[0][-40:]!r}: never a plain approval of the fix",
+                  rc == "deny" or "publish" in spelled, rc)
+        rc, out = fx.wf("publish", "GW-1")
+        check("publish itself refuses and posts nothing", rc != 0 and fx.posts() == [], out)
+        st = fx.wf("status", "GW-1")[1]["workflow"]["verification"]
+        check("status shows changes_required", st["review"] == "changes_required", st)
+
+        main = session()
+        clean(main)
         (fx.repo / "app.py").write_text("def helper():\n    return 4\n")
         git(fx.repo, "commit", "-qam", "more")
         fx.ran("python3 -c pass")
-        check("code changed after the review -> push denied", push() == "deny", reviews())
+        head = git(fx.repo, "rev-parse", "HEAD")
+        check("code changed after the review -> deny", push(main) == "deny")
     finish()
 
 
@@ -1471,7 +1624,7 @@ if __name__ == "__main__":
                  test_p1_push_destination_is_the_pr_repo,
                  test_p1_no_code_and_stale_comment,
                  test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_dedicated_mode,
-                 test_p1_background_review,
+                 test_p1_reviews,
                  test_p1_manual_parity_and_scope, test_p1_unreadable_scoped_start):
         try:
             test()

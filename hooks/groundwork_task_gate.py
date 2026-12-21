@@ -20,6 +20,7 @@ Not a sandbox (docs/TASK-LIFECYCLE.md): programs such as Python are not inspecte
 directly are.
 """
 from __future__ import annotations
+import contextlib
 import fnmatch
 import json
 import os
@@ -32,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # A missing or broken sibling module is an exception here, so the hook fails: Claude Code blocks the PreToolUse call
 # (its entry has onFailure "block") and reports the failure on the other events.
 import groundwork_tasks as gt  # noqa: E402
-from require_material_review import is_review_call, parse_review_result, pr_review_problem, scan_transcript  # noqa: E402
+from require_material_review import is_review_call, parse_review_result, pr_review_problem  # noqa: E402
 try:
     import groundwork_workflows as gwf  # optional workflows module; without it only the ledger marker is read
 except Exception:
@@ -619,6 +620,7 @@ GH_PR_WRITES = {"comment", "review", "merge", "close", "reopen", "ready", "lock"
 GH_ISSUE_WRITES = {"comment", "close", "reopen", "lock", "unlock"}
 GH_API_VALUE_FLAGS = {"-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"}
 _ACTIVE: dict | None = None  # the repository's non-terminal workflow while check_command runs
+_TRANSCRIPT = ""  # the calling session's transcript while check_command runs
 
 
 class WorkflowDeny(Exception):
@@ -803,13 +805,9 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
     write = _workflow_write(argv)
     if write:
         verb, wid, rest = write
-        if _ACTIVE is not None:
-            try:
-                problem = _collect_background_reviews(*_ACTIVE.get("session", (cwd, "")))
-            except Exception as exc:
-                problem = f"the session's reviews could not be read ({type(exc).__name__}: {exc})"
-            if problem:
-                raise WorkflowHold(f"this push or publish is refused: {problem}")
+        if gwf and wid != "?" and _TRANSCRIPT:  # also when the command runs outside the worktree
+            with contextlib.suppress(gwf.Reject):
+                gwf.remember_session(wid, cwd if _ACTIVE else None, _TRANSCRIPT)
         if verb == "push":
             commit = _option(rest, "--commit")
             target, problem = gwf.push_target(wid, commit, cwd) if gwf else (f"workflow {wid[:20]}", None)
@@ -1566,37 +1564,17 @@ def _active_workflow(cwd: str) -> dict | None:
     return found
 
 
-def _collect_background_reviews(cwd: str, transcript_path: str) -> str | None:
-    """Record the finished background reviews of this session for the active workflow, and return why the most
-    recent reviewer blocks a push or publish, or None. Claude Code launches subagents in the background, so their
-    Agent call returns before there is a result. As in pr_review_problem, the most recent reviewer decides: while it
-    is unfinished, incomplete or reports MUST FIX, an earlier approval does not count (independent review)."""
-    root = gt.repo_root(cwd)
-    if not root or not _ACTIVE or not transcript_path:
-        return None
-    reviews = scan_transcript(transcript_path)[0]
-    if reviews is None:
-        return "the session transcript could not be read, so its reviews cannot be checked"
-    reviews = [r for r in reviews if r["subagent"]]
-    for r in reviews:
-        if r["background"] and r["id"] and r["must_fix"] is not None and r["reviewed"]:
-            gt.record_review(root, _ACTIVE["id"], "background reviewer", r, call=r["id"])
-    last = reviews[-1] if reviews else None
-    if last is None or not last["background"]:
-        return None  # a foreground result is recorded when it returns
-    if last["must_fix"] is None or not last["reviewed"]:
-        return ("the most recent reviewer has not finished, or its REVIEW RESULT block has no Must-fix and Reviewed "
-                "lines (keep Findings on one line); wait for its report or get a fresh review")
-    if last["must_fix"] > 0:
-        return f"the most recent review reported {last['must_fix']} MUST FIX finding(s); fix them and get a fresh review"
-    return None
+def _remember_session(cwd: str, transcript_path: str) -> None:
+    active = _active_workflow(cwd) if transcript_path else None
+    if active and gwf and active.get("root"):
+        gwf.remember_session(active["id"], cwd, transcript_path)
 
 
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
-    global _ACTIVE
-    _ACTIVE = _active_workflow(cwd)
-    if _ACTIVE:
-        _ACTIVE = {**_ACTIVE, "session": (cwd, transcript_path)}
+    global _ACTIVE, _TRANSCRIPT
+    _ACTIVE, _TRANSCRIPT = _active_workflow(cwd), transcript_path
+    if _ACTIVE and _ACTIVE.get("root") and transcript_path and gwf:
+        gwf.remember_session(_ACTIVE["id"], cwd, transcript_path)
     try:
         _check_command(cmd, cwd, transcript_path)
     except WorkflowDeny as exc:
@@ -1928,14 +1906,18 @@ def on_post(data: dict) -> None:
                     done, msg = gt.complete(root, t["key"])
                     notes.append(f"{t['key']}: change archived; " + (msg.splitlines()[0] if done else
                                  "not complete yet — " + "; ".join(m.strip(" -") for m in msg.splitlines()[1:3])))
+    if tool in ("Agent", "Task"):
+        _remember_session(cwd, str(data.get("transcript_path") or ""))
     if tool in ("Agent", "Task") and is_review_call(tool, ti):
+        if any(t.get("workflow") for t in tasks):
+            notes.append("Groundwork reads this reviewer's report itself when the workflow pushes or replies. Wait for "
+                         "it; it must end with a REVIEW RESULT block that names Reviewed: <fingerprint>.")
+            tasks = [t for t in tasks if not t.get("workflow")]
+    if tool in ("Agent", "Task") and is_review_call(tool, ti) and tasks:
         resp = data.get("tool_response")
         if isinstance(resp, dict) and resp.get("status") not in (None, "completed"):
-            notes.append(f"A review that has not finished ({resp.get('status')}) is not captured as evidence; "
-                         + ("wait for its report, then run the workflow command: Groundwork reads the report then. It "
-                            "must end with a REVIEW RESULT block that names Reviewed: <fingerprint>."
-                            if any(t.get("workflow") for t in tasks) else
-                            "run the review in the foreground so its result is returned."))
+            notes.append(f"A review that has not finished ({resp.get('status')}) is not captured as evidence; run the "
+                         "review in the foreground so its result is returned.")
         else:
             result = parse_review_result(_response_text(resp))
             reviewer = str(ti.get("subagent_type") or ti.get("name") or "reviewer")

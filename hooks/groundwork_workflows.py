@@ -31,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import groundwork_tasks as gt  # noqa: E402
+from require_material_review import session_reviews  # noqa: E402
 
 try:
     import fcntl
@@ -58,6 +59,7 @@ KINDS = ("conversation", "inline", "review")
 OUTCOMES = ("valid", "invalid", "already_addressed", "informational", "needs_decision")
 EVIDENCE_OUTCOMES = ("valid", "invalid", "already_addressed")
 MAX_ITEMS = 100
+REVIEW_SILENCE = 600  # seconds, the longest a Bash call may run: a quieter reviewer with no end notice has stopped
 MAX_REPLY = 4000
 MAX_SUMMARY = 300
 MAX_VERIFY = 5
@@ -433,6 +435,51 @@ def active_workflow(cwd: str) -> dict | None:
     return None
 
 
+def remember_session(wid: str, cwd: str | None, transcript_path: str) -> None:
+    """Record a Claude session that works on the workflow; readiness reads its reviews from its transcript."""
+    if not transcript_path or not os.path.isfile(transcript_path):
+        return  # not written yet at a session's first prompt; the next call records it
+    root, task = find(wid, cwd)
+    if transcript_path in task["workflow"].get("sessions", []):
+        return
+
+    def apply(t):
+        known = t["workflow"].setdefault("sessions", [])
+        if transcript_path not in known:
+            known.append(transcript_path)
+    gt.update_task(root, task["key"], apply)
+
+
+def review_state(root: str, task: dict) -> tuple[str, str | None]:
+    """("approved" | "changes_required" | "none", why the reviews do not allow a push or reply). Every review of the
+    current code must be clean, so reviewers that run side by side cannot hide each other's findings. A review
+    without a usable result blocks until a clean one is launched after it stopped."""
+    fp = gt.fingerprint(root, task)
+    reviews = []
+    for path in task["workflow"].get("sessions", []):
+        try:
+            reviews += session_reviews(path)
+        except OSError as exc:
+            return "none", (f"the records of a Claude session of this workflow cannot be read ({type(exc).__name__}: "
+                            f"{path}), so its reviews cannot be checked; cancel the workflow and start it again")
+    clean, unusable = [], []
+    for r in reviews:
+        if r["reviewed"] and r["reviewed"] != fp and r["must_fix"] is not None:
+            continue
+        if r["reviewed"] == fp and (r["must_fix"] or 0) > 0:
+            return "changes_required", (f"a review of the current code reported {r['must_fix']} MUST FIX finding(s); "
+                                        "fix them and get a fresh review")
+        ok = r["reviewed"] == fp and r["must_fix"] == 0 and r["verdict"] == "approve" and r["ended"]
+        (clean if ok else unusable).append(r)
+    for r in unusable:
+        after = r["quiet"] + (0 if r["ended"] else REVIEW_SILENCE)
+        if not any(c["launched"] > after for c in clean):
+            return "none", ("a reviewer has not finished, or its REVIEW RESULT block lacks Verdict, Must-fix or Reviewed "
+                            "(keep Findings on one line); wait for its report, then get a fresh review if it is "
+                            "incomplete")
+    return ("approved", None) if clean else ("none", "no independent review of the current code")
+
+
 def publish_target(wid: str, cwd: str) -> str:
     """For the task gate's prompt: what `publish` would post and the proof behind it, read from the workflow record."""
     try:
@@ -469,10 +516,9 @@ def readiness_problems(root: str, task: dict) -> list[str]:
     failing = [c for c, s in state["verify"].items() if s != "passed"]
     if failing:
         problems.append(f"no passing run on the current code for: {', '.join(failing)[:200]}")
-    if state["review"] is None:
-        problems.append("no independent review of the current code")
-    elif state["review"] > 0:
-        problems.append(f"the latest review reported {state['review']} MUST FIX finding(s)")
+    review = review_state(root, task)[1]
+    if review:
+        problems.append(review)
     return problems
 
 
@@ -662,11 +708,11 @@ def _verification(root: str, task: dict, wf: dict) -> dict:
         return wf["final_verification"]
     try:
         state = gt.evidence_state(root, task, {"verify": list(wf.get("verify", []))})
+        review = review_state(root, task)[0]
     except Exception:
         return {"tests": "none", "review": "none"}
     seen = list(state["verify"].values())
     tests = "failed" if "failed" in seen else "passed" if seen and all(s == "passed" for s in seen) else "none"
-    review = "none" if state["review"] is None else "approved" if state["review"] == 0 else "changes_required"
     return {"tests": tests, "review": review}
 
 
