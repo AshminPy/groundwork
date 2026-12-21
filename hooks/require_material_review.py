@@ -370,7 +370,7 @@ def _read_reviewer(log) -> dict:
     """What a subagent's log says: `waiting` (a message to it is unanswered or it still works), `followed` (it was asked
     again), `answered` and `last` (times of its last report and activity) and `findings`, {code: MUST FIX count} over
     all its reports. A later report never removes a finding about the code it names; a finding that names no code
-    (key None) stands until a later report of the same subagent names one."""
+    (key None) stands until the same subagent reports it again with the code."""
     waiting, followed, answered, last, found = False, False, 0.0, 0.0, {}
     for entry, _line in _rows(log):
         at = _epoch(entry.get("timestamp"))
@@ -403,9 +403,9 @@ def _read_reviewer(log) -> dict:
                 code = result.get("reviewed")
                 if count and not code:
                     code = (REVIEWED_LINE.findall(text) or [None])[-1]
-                if code:
-                    found.pop(None, None)
                 if count:
+                    if code:
+                        found.pop(None, None)
                     found[code] = count
     return {"waiting": waiting, "followed": followed, "answered": answered, "last": last, "findings": found}
 

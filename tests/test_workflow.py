@@ -1490,8 +1490,11 @@ def test_p1_reviews() -> None:
             check(f"{label}, then a fresh clean review -> {want}", push(main) == want)
             if label == "no Reviewed line":
                 asked(main, "a", now + 90)
-                reported(main, "a", 1, "0" * 16, at=now + 95)
-                check("its reviewer then names other code -> ask", push(main) == "ask")
+                reported(main, "a", 0, fp, at=now + 95)
+                check("its reviewer then approves the current code -> deny", push(main) == "deny")
+                asked(main, "a", now + 100)
+                reported(main, "a", 1, "0" * 16, at=now + 105)
+                check("its reviewer repeats the finding for other code -> ask", push(main) == "ask")
 
         def follow_up(m):
             clean(m)
