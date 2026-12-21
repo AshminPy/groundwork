@@ -65,7 +65,6 @@ Every command prints one JSON object (pass `--json` for one line). Success exits
 | `status <ID>` / `list [--all]` | The projection (`status` adds `drafts`: the replies `publish` would post); `--all` lists every ledger, newest first, at most 50 | none |
 | `context <ID>` | Re-verifies, then returns the selected items with their bodies inside `{"untrusted": true}`. The only command that prints bodies | GitHub reads |
 | `record <ID> --item kind:id --outcome O [--evidence E] [--fixed] [--verify CMD] [--reply-file F]` | One item's outcome, evidence reference and the reply Claude drafted (at most 4,000 characters; credential-shaped text is refused). `--verify` declares a test command for the change, exactly as it will run (at most 5). The state follows the record: `verifying` after a fix, `awaiting_approval` once every item has an outcome, `needs_decision` when one needs the owner | none |
-| `scope <ID> --describe TEXT` | Classifies what the fix changes with the normal task classifier; MATERIAL work (security, IAM, production, deployment) escalates this same task to MATERIAL with an OpenSpec change | none |
 | `stage <ID> <stage> [--summary S] [--verify CMD]` | Optional, for a person at a terminal: legal transitions only | none |
 | `push <ID> --commit <SHA>` | Pushes exactly that commit to the workflow branch (see [Pushing the fix](#pushing-the-fix)). Run from the workflow worktree (`wrong_directory` otherwise). Asks the owner first | GitHub reads + one non-force `git push` |
 | `publish <ID>` | Checks readiness, then posts the recorded replies (see below). Run from the workflow worktree (`wrong_directory` otherwise). Asks the owner first | GitHub reads + 2 POST shapes |
@@ -113,9 +112,8 @@ holds this PR in any ledger (`already_running`, with `existing`).
 
 `launch` is `{"cwd", "argv": ["claude"], "name": "PR feedback <repo>#<n>", "task"}`. `task` is the first message
 for an interactive session: the exact commands, the untrusted-data rule and the order of work. It never contains
-comment text. It starts with `Groundwork pr-feedback workflow brief:`; task intake does not read that brief as a
-request to escalate (it names actions the workflow never takes), while an owner prompt naming the workflow key is
-classified and escalated as for any task.
+comment text. It starts with `Groundwork pr-feedback workflow brief:`; while the workflow is active,
+prompts in its worktree belong to it: task intake records no other task and creates no OpenSpec change there.
 
 ## States
 
@@ -133,15 +131,16 @@ need `--evidence`). When the worktree differs from the start commit (a commit or
 says), it also needs readiness (below), the current HEAD pushed with the PR head on GitHub equal to it, and every
 drafted reply posted. Otherwise it rejects with `evidence_missing`, `not_pushed` or `replies_pending`.
 
-Readiness, one predicate shared by `push`, `publish` and `finish`: each declared verification command
-passed on the current content, and an independent review with `Must-fix: 0` on the current content, both recorded
-by the task gate as for any task. The commands are the workflow's `--verify` list or, once the task is MATERIAL, the
-plan's `## Verification` section. Committing does not change the content fingerprint, so tests are not rerun just
+Readiness, one predicate shared by `push`, `publish` and `finish`: nothing waits for the owner's decision, each
+declared verification command passed on the current content, and an independent review with `Must-fix: 0` on the
+current content, both recorded by the task gate as for any task. The commands are the workflow's `--verify` list.
+Committing does not change the content fingerprint, so tests are not rerun just
 to commit or push; any content change makes the proof stale.
 
-Risk: a workflow task starts STANDARD while the session only reads feedback. `scope`, or an owner prompt naming the
-key with infrastructure, security, production or deployment work, escalates the same task to MATERIAL through the
-normal intake path (OpenSpec change, plan verification, material review gate). The reservation and key stay.
+Risk: a workflow keeps its own proof rules and never becomes a MATERIAL task with an OpenSpec change. When a fix would
+change security controls, IAM or permissions, secrets, production or deployment, or data, the session records the item
+as `needs_decision` and stops, whether it finds this while investigating or in review. `push`, and `publish` for a
+change, are refused until the item is recorded again with the owner's decision.
 
 ## Projection
 
@@ -309,7 +308,10 @@ read it back; they do not prove GitHub's behaviour.
 - The typed push checks its push URL just before it runs git; a git configuration change made by another process
   in the moment between that check and the push is not detected before the push. The read-back and GitHub's PR
   head check in `publish` and `finish` still refuse replies and completion when the PR did not receive the commit.
-- Escalation to MATERIAL runs when the session calls `scope` or the owner names the task in a prompt; nothing classifies the diff itself.
+- Nothing classifies the diff itself: the session and the independent review recognise a high-risk change and record it
+  as `needs_decision`. From then on `push` is refused by code, and the owner approves every push in any case.
+- In a repository that git-ignores an existing `openspec/` folder the content fingerprint cannot be computed, so no proof
+  counts and the push stays refused.
 - `gh issue create|edit|delete`, `gh release`, `gh label`, `gh workflow run`, `gh repo` and similar writes are not
   classified here (see the [coverage matrix](#coverage-matrix)).
 - GitHub writes have been validated only against a fixture `gh`, and pushes only against a local bare

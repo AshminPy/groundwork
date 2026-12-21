@@ -83,7 +83,7 @@ REQUEST_KEYS = {"interface", "workflow", "host", "repo", "number", "items", "hea
 IDENTITY_KEYS = {"interface", "workflow", "id", "host", "repo", "number", "account", "worktree"}
 ALL_ELIGIBLE = "all-eligible"
 CAPABILITIES = [ALL_ELIGIBLE, "resume", "cancel"]
-BRIEF_PREFIX = gt.WORKFLOW_BRIEF_PREFIX
+BRIEF_PREFIX = "Groundwork pr-feedback workflow brief:"
 REPLIED_RE = re.compile(r"<!-- gw-workflow:[A-Z][A-Z0-9]{1,9}-\d{1,7}:(conversation|inline|review):(\d+):[0-9a-f]{8} -->")
 _SEG = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}"
 PAGE = r"\?per_page=100&page=(?:[1-9]|10)"
@@ -454,21 +454,16 @@ def code_changed(wf: dict) -> bool:
     return local_head(wf["cwd"]) != wf["head_sha"] or not is_clean(wf["cwd"])
 
 
-def verify_commands(root: str, task: dict) -> list[str]:
-    """The one authoritative set of verification commands: the plan's `## Verification` once the task is MATERIAL
-    (an OpenSpec change exists), else the commands the workflow declared."""
-    if task.get("change"):
-        return list(gt.read_plan(root, task)["verify"])
-    return list(task["workflow"].get("verify", []))
-
-
 def readiness_problems(root: str, task: dict) -> list[str]:
-    """Why the current code may not be pushed or replied about yet: passing declared verification and an
-    independent review with zero MUST FIX, both on the current content. Empty when ready."""
-    cmds = verify_commands(root, task)
+    """Why the current code may not be pushed or replied about yet: nothing waits for the owner's decision, and
+    passing declared verification and an independent review with zero MUST FIX, both on the current content. Empty
+    when ready."""
+    wf = task["workflow"]
+    if wf.get("state") == "needs_decision" or any(i.get("outcome") == "needs_decision" for i in wf.get("items", [])):
+        return ["the change waits for a decision from the owner (needs_decision); record the decision first"]
+    cmds = list(wf.get("verify", []))
     if not cmds:
-        where = "the plan's ## Verification section" if task.get("change") else "record --verify"
-        return [f"no verification command is declared for the change ({where})"]
+        return ["no verification command is declared for the change (record --verify)"]
     state = gt.evidence_state(root, task, {"verify": cmds})
     problems = []
     failing = [c for c, s in state["verify"].items() if s != "passed"]
@@ -666,7 +661,7 @@ def _verification(root: str, task: dict, wf: dict) -> dict:
     if not is_active(wf) and isinstance(wf.get("final_verification"), dict):
         return wf["final_verification"]
     try:
-        state = gt.evidence_state(root, task, {"verify": verify_commands(root, task)})
+        state = gt.evidence_state(root, task, {"verify": list(wf.get("verify", []))})
     except Exception:
         return {"tests": "none", "review": "none"}
     seen = list(state["verify"].values())
@@ -883,8 +878,7 @@ def start(req) -> dict:
                   "coverage": {"complete": not fb["partial"], "partial": fb["partial"], "overflow": overflow},
                   "publish": {"committed": False, "pushed": False, "commit": None, "awaiting": None},
                   "verify": [], "blocker": None, "summary": "", "cwd": wt, "new_feedback": 0}
-            # STANDARD while the session only reads the feedback; the actual change escalates it through the normal
-            # path (`scope`, or a prompt naming the key), like any other task.
+            # Always STANDARD: the workflow has its own proof rules, and a high-risk change stops at needs_decision.
             task = {"schema": gt.SCHEMA, "key": key, "title": f"PR feedback {pr['repo']}#{pr['number']}",
                     "mission": f"pr-feedback workflow: {len(items)} feedback item(s) on {pr['repo']}#{pr['number']}",
                     "tier": gt.STANDARD, "risk": {"level": "low", "categories": [], "signals": []}, "checklist": [],
@@ -932,10 +926,10 @@ def launch(task: dict, resume: bool) -> dict:
         f"{cli} record {key} --item <kind>:<id> --outcome <valid|invalid|already_addressed|informational|"
         "needs_decision> --evidence \"<file:line, test or doc>\" [--fixed] [--verify \"<test command>\"] "
         "[--reply-file <path>] --json",
-        "4. Fix only valid items, with the smallest change on this branch; no unrelated edits. As soon as you know "
-        f"what the fix touches, run: {cli} scope {key} --describe \"<the files and systems the fix changes>\" --json "
-        "(security, IAM, production or deployment changes become MATERIAL and follow the normal plan and approval "
-        "rules; stop if that is out of scope for this pull request).",
+        "4. Fix only valid items, with the smallest change on this branch; no unrelated edits. If a "
+        "fix would change security controls, IAM or permissions, secrets, production or deployment, or data, do not "
+        "make it: record the item as needs_decision with what it would change and why, tell the owner and stop. Do "
+        "the same when you or the review find this later; the push is refused until the owner's decision is recorded.",
         "5. For any code change: declare each test command with --verify, run each exactly as declared, then get an "
         "independent review of the final code (a foreground review subagent ending with a REVIEW RESULT block). "
         "Groundwork refuses the push and the replies until both pass on the current code.",
@@ -1390,25 +1384,6 @@ def resume(wid: str, worktree: str | None = None, request=None) -> dict:
     return {"workflow": projection(root, t), "launch": launch(t, resume=True)}
 
 
-def scope(wid: str, describe: str, worktree: str | None = None) -> dict:
-    """Classifies what the fix actually changes with the normal task classifier; MATERIAL work escalates this same
-    task through the normal path (an OpenSpec change, plan verification, the material review gate)."""
-    root, t = find(wid, worktree)
-    _require_active(t)
-    text = " ".join(str(describe or "").split())
-    if not text or len(text) > 1000:
-        raise Reject("bad_request", "--describe must say, in 1 to 1000 characters, what the fix changes.")
-    cls = gt.classify(f"{t['key']} change: {text}") or {}
-    escalated = None
-    if cls.get("tier") == gt.MATERIAL and t.get("tier") == gt.STANDARD:
-        escalated = gt._escalate(root, t, {**cls, "checklist": cls.get("checklist", [])}, text)
-    t = gt.load_task(root, t["key"])
-    mutate(root, t["key"], lambda task, w: gt.add_history(task, "workflow-scope", gt.clip(text, 200)))
-    t = gt.load_task(root, t["key"])
-    return {"tier": t.get("tier"), "risk": t.get("risk"), "escalated": bool(escalated),
-            "openspec": t.get("change"), "workflow": projection(root, t)}
-
-
 def status(wid: str, worktree: str | None = None) -> dict:
     """The projection, plus the reply drafts Claude wrote (what `publish` would post; never comment bodies)."""
     root, t = find(wid, worktree)
@@ -1485,7 +1460,6 @@ def main(argv=None) -> int:
                            ("cancel", "cancel; external writes are not undone"),
                            ("resume", "the launch object to continue a workflow"),
                            ("finish", "complete on evidence (or --failed REASON)"),
-                           ("scope", "classify what the fix changes; MATERIAL work escalates this task"),
                            ("stage", "move to a stage"), ("record", "record one item's outcome")):
         s = sub.add_parser(name, help=helptext)
         s.add_argument("id")
@@ -1493,8 +1467,6 @@ def main(argv=None) -> int:
         s.add_argument("--json", action="store_true")
         if name in ("resume", "cancel"):
             s.add_argument("--request", help="a typed request naming this workflow (file or -), from a client")
-        if name == "scope":
-            s.add_argument("--describe", required=True)
         if name == "stage":
             s.add_argument("stage", choices=STAGE_TARGETS)
             s.add_argument("--summary")
@@ -1536,8 +1508,6 @@ def main(argv=None) -> int:
             out = publish(a.id, a.worktree)
         elif a.cmd == "finish":
             out = finish(a.id, a.failed, a.worktree)
-        elif a.cmd == "scope":
-            out = scope(a.id, a.describe, a.worktree)
         elif a.cmd == "cancel":
             out = cancel(a.id, a.worktree, _read_request(a.request) if a.request else None)
         else:

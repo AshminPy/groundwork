@@ -241,7 +241,7 @@ paths it names.
 |---|---|---|
 | Installed | Groundwork 2.8.1: no workflows module, so no PR feedback behaviour at all | 2026-12-19 |
 | Merged, unreleased | `main` with the pr-feedback workflow (pull request #122) | `57df5a9` |
-| In development | One-click start or resume, proof before the typed push and the replies, manual parity, normal risk escalation | branch `feat/p1-pr-feedback-assistant` (uncommitted) |
+| In development | One-click start or resume, proof before the typed push and the replies, manual parity, high-risk changes stop at `needs_decision` | branch `feat/p1-pr-feedback-assistant` (uncommitted) |
 | Not yet verified | A real Herdr click, the native approval prompts and real GitHub writes (owner-authorized pilot on a disposable personal PR) | pending |
 
 ### 1. System overview
@@ -253,7 +253,7 @@ flowchart LR
   W -->|gh api GET allowlist| GH[(GitHub)]
   W --> L[(Task ledger and marker)]
   C -->|launch object, argv claude| S[Native Claude session in the PR worktree]
-  S -->|context, record, scope| W
+  S -->|context, record| W
   S -->|Bash commands| G[groundwork_task_gate.py PreToolUse]
   G -->|reads marker, then record| L
   G -.->|raw git push denied while active| GH
@@ -269,12 +269,12 @@ flowchart LR
 
 | Component | File and functions | Owns |
 |---|---|---|
-| Workflow module | [`hooks/groundwork_workflows.py`](../hooks/groundwork_workflows.py): `start`, `resume`, `cancel`, `context`, `record`, `scope`, `push`, `publish`, `finish`, `discover` | Canonical PR identity, fresh feedback read, all-eligible selection, reservation, readiness, the typed push and its read-back, dedupe, typed errors |
-| Readiness predicate | `groundwork_workflows.py`: `code_changed`, `verify_commands`, `readiness_problems`, `push_problem`, `push_target` | One rule for push, publish and finish: passing declared tests and a clean review on the current content |
+| Workflow module | [`hooks/groundwork_workflows.py`](../hooks/groundwork_workflows.py): `start`, `resume`, `cancel`, `context`, `record`, `push`, `publish`, `finish`, `discover` | Canonical PR identity, fresh feedback read, all-eligible selection, reservation, readiness, the typed push and its read-back, dedupe, typed errors |
+| Readiness predicate | `groundwork_workflows.py`: `code_changed`, `readiness_problems`, `push_problem`, `push_target` | One rule for push, publish and finish: no open owner decision, passing declared tests and a clean review on the current content |
 | Active-workflow marker | `groundwork_workflows.py`: `_sync_marker`, `read_marker`; file `groundwork/tasks/<repo>/.workflow-active` | Names each active workflow's worktree and PR, so the gate decides without git |
 | Task gate, PreToolUse | [`hooks/groundwork_task_gate.py`](../hooks/groundwork_task_gate.py): `_workflow_applies`, `_active_workflow`, `check_command`, `segment_sensitive` (git push subcommand), `_workflow_write` | Manual parity fast path; deny GitHub writes and raw pushes while active; ask before the typed push and publish |
 | Task gate, PostToolUse | `groundwork_task_gate.py`: `on_post` | Records declared test runs and reviewer verdicts as evidence (unchanged) |
-| Task ledger | [`hooks/groundwork_tasks.py`](../hooks/groundwork_tasks.py): `intake`, `_escalate`, `evidence_state`, `fingerprint`, `WORKFLOW_BRIEF_PREFIX` | Task record, normal escalation, content-fingerprinted evidence |
+| Task ledger | [`hooks/groundwork_tasks.py`](../hooks/groundwork_tasks.py): `intake`, `evidence_state`, `fingerprint` | Task record, no second task in a workflow worktree, content-fingerprinted evidence |
 | CLI | [`scripts/groundwork_cli.py`](../scripts/groundwork_cli.py) | `groundwork workflow …` passes through to the installed module (help text names `push`) |
 | Configuration | `$CLAUDE_CONFIG_DIR/groundwork/config.json`, section `workflows.pr-feedback` | Absent: feature off, gate identical to 2.8.1 |
 | Tests | [`tests/test_workflow.py`](../tests/test_workflow.py) (`test_p1_*`), [`tests/test_permission_boundaries.py`](../tests/test_permission_boundaries.py) | Fixture `gh`, a real local bare remote for pushes, real hooks, isolated config directory |
@@ -295,7 +295,7 @@ sequenceDiagram
   W-->>H: projection and launch (argv claude, cwd worktree)
   H->>S: open native tab, first message is the brief
   S->>W: context, then record each item
-  S->>W: scope (MATERIAL work escalates the same task)
+  S-->>O: stop at needs_decision when a fix is high risk (push refused until decided)
   S->>S: fix, run declared tests, independent review
   S->>G: groundwork workflow push GW-n --commit SHA
   G->>W: push_target (worktree, branch, clean, HEAD = SHA, tests, review)
@@ -320,7 +320,7 @@ sequenceDiagram
 | Blocking scope | Whole repository; an unreadable ledger blocked every start | The active workflow's worktree; an unreadable ledger blocks only its own worktree or PR | `test_p1_manual_parity_and_scope`, `test_p1_unreadable_scoped_start` |
 | Selection | Client picks items (two clicks in Herdr) | `all-eligible` from a fresh read, overflow shown | `test_p1_all_eligible_start` |
 | Resume and cancel | Launch object only; cancel at any time | Identity, branch and head re-checked; cancel refused while a write may be in flight | `test_p1_resume_and_cancel` |
-| Risk | Escalation excluded for workflow tasks | Normal escalation via `scope` or an owner prompt | `test_p1_risk_escalation` |
+| Risk | Escalation excluded for workflow tasks; a prompt without the key could still record a second task | No escalation and no second task; a high-risk item stops the push at `needs_decision` | `test_p1_dedicated_mode` |
 | Session brief | Required stage commands | Records drive the visible state; `stage` optional | `test_fix_publish_and_resume` |
 
 Excluded from this map: ECC internals, routines, the statusLine and Herdr's upstream runtime. The Stop review gate

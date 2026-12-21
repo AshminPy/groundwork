@@ -53,9 +53,6 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's well-known empt
 GIT_TIMEOUT = 5
 OPENSPEC_TIMEOUT = 30
 MAX_MISSION = 2000
-# First words of the session brief groundwork_workflows.launch() writes. That brief names the workflow key and the
-# actions the workflow never takes ("delete", "permissions"), so it is not read as a request to escalate the task.
-WORKFLOW_BRIEF_PREFIX = "Groundwork pr-feedback workflow brief:"
 MAX_HISTORY = 60
 MAX_EVIDENCE = 30
 
@@ -432,6 +429,13 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         return None
     existing = [t for t in (load_task(root, k) for k in find_keys(text or "")) if t]
     is_task = bool(cls) and cls["kind"] == "task"
+    if is_task:
+        # A prompt in an open workflow's worktree is part of that workflow: a second task would put an OpenSpec change
+        # in the pull request's repository.
+        flow = next((t for t in open_tasks(root) if isinstance(t.get("workflow"), dict) and
+                     os.path.realpath(str(t["workflow"].get("cwd") or os.sep)) == os.path.realpath(root)), None)
+        if flow:
+            return {"action": "existing", "tasks": [flow], "root": root, "suppressed": True}
     # Which key the work is for (follow-up tickets name the old ticket too, in any order): a new key that starts the
     # prompt or heads a clause; else an open key; else a closed key that starts the prompt or heads a clause (a fresh
     # task when the prompt asks for work); else any new key ("after COR-1 is merged, deploy COR-2"); else the first
@@ -446,8 +450,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
     current = load_task(root, primary) if primary else None
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
-            and cls.get("action") and not (current.get("workflow")
-                                           and (text or "").lstrip().startswith(WORKFLOW_BRIEF_PREFIX)):
+            and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         return _escalate(root, current, cls, text)
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).

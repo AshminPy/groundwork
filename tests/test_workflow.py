@@ -1101,7 +1101,7 @@ def test_p1_all_eligible_start() -> None:
               out["workflow"]["selection"] == "all-eligible" and out["launch"]["argv"] == ["claude"]
               and out["launch"]["cwd"] == str(fx.repo) and out["workflow"]["coverage"]["overflow"] == 0, out["launch"])
         check("launch brief starts with the brief prefix and holds no comment text",
-              out["launch"]["task"].startswith(gt.WORKFLOW_BRIEF_PREFIX)
+              out["launch"]["task"].startswith(gwf.BRIEF_PREFIX)
               and not any(b[:20] in out["launch"]["task"] for b in BODIES), out["launch"]["task"][:80])
         rc, out = fx.start(items=None, selection="all-eligible", head_sha=None)
         check("second click while running -> already_running with the existing id (no second writer)",
@@ -1214,42 +1214,66 @@ def test_p1_resume_and_cancel() -> None:
     finish()
 
 
-def test_p1_risk_escalation() -> None:
-    print("P1 A08: the workflow task escalates through the normal classifier; the Groundwork brief does not")
+def test_p1_dedicated_mode() -> None:
+    print("P1 A08: a workflow never enters the general risk process; high-risk work stops at needs_decision")
     with tempfile.TemporaryDirectory() as d:
         fx = Fixture(Path(d))
         rc, out = fx.start()
-        old = dict(os.environ)
-        os.environ.update(fx.env)
-        try:
-            gt.intake(str(fx.repo), out["launch"]["task"])
-            t = gt.load_task(gt.repo_root(str(fx.repo)), "GW-1")
-            check("the launch brief (names delete/permissions) does not escalate", t["tier"] == gt.STANDARD, t["tier"])
-            rc, sc = fx.wf("scope", "GW-1", "--describe", "rename the helper in app.py")
-            check("scope of a small code change stays STANDARD", sc.get("tier") == gt.STANDARD
-                  and sc.get("escalated") is False, sc)
-            gt.intake(str(fx.repo), "GW-1: the fix changes the IAM role binding in terraform for production")
-            t = gt.load_task(gt.repo_root(str(fx.repo)), "GW-1")
-            check("an owner prompt naming the workflow key with IAM/production work -> MATERIAL, same task",
-                  t["tier"] == gt.MATERIAL and t.get("change") and t.get("workflow"), t["tier"])
-        finally:
-            os.environ.clear()
-            os.environ.update(old)
-    with tempfile.TemporaryDirectory() as d:
-        fx = Fixture(Path(d))
-        _started(fx)
-        rc, sc = fx.wf("scope", "GW-1", "--describe", "the fix grants an IAM role and changes production firewall")
-        check("scope describing IAM/production -> escalated to MATERIAL with an OpenSpec change",
-              sc.get("tier") == gt.MATERIAL and sc.get("escalated") is True and sc.get("openspec"), sc)
+        brief = out["launch"]["task"]
+        check("the brief sends high-risk changes to needs_decision and names no scope command",
+              "IAM" in brief and "production" in brief and "needs_decision" in brief and " scope GW-1" not in brief, brief)
+        rc, sc = fx.wf("scope", "GW-1", "--describe", "remove '+ 1'; no security, IAM, production or deployment impact")
+        check("the scope command is gone", rc != 0 and "tier" not in (sc or {}), sc)
+        for prompt in (brief, "GW-1: the fix changes the IAM role binding in terraform for production",
+                       "fix the IAM role comment and deploy to production",
+                       "COR-55: remove the secret from the terraform config in production"):
+            fx.hook({"hook_event_name": "UserPromptSubmit", "prompt": prompt})
+            tasks = sorted((fx.cfg / "groundwork" / "tasks").rglob("[A-Z]*-*.json"))
+            t = json.loads(tasks[0].read_text())
+            check(f"prompt in the workflow worktree records nothing else: {prompt[:45]}",
+                  len(tasks) == 1 and t["tier"] == gt.STANDARD and not t.get("change")
+                  and git(fx.repo, "status", "--porcelain") == "", ([x.name for x in tasks], t["tier"]))
         fx.wf("context", "GW-1")
-        (fx.repo / "app.py").write_text("def helper():\n    return 7\n")
+        (fx.repo / "app.py").write_text("def helper():\n    return 3\n")
         fx.wf("record", "GW-1", "--item", "inline:201", "--outcome", "valid", "--fixed", "--evidence", "app.py:2",
               "--verify", "python3 -c pass", "--reply-file", reply_file(fx, "Fixed."))
         _record_all_no_code(fx)
-        _pushed(fx)
+        git(fx.repo, "commit", "-qam", "fix")
+        head = git(fx.repo, "rev-parse", "HEAD")
+        fx.ran("python3 -c pass")
+        fx.reviewed(0)
+        push = f"groundwork workflow push GW-1 --commit {head}"
+        check("proof complete -> the typed push asks the owner", _decision(_pre(fx, push)) == "ask")
+        fx.wf("record", "GW-1", "--item", "inline:201", "--outcome", "needs_decision", "--evidence",
+              "app.py:2 changes an IAM role")
+        res = _pre(fx, push)
+        rc, out = fx.wf("push", "GW-1", "--commit", head)
+        check("an item needing a decision -> push denied and refused even with tests and review passed",
+              _decision(res) == "deny" and "decision" in json.dumps(res) and out.get("code") == "push_refused"
+              and fx.remote_head() == fx.head, (res, out))
+        fx.load()
+        fx.state["pulls"]["acme/app#5"]["head"]["sha"] = head
+        fx.save()
         rc, out = fx.wf("publish", "GW-1")
-        check("MATERIAL workflow: the plan's Verification section is the one authoritative set",
-              out.get("code") == "evidence_missing" and "## Verification" in out.get("message", ""), out)
+        check("an item needing a decision -> no replies about the change", out.get("code") == "evidence_missing"
+              and "decision" in out.get("message", "") and fx.posts() == [], out)
+        fx.load()
+        fx.state["pulls"]["acme/app#5"]["head"]["sha"] = fx.head
+        fx.save()
+        fx.wf("stage", "GW-1", "awaiting_approval")
+        check("moving the stage does not clear the decision", _decision(_pre(fx, push)) == "deny")
+        fx.wf("record", "GW-1", "--item", "inline:201", "--outcome", "valid", "--fixed", "--evidence",
+              "app.py:2; owner approved", "--reply-file", reply_file(fx, "Fixed."))
+        check("the owner's decision recorded -> the push asks again", _decision(_pre(fx, push)) == "ask")
+        rc, out = fx.wf("stage", "GW-1", "needs_decision", "--summary", "the review found an IAM change")
+        check("the needs_decision stage alone also stops the push", rc == 0 and _decision(_pre(fx, push)) == "deny", out)
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        fx.start()
+        fx.wf("cancel", "GW-1")
+        fx.hook({"hook_event_name": "UserPromptSubmit", "prompt": "fix the IAM role and deploy it to production"})
+        tiers = [json.loads(p.read_text())["tier"] for p in (fx.cfg / "groundwork" / "tasks").rglob("GW-2.json")]
+        check("after the workflow ends the normal intake applies again", tiers == [gt.MATERIAL], tiers)
     finish()
 
 
@@ -1354,7 +1378,7 @@ if __name__ == "__main__":
                  test_cli_pass_through, test_p1_publish_requires_proof, test_p1_finish_needs_github_head,
                  test_p1_push_destination_is_the_pr_repo,
                  test_p1_no_code_and_stale_comment,
-                 test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_risk_escalation,
+                 test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_dedicated_mode,
                  test_p1_manual_parity_and_scope, test_p1_unreadable_scoped_start):
         try:
             test()
