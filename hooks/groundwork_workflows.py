@@ -244,6 +244,13 @@ def own_reply(c: dict, account: str) -> bool:
     return _login(c).lower() == account.lower() and OWN_MARKER in str(c.get("body") or "")
 
 
+def counts_as_feedback(kind: str, c: dict, account: str) -> bool:
+    """The same items a start selects: not this account's own, not a bot, not an empty review summary."""
+    if _login(c).lower() == account.lower() or author_type(c.get("user")) == "bot":
+        return False
+    return not (kind == "review" and not str(c.get("body") or "").strip())
+
+
 def fetch_feedback(pr: dict) -> dict:
     """{"items": {(kind, id): comment}, "lists": {kind: [...]}, "partial": [kind, ...]} for the pull request."""
     host, repo, n = pr["host"], pr["repo"], pr["number"]
@@ -1053,7 +1060,8 @@ def context(wid: str, worktree: str | None = None) -> dict:
         out.append(row)
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wf["started"] / 1000))
     new = sum(1 for (kind, cid), c in fb["items"].items() if (kind, cid) not in selected
-              and not own_reply(c, wf["account"]) and str(c.get("created_at") or c.get("submitted_at") or "") > started_iso)
+              and counts_as_feedback(kind, c, wf["account"])
+              and str(c.get("created_at") or c.get("submitted_at") or "") > started_iso)
     head = str((data.get("head") or {}).get("sha") or "")
 
     def apply(task, w):
@@ -1275,7 +1283,8 @@ def _publish(root: str, t: dict) -> dict:
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wf["started"] / 1000))
     selected = {(i["kind"], i["id"]) for i in wf["items"]}
     new = sum(1 for (kind, cid), c in fb["items"].items() if (kind, cid) not in selected
-              and not own_reply(c, wf["account"]) and str(c.get("created_at") or c.get("submitted_at") or "") > started_iso)
+              and counts_as_feedback(kind, c, wf["account"])
+              and str(c.get("created_at") or c.get("submitted_at") or "") > started_iso)
     results = {"posted": 0, "reconciled": 0, "unknown": 0, "failed": 0, "stale": 0}
     for item in [dict(i) for i in wf["items"] if i.get("draft") and i.get("reply") in ("planned", "unknown")]:
         mark = marker(t["key"], wf, item)

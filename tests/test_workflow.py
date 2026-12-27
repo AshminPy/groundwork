@@ -693,6 +693,19 @@ def test_fix_publish_and_resume() -> None:
         check("all replies posted with ids", wf["publish"]["replies_posted"] == 2
               and all(i["reply_id"] for i in wf["items"] if i["reply"] == "posted"), wf["items"])
         fx.load()
+        later = "2999-01-01T00:00:00Z"
+        fx.state["reviews"]["acme/app#5"].append({"id": 390, "user": {"login": "alice", "type": "User"}, "body": "",
+                                                  "submitted_at": later})
+        fx.state["issue_comments"]["acme/app#5"] += [
+            {"id": 190, "user": {"login": "ci-bot", "type": "Bot"}, "body": "build ok", "created_at": later},
+            {"id": 191, "user": {"login": "bob", "type": "User"}, "body": "One more thing", "created_at": later}]
+        fx.save()
+        rc, out = fx.wf("publish", "GW-1")
+        check("new feedback counts only what a start would select (not own empty review, not a bot)",
+              out.get("new_feedback") == 1, out.get("new_feedback", out))
+        rc, out = fx.wf("context", "GW-1")
+        check("context counts new feedback the same way", out.get("new_feedback") == 1, out.get("new_feedback", out))
+        fx.load()
         inline = [c for c in fx.state["review_comments"]["acme/app#5"] if c.get("in_reply_to_id") == 201]
         convo = [c for c in fx.state["issue_comments"]["acme/app#5"] if c["user"]["login"] == "alice"]
         check("inline reply goes to the thread reply endpoint, with its marker",
