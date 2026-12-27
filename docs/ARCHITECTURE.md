@@ -241,8 +241,8 @@ paths it names.
 |---|---|---|
 | Installed | Groundwork 2.8.1: no workflows module, so no PR feedback behaviour at all | 2026-12-19 |
 | Merged, unreleased | `main` with the pr-feedback workflow (pull request #122) | `57df5a9` |
-| In development | One-click start or resume, proof before the typed push and the replies, manual parity, high-risk changes stop at `needs_decision` | branch `feat/p1-pr-feedback-assistant` (uncommitted) |
-| Not yet verified | A real Herdr click, the native approval prompts and real GitHub writes (owner-authorized pilot on a disposable personal PR) | pending |
+| Implemented, unreleased | One-click start or resume, proof before the typed push and the replies, manual parity, high-risk changes stop at `needs_decision` | branch `feat/p1-pr-feedback-assistant` |
+| Runtime-verified | A real Herdr click, the native push and reply approvals, a typed push of the exact commit, replies with no duplicates, finish, and a new workflow for later feedback (owner-authorized pilot on a disposable personal PR). Resume, cancel and the re-click with nothing outstanding are covered by tests only | 2026-12-27 |
 
 ### 1. System overview
 
@@ -337,4 +337,4 @@ tool) are not blocked; see the [coverage matrix](WORKFLOWS.md#coverage-matrix).
 | 2026-12-19 | D08 approved and implemented locally (uncommitted, base `57df5a9`) | One typed `groundwork workflow push`; raw push denied by the existing subcommand check; the earlier refspec, `-C`, `cd` and environment parsing removed. Fixture evidence: `tests/test_workflow.py`, `tests/test_permission_boundaries.py` (local bare remote, fixture `gh`, real hooks) |
 | 2026-12-20 | D08 destination fix implemented locally | The typed push refuses unless its effective push URL (after `pushurl`/`pushInsteadOf`) is the PR's own host and repository, read again just before pushing, and refuses a push URL that a `url.*.insteadOf`/`pushInsteadOf` setting would rewrite again at push time. Demonstrated defect before the fix: a `pushurl` change in the same command as the approved push sent the commit to another repository. Fixture evidence: `tests/test_workflow.py` `test_p1_push_destination_is_the_pr_repo` (zero refs reach the other repository). Git alias pushes and `git send-pack` added to the coverage matrix as not covered (manual probe only) |
 | 2026-12-20 | Transport limitation documented | Connection routing (ssh command, ssh `Host` alias or `ProxyCommand`, HTTP proxy, remote or credential helper) is not checked by the typed push; its read-back follows the same route. Documented in the coverage matrix and known limits; no new enforcement |
-| pending | Not runtime-verified | Real Herdr click, native approval prompts, a real push and replies on a disposable personal PR (owner-authorized pilot); release and install not authorized |
+| 2026-12-27 | Runtime-verified in an owner-authorized pilot | Real Herdr click, native push and reply approvals, typed push of the exact commit with read-back, three replies and none duplicated on a re-run, finish, and a later comment handled by a new workflow. Resume, cancel and the nothing-outstanding re-click remain test-only. The new-feedback count now uses the start's selection rule (`counts_as_feedback`). Release and install not authorized |
