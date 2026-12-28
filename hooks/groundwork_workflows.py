@@ -640,9 +640,18 @@ def _remote_head(cwd: str, url: str, branch: str) -> str | None:
     return ""
 
 
+def _refresh_tracking_ref(cwd: str, branch: str, commit: str) -> str:
+    """Sets origin's tracking ref to the commit just read back from the remote. A local cache, never proof."""
+    ref = f"refs/remotes/origin/{branch}"
+    if gt.git(cwd, "symbolic-ref", "--quiet", ref) is not None:  # symbolic: it names another ref, leave it alone
+        return "stale"
+    return "stale" if gt.git(cwd, "update-ref", "--no-deref", ref, commit) is None else "refreshed"
+
+
 def push(wid: str, commit: str, worktree: str | None = None) -> dict:
     """Pushes the approved, verified commit of the workflow's branch to its pull request repository: one fixed
-    non-force push of exactly that commit to that one branch, then a read-back of the remote branch."""
+    non-force push of exactly that commit to that one branch, then a read-back of the remote branch and a refresh of
+    the local tracking ref."""
     for k in [k for k in os.environ if k in _GIT_REDIRECT or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
         os.environ.pop(k)  # git must act on the workflow worktree and its own configuration only
     root, t = find(wid, worktree)
@@ -705,8 +714,9 @@ def push(wid: str, commit: str, worktree: str | None = None) -> dict:
                                  "push": {"commit": commit, "state": "confirmed"}})
             gt.add_history(task, "workflow-push", f"confirmed {commit[:12]} on {branch}")
         t = mutate(root, t["key"], done)
+        tracking = _refresh_tracking_ref(cwd, branch, commit)
     return {"pushed": commit, "branch": branch, "push_url": url, "readback": commit, "already_there": before == commit,
-            "workflow": projection(root, t)}
+            "tracking_ref": tracking, "workflow": projection(root, t)}
 
 
 def _pending_replies(wf: dict) -> int:

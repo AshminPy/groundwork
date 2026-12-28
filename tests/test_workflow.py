@@ -1154,6 +1154,52 @@ def test_p1_push_destination_is_the_pr_repo() -> None:
     finish()
 
 
+def test_push_refreshes_the_tracking_ref() -> None:
+    print("F6: after a confirmed push the local remote-tracking branch is set from the read-back, or reported stale")
+    for blocked in (False, True):
+        with tempfile.TemporaryDirectory() as d:
+            fx = Fixture(Path(d))
+            ref = "refs/remotes/origin/feat/x"
+            git(fx.repo, "update-ref", ref, fx.head)
+            _started(fx)
+            fx.wf("context", "GW-1")
+            (fx.repo / "app.py").write_text("def helper():\n    return 3\n")
+            fx.wf("record", "GW-1", "--item", "inline:201", "--outcome", "valid", "--fixed", "--evidence",
+                  "app.py:2", "--verify", "python3 -c pass", "--reply-file", reply_file(fx, "Fixed."))
+            _record_all_no_code(fx)
+            git(fx.repo, "commit", "-qam", "fix")
+            new_head = git(fx.repo, "rev-parse", "HEAD")
+            fx.ran("python3 -c pass")
+            fx.reviewed(0)
+            lock = fx.repo / ".git" / f"{ref}.lock"
+            if blocked:
+                lock.write_text("")
+            rc, out = fx.wf("push", "GW-1", "--commit", new_head)
+            cached = git(fx.repo, "rev-parse", ref)
+            if blocked:
+                check("the ref cannot be written -> the push still succeeds and is recorded, the ref is reported stale",
+                      rc == 0 and out.get("pushed") == new_head and fx.remote_head() == new_head
+                      and out["workflow"]["publish"]["pushed"] and out.get("tracking_ref") == "stale"
+                      and cached == fx.head, (rc, out, cached))
+                lock.unlink()
+            else:
+                check("confirmed push -> the tracking ref holds the pushed commit and is reported refreshed",
+                      rc == 0 and out.get("tracking_ref") == "refreshed" and cached == new_head, (rc, out, cached))
+                git(fx.repo, "update-ref", ref, fx.head)
+            rc, out = fx.wf("push", "GW-1", "--commit", new_head)
+            cached = git(fx.repo, "rev-parse", ref)
+            check("push again with a mismatched cache -> the remote is authoritative and the ref is refreshed",
+                  rc == 0 and out.get("already_there") and out.get("tracking_ref") == "refreshed"
+                  and cached == new_head, (rc, out, cached))
+            git(fx.repo, "branch", "keep", fx.head)
+            git(fx.repo, "symbolic-ref", ref, "refs/heads/keep")
+            rc, out = fx.wf("push", "GW-1", "--commit", new_head)
+            check("a symbolic tracking ref -> left alone and reported stale, the local branch it names unchanged",
+                  rc == 0 and out.get("tracking_ref") == "stale" and git(fx.repo, "rev-parse", "keep") == fx.head,
+                  (rc, out))
+    finish()
+
+
 def test_p1_no_code_and_stale_comment() -> None:
     print("P1 A03/A05: no-code replies need evidence, no tests; a comment edited after evaluation is not answered")
     with tempfile.TemporaryDirectory() as d:
@@ -1791,6 +1837,7 @@ if __name__ == "__main__":
                  test_partial_resume_and_lost_reply, test_concurrent_publish, test_review_fixes,
                  test_cli_pass_through, test_p1_publish_requires_proof, test_p1_finish_needs_github_head,
                  test_p1_push_destination_is_the_pr_repo,
+                 test_push_refreshes_the_tracking_ref,
                  test_p1_no_code_and_stale_comment,
                  test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_decision_and_unknown_push,
                  test_p1_dedicated_mode,
