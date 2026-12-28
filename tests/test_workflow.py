@@ -1351,6 +1351,20 @@ def test_p1_decision_and_unknown_push() -> None:
             rc, out = fx.wf("cancel", "GW-1")
             check(f"push outcome {state} -> cancel_unsafe, workflow kept",
                   out.get("code") == "cancel_unsafe" and "push" in out.get("message", ""), out)
+            rc, out = fx.wf("finish", "GW-1", "--failed", "giving up")
+            check(f"push outcome {state} -> finish --failed refused, workflow kept",
+                  out.get("code") == "cancel_unsafe" and "push" in out.get("message", "")
+                  and json.loads(record.read_text())["workflow"]["state"] not in ("failed", "cancelled"), out)
+        task = json.loads(record.read_text())
+        task["workflow"]["publish"]["push"] = {"commit": "a" * 40, "state": "failed"}
+        task["workflow"]["items"][0]["reply"] = "unknown"
+        record.write_text(json.dumps(task))
+        rc, out = fx.wf("finish", "GW-1", "--failed", "giving up")
+        check("reply outcome unknown -> finish --failed refused",
+              out.get("code") == "cancel_unsafe" and "repl" in out.get("message", ""), out)
+        task = json.loads(record.read_text())
+        task["workflow"]["items"][0]["reply"] = "none"
+        record.write_text(json.dumps(task))
         task = json.loads(record.read_text())
         task["workflow"]["publish"]["push"] = {"commit": "a" * 40, "state": "failed"}
         record.write_text(json.dumps(task))

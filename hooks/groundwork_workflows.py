@@ -1351,12 +1351,25 @@ def finish(wid: str, failed: str | None = None, worktree: str | None = None) -> 
     root, t = find(wid, worktree)
     wf = _require_active(t)
     if failed is not None:
-        def fail(task, w):
-            w["state"] = "failed"
-            w["blocker"] = gt.clip(failed or "failed", MAX_SUMMARY)
-            w["final_verification"] = _verification(root, task, w)
-            gt.add_history(task, "workflow-failed", failed or "")
-        t = mutate(root, t["key"], fail)
+        try:
+            lock = publish_lock(root, t["key"])
+            lock.__enter__()
+        except Reject:
+            raise Reject("cancel_unsafe", f"A publish of {t['key']} is running; let it finish, then check status.") from None
+        try:
+            t = gt.load_task(root, t["key"]) or t
+            if not is_active(t["workflow"]):
+                raise Reject("not_active", f"Workflow {t['key']} is {t['workflow']['state']}.")
+            _refuse_unknown_operations(t, "finish --failed")
+
+            def fail(task, w):
+                w["state"] = "failed"
+                w["blocker"] = gt.clip(failed or "failed", MAX_SUMMARY)
+                w["final_verification"] = _verification(root, task, w)
+                gt.add_history(task, "workflow-failed", failed or "")
+            t = mutate(root, t["key"], fail)
+        finally:
+            lock.__exit__(None, None, None)
         gt.cancel(root, t["key"], workflow=True)
         return {"workflow": projection(root, gt.load_task(root, t["key"]))}
     pending = [f"{i['kind']}:{i['id']}" for i in wf["items"] if i.get("outcome", "pending") == "pending"]
@@ -1400,6 +1413,20 @@ def finish(wid: str, failed: str | None = None, worktree: str | None = None) -> 
     return {"workflow": projection(root, gt.load_task(root, t["key"]))}
 
 
+def _refuse_unknown_operations(t: dict, verb: str) -> None:
+    """Refuses to end a workflow while a reply or push may have reached GitHub without a recorded outcome."""
+    unknown = [f"{i['kind']}:{i['id']}" for i in t["workflow"]["items"] if i.get("reply") == "unknown"]
+    if t["workflow"].get("state") == "publishing" and not unknown:
+        unknown = [f"{i['kind']}:{i['id']}" for i in t["workflow"]["items"] if i.get("reply") == "planned"]
+    if unknown:
+        raise Reject("cancel_unsafe", f"Workflow {t['key']} has {len(unknown)} repl(ies) whose outcome on GitHub "
+                     f"is unknown; run publish once to reconcile them, then {verb}.")
+    push_state = ((t["workflow"].get("publish") or {}).get("push") or {}).get("state")
+    if push_state in ("attempted", "unknown"):
+        raise Reject("cancel_unsafe", f"Workflow {t['key']} has a push whose outcome on GitHub is {push_state}; run "
+                     f"push once to reconcile it, then {verb}.")
+
+
 def cancel(wid: str, worktree: str | None = None, request=None) -> dict:
     """Ends a workflow on the owner's request. Refused while a publish runs or a reply's outcome is unknown, so a
     reservation is never released over a write that may have happened; receipts and history are kept."""
@@ -1416,16 +1443,7 @@ def cancel(wid: str, worktree: str | None = None, request=None) -> dict:
         t = gt.load_task(root, t["key"]) or t
         if not is_active(t["workflow"]):
             raise Reject("not_active", f"Workflow {t['key']} is {t['workflow']['state']}.")
-        unknown = [f"{i['kind']}:{i['id']}" for i in t["workflow"]["items"] if i.get("reply") == "unknown"]
-        if t["workflow"].get("state") == "publishing" and not unknown:
-            unknown = [f"{i['kind']}:{i['id']}" for i in t["workflow"]["items"] if i.get("reply") == "planned"]
-        if unknown:
-            raise Reject("cancel_unsafe", f"Workflow {t['key']} has {len(unknown)} repl(ies) whose outcome on GitHub "
-                         "is unknown; run publish once to reconcile them, then cancel.")
-        push_state = ((t["workflow"].get("publish") or {}).get("push") or {}).get("state")
-        if push_state in ("attempted", "unknown"):
-            raise Reject("cancel_unsafe", f"Workflow {t['key']} has a push whose outcome on GitHub is {push_state}; run "
-                         "push once to reconcile it, then cancel.")
+        _refuse_unknown_operations(t, "cancel")
 
         def apply(task, w):
             w["state"] = "cancelled"
