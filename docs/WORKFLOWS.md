@@ -331,5 +331,6 @@ read it back; they do not prove GitHub's behaviour.
   counts and the push stays refused.
 - `gh issue create|edit|delete`, `gh release`, `gh label`, `gh workflow run`, `gh repo` and similar writes are not
   classified here (see the [coverage matrix](#coverage-matrix)).
-- GitHub writes have been validated only against a fixture `gh`, and pushes only against a local bare
-  repository; validation against a disposable test PR is pending.
+- GitHub writes and pushes were validated against a fixture `gh` and a local bare repository, and once end to end
+  on a disposable test PR (2026-12-27). Resume, cancel and the re-click with nothing outstanding are covered by
+  automated tests only.

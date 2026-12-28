@@ -513,12 +513,17 @@ def code_changed(wf: dict) -> bool:
     return local_head(wf["cwd"]) != wf["head_sha"] or not is_clean(wf["cwd"])
 
 
+def decision_pending(wf: dict) -> bool:
+    """True while the workflow or any of its items waits for the owner's decision."""
+    return wf.get("state") == "needs_decision" or any(i.get("outcome") == "needs_decision" for i in wf.get("items", []))
+
+
 def readiness_problems(root: str, task: dict) -> list[str]:
     """Why the current code may not be pushed or replied about yet: nothing waits for the owner's decision, and
     passing declared verification and an independent review with zero MUST FIX, both on the current content. Empty
     when ready."""
     wf = task["workflow"]
-    if wf.get("state") == "needs_decision" or any(i.get("outcome") == "needs_decision" for i in wf.get("items", [])):
+    if decision_pending(wf):
         return ["the change waits for a decision from the owner (needs_decision); record the decision first"]
     cmds = list(wf.get("verify", []))
     if not cmds:
@@ -1235,6 +1240,9 @@ def _publish(root: str, t: dict) -> dict:
     wf = _require_active(t)
     if wf["state"] == "queued":
         raise Reject("not_awaiting", "Run context and record an outcome for every item before publishing.")
+    if decision_pending(wf):
+        raise Reject("needs_decision", "The workflow waits for a decision from the owner (needs_decision); record the "
+                     "decision first. Nothing was posted.")
     pending = [f"{i['kind']}:{i['id']}" for i in wf["items"] if i.get("outcome", "pending") == "pending"]
     if pending:
         raise Reject("items_pending", f"Record an outcome for every item first ({', '.join(pending[:5])}).")
@@ -1355,10 +1363,13 @@ def finish(wid: str, failed: str | None = None, worktree: str | None = None) -> 
     if pending:
         raise Reject("items_pending", f"Record an outcome for every item first ({', '.join(pending[:5])}).")
     decide = [f"{i['kind']}:{i['id']}" for i in wf["items"] if i["outcome"] == "needs_decision"]
-    if decide:
+    if decide or wf.get("state") == "needs_decision":
         def wait(task, w):
             w["state"] = "needs_decision"
-            w["blocker"] = f"{len(decide)} item(s) need a decision from the owner: {', '.join(decide[:5])}"
+            if decide:
+                w["blocker"] = f"{len(decide)} item(s) need a decision from the owner: {', '.join(decide[:5])}"
+            else:
+                w["blocker"] = w.get("blocker") or "The workflow waits for a decision from the owner."
             gt.add_history(task, "workflow-stage", "needs_decision")
         return {"workflow": projection(root, mutate(root, t["key"], wait))}
     missing = [f"{i['kind']}:{i['id']}" for i in wf["items"] if i["outcome"] in EVIDENCE_OUTCOMES
@@ -1411,6 +1422,10 @@ def cancel(wid: str, worktree: str | None = None, request=None) -> dict:
         if unknown:
             raise Reject("cancel_unsafe", f"Workflow {t['key']} has {len(unknown)} repl(ies) whose outcome on GitHub "
                          "is unknown; run publish once to reconcile them, then cancel.")
+        push_state = ((t["workflow"].get("publish") or {}).get("push") or {}).get("state")
+        if push_state in ("attempted", "unknown"):
+            raise Reject("cancel_unsafe", f"Workflow {t['key']} has a push whose outcome on GitHub is {push_state}; run "
+                         "push once to reconcile it, then cancel.")
 
         def apply(task, w):
             w["state"] = "cancelled"

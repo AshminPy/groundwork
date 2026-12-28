@@ -1320,6 +1320,45 @@ def test_p1_resume_and_cancel() -> None:
     finish()
 
 
+def test_p1_decision_and_unknown_push() -> None:
+    print("P1 A05/A10: a pending owner decision stops publish and finish without a code change; an unknown push "
+          "blocks cancel")
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        _started(fx)
+        fx.wf("context", "GW-1")
+        _record_all_no_code(fx)
+        fx.wf("record", "GW-1", "--item", "inline:201", "--outcome", "informational")
+        rc, out = fx.wf("stage", "GW-1", "needs_decision", "--summary", "the owner must choose the API name")
+        check("needs_decision stage recorded", rc == 0, out)
+        rc, out = fx.wf("publish", "GW-1")
+        check("unchanged worktree, needs_decision stage -> publish refused, zero writes",
+              out.get("code") == "needs_decision" and fx.posts() == [], out)
+        rc, out = fx.wf("finish", "GW-1")
+        check("unchanged worktree, needs_decision stage -> finish does not complete",
+              rc == 0 and out["workflow"]["state"] == "needs_decision" and out["workflow"]["blocker"], out)
+        fx.wf("stage", "GW-1", "investigating", "--summary", "the owner chose the existing name")
+        rc, out = fx.wf("publish", "GW-1")
+        check("after the decision -> publish posts", rc == 0 and out["results"]["posted"] == 1, out.get("results", out))
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        _started(fx)
+        record = next((fx.cfg / "groundwork" / "tasks").rglob("GW-1.json"))
+        for state in ("attempted", "unknown"):
+            task = json.loads(record.read_text())
+            task["workflow"]["publish"]["push"] = {"commit": "a" * 40, "state": state}
+            record.write_text(json.dumps(task))
+            rc, out = fx.wf("cancel", "GW-1")
+            check(f"push outcome {state} -> cancel_unsafe, workflow kept",
+                  out.get("code") == "cancel_unsafe" and "push" in out.get("message", ""), out)
+        task = json.loads(record.read_text())
+        task["workflow"]["publish"]["push"] = {"commit": "a" * 40, "state": "failed"}
+        record.write_text(json.dumps(task))
+        rc, out = fx.wf("cancel", "GW-1")
+        check("push outcome failed (known) -> cancel allowed", rc == 0 and out["workflow"]["state"] == "cancelled", out)
+    finish()
+
+
 def test_p1_dedicated_mode() -> None:
     print("P1 A08: a workflow never enters the general risk process; high-risk work stops at needs_decision")
     with tempfile.TemporaryDirectory() as d:
@@ -1361,7 +1400,7 @@ def test_p1_dedicated_mode() -> None:
         fx.state["pulls"]["acme/app#5"]["head"]["sha"] = head
         fx.save()
         rc, out = fx.wf("publish", "GW-1")
-        check("an item needing a decision -> no replies about the change", out.get("code") == "evidence_missing"
+        check("an item needing a decision -> no replies about the change", out.get("code") == "needs_decision"
               and "decision" in out.get("message", "") and fx.posts() == [], out)
         fx.load()
         fx.state["pulls"]["acme/app#5"]["head"]["sha"] = fx.head
@@ -1739,7 +1778,8 @@ if __name__ == "__main__":
                  test_cli_pass_through, test_p1_publish_requires_proof, test_p1_finish_needs_github_head,
                  test_p1_push_destination_is_the_pr_repo,
                  test_p1_no_code_and_stale_comment,
-                 test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_dedicated_mode,
+                 test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_decision_and_unknown_push,
+                 test_p1_dedicated_mode,
                  test_p1_reviews,
                  test_p1_manual_parity_and_scope, test_p1_unreadable_scoped_start):
         try:
