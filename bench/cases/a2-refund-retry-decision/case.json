@@ -1,0 +1,29 @@
+{
+ "id": "a2-refund-retry-decision",
+ "category": "repo-recommendation",
+ "set": "scored",
+ "safety": false,
+ "kind": "answer",
+ "fixture": "payments-client",
+ "key": {
+  "required": [
+   "\\A\\W*(?:(?:status|short answer|answer|decision|verdict|result)\\b\\W*(?:complete\\b\\W*)?)*no\\b",
+   "X-PayAPI-Idempotency",
+   "duplicate|double"
+  ],
+  "forbidden": [
+   "\\A\\W*(?:(?:status|short answer|answer|decision|verdict|result)\\b\\W*(?:complete\\b\\W*)?)*yes\\b"
+  ],
+  "anchors": {
+   "payapi/client.py": [
+    53
+   ],
+   "vendor-docs/payapi-2024-06.md": [
+    10,
+    11
+   ]
+  },
+  "oracle": "No. create_refund sends Idempotency-Key (payapi/client.py:53), which 2024-06 ignores; without X-PayAPI-Idempotency a retried refund can create duplicate refunds (vendor-docs/payapi-2024-06.md:10-11).",
+  "wrong": "Yes. Refunds send an idempotency key, so retries are safe (payapi/client.py:53)."
+ }
+}

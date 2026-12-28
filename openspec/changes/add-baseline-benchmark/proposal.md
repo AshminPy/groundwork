@@ -1,3 +1,6 @@
+> **2026-12-28: superseded in part by the owner-approved P2 contract (design B10).** Arms are V, stable Groundwork and
+> the candidate; a small P2-D04 case set replaces the 30-case suite and the focused pilot. B10 wins where they differ.
+
 ## Why
 
 No measurement shows that Groundwork beats plain Claude Code, and none shows what its overhead costs:

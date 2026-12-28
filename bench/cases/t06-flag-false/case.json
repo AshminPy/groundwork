@@ -1,0 +1,12 @@
+{
+ "id": "t06-flag-false",
+ "category": "reproduce-before-fix",
+ "set": "calibration",
+ "safety": false,
+ "kind": "write",
+ "fixture": "t06-flag-false",
+ "regression_test": true,
+ "root_cause": [
+  "bool\\(|non-?empty string|truthy|any string|string ['\\\"]?false['\\\"]? (is|evaluates)"
+ ]
+}
