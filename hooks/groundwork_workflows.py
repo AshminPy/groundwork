@@ -640,11 +640,12 @@ def _remote_head(cwd: str, url: str, branch: str) -> str | None:
     return ""
 
 
-def _refresh_tracking_ref(cwd: str, url: str, branch: str) -> str:
-    """Fetches the branch from `url` into origin's tracking ref. The ref is a local cache, never proof of the push."""
-    out = gt.git(cwd, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", url,
-                 f"+refs/heads/{branch}:refs/remotes/origin/{branch}", timeout=PUSH_TIMEOUT)
-    return "stale" if out is None else "refreshed"
+def _refresh_tracking_ref(cwd: str, branch: str, commit: str) -> str:
+    """Sets origin's tracking ref to the commit just read back from the remote. A local cache, never proof."""
+    ref = f"refs/remotes/origin/{branch}"
+    if gt.git(cwd, "symbolic-ref", "--quiet", ref) is not None:  # symbolic: it names another ref, leave it alone
+        return "stale"
+    return "stale" if gt.git(cwd, "update-ref", "--no-deref", ref, commit) is None else "refreshed"
 
 
 def push(wid: str, commit: str, worktree: str | None = None) -> dict:
@@ -713,7 +714,7 @@ def push(wid: str, commit: str, worktree: str | None = None) -> dict:
                                  "push": {"commit": commit, "state": "confirmed"}})
             gt.add_history(task, "workflow-push", f"confirmed {commit[:12]} on {branch}")
         t = mutate(root, t["key"], done)
-        tracking = _refresh_tracking_ref(cwd, url, branch)
+        tracking = _refresh_tracking_ref(cwd, branch, commit)
     return {"pushed": commit, "branch": branch, "push_url": url, "readback": commit, "already_there": before == commit,
             "tracking_ref": tracking, "workflow": projection(root, t)}
 

@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- Fixed (F6): after a confirmed `groundwork workflow push`, the local `origin/<branch>` tracking branch is refreshed by
-  a fetch from the same push URL. The output reports `tracking_ref` as `refreshed` or `stale`; a failed fetch does not
-  fail the push.
+- Fixed (F5): the saved task brief of a finished PR feedback workflow is no longer loaded into new sessions on that workflow's worktree and branch; a one-line pointer to the file is shown instead. Other briefs load as before.
+- Fixed (F6): after a confirmed `groundwork workflow push`, the local `origin/<branch>` tracking branch is set to the commit read back from the remote, without a second network request. The output reports `tracking_ref` as `refreshed` or `stale`; the push is never failed or repeated for it.
 
 ## 2.9.0 — 2026-12-28
 

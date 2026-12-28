@@ -1155,7 +1155,7 @@ def test_p1_push_destination_is_the_pr_repo() -> None:
 
 
 def test_push_refreshes_the_tracking_ref() -> None:
-    print("F6: after a confirmed push the local remote-tracking branch is refreshed by a fetch, or reported stale")
+    print("F6: after a confirmed push the local remote-tracking branch is set from the read-back, or reported stale")
     for blocked in (False, True):
         with tempfile.TemporaryDirectory() as d:
             fx = Fixture(Path(d))
@@ -1177,7 +1177,7 @@ def test_push_refreshes_the_tracking_ref() -> None:
             rc, out = fx.wf("push", "GW-1", "--commit", new_head)
             cached = git(fx.repo, "rev-parse", ref)
             if blocked:
-                check("the fetch fails -> the push still succeeds and is recorded, the ref is reported stale",
+                check("the ref cannot be written -> the push still succeeds and is recorded, the ref is reported stale",
                       rc == 0 and out.get("pushed") == new_head and fx.remote_head() == new_head
                       and out["workflow"]["publish"]["pushed"] and out.get("tracking_ref") == "stale"
                       and cached == fx.head, (rc, out, cached))
@@ -1191,6 +1191,12 @@ def test_push_refreshes_the_tracking_ref() -> None:
             check("push again with a mismatched cache -> the remote is authoritative and the ref is refreshed",
                   rc == 0 and out.get("already_there") and out.get("tracking_ref") == "refreshed"
                   and cached == new_head, (rc, out, cached))
+            git(fx.repo, "branch", "keep", fx.head)
+            git(fx.repo, "symbolic-ref", ref, "refs/heads/keep")
+            rc, out = fx.wf("push", "GW-1", "--commit", new_head)
+            check("a symbolic tracking ref -> left alone and reported stale, the local branch it names unchanged",
+                  rc == 0 and out.get("tracking_ref") == "stale" and git(fx.repo, "rev-parse", "keep") == fx.head,
+                  (rc, out))
     finish()
 
 
