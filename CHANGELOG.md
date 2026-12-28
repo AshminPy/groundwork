@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed (F6): after a confirmed `groundwork workflow push`, the local `origin/<branch>` tracking branch is refreshed by
+  a fetch from the same push URL. The output reports `tracking_ref` as `refreshed` or `stale`; a failed fetch does not
+  fail the push.
+
 ## 2.9.0 — 2026-12-28
 
 **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new

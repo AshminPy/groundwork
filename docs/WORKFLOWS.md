@@ -207,7 +207,10 @@ branch back from the same URL (`git ls-remote`) and records the push as confirme
 exactly that commit. A rejected push is `push_failed` with the remote head it read; a push whose result cannot be
 read back is `push_unknown`, and running `push` again reconciles from the read-back before anything is pushed. When
 the remote already holds the approved commit (a push already made, or one the owner made by hand), the same checks
-run and the push is recorded without pushing again.
+run and the push is recorded without pushing again. After a confirmed push is recorded, `push` fetches the branch from
+the same URL into `refs/remotes/origin/<branch>` and reports `tracking_ref` as `refreshed` or `stale` (the fetch
+failed). That ref is only a local cache: a failed fetch never fails or repeats the push, and nothing reads the ref as
+proof.
 
 The task gate asks the owner before it runs, naming the task, the commit, the branch, the PR, the proof state and
 the push URL git will use, and denies it outright when the same local checks already fail. The push URL is the
