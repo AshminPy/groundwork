@@ -429,6 +429,13 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         return None
     existing = [t for t in (load_task(root, k) for k in find_keys(text or "")) if t]
     is_task = bool(cls) and cls["kind"] == "task"
+    if is_task:
+        # A prompt in an open workflow's worktree is part of that workflow: a second task would put an OpenSpec change
+        # in the pull request's repository.
+        flow = next((t for t in open_tasks(root) if isinstance(t.get("workflow"), dict) and
+                     os.path.realpath(str(t["workflow"].get("cwd") or os.sep)) == os.path.realpath(root)), None)
+        if flow:
+            return {"action": "existing", "tasks": [flow], "root": root, "suppressed": True}
     # Which key the work is for (follow-up tickets name the old ticket too, in any order): a new key that starts the
     # prompt or heads a clause; else an open key; else a closed key that starts the prompt or heads a clause (a fresh
     # task when the prompt asks for work); else any new key ("after COR-1 is merged, deploy COR-2"); else the first

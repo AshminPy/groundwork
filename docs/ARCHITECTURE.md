@@ -228,3 +228,113 @@ Session isolation follows the same rule as everywhere else in this document: `se
 ## Autonomy — when Groundwork asks versus proceeds
 
 The generic "should I apply this?" stop for every MATERIAL-tier change was tried and removed — it fired constantly and added nothing evidence didn't already answer. The current rule: continue whenever repository evidence, runtime evidence, or official documentation gives a clear answer, and stop only for a genuine owner decision — business/product ambiguity, multiple materially different architectures with no evidence to pick between them, an irreversible/destructive operation, missing credentials, a security boundary needing authorization, or information nothing available can determine. See [VALIDATION.md](VALIDATION.md) for what actually triggers each path in practice.
+
+## PR Feedback Assistant living map
+
+One logical map across two repositories: this section covers Groundwork; the Herdr side (collector, buttons,
+native tab launch, status view) is in the
+[Herdr map](https://github.com/AshminPy/herdr-cloudops/blob/main/docs/ARCHITECTURE.md#pr-feedback-assistant-living-map).
+Feature contract: [WORKFLOWS.md](WORKFLOWS.md). Update this section in the same pull request as any change to the
+paths it names.
+
+| State | What it is | As of |
+|---|---|---|
+| Installed | Groundwork 2.8.1: no workflows module, so no PR feedback behaviour at all | 2026-12-19 |
+| Merged, unreleased | `main` with the pr-feedback workflow (pull request #122) | `57df5a9` |
+| Implemented, unreleased | One-click start or resume, proof before the typed push and the replies, manual parity, high-risk changes stop at `needs_decision` | branch `feat/p1-pr-feedback-assistant` |
+| Runtime-verified | A real Herdr click, the native push and reply approvals, a typed push of the exact commit, replies with no duplicates, finish, and a new workflow for later feedback (owner-authorized pilot on a disposable personal PR). Resume, cancel and the re-click with nothing outstanding are covered by tests only | 2026-12-27 |
+
+### 1. System overview
+
+```mermaid
+flowchart LR
+  H[Herdr PR Tracker] -->|typed request file| C[Herdr collector]
+  C -->|groundwork workflow start or resume or cancel| W[groundwork_workflows.py]
+  W -->|gh api GET allowlist| GH[(GitHub)]
+  W --> L[(Task ledger and marker)]
+  C -->|launch object, argv claude| S[Native Claude session in the PR worktree]
+  S -->|context, record| W
+  S -->|Bash commands| G[groundwork_task_gate.py PreToolUse]
+  G -->|reads marker, then record| L
+  G -.->|raw git push denied while active| GH
+  S -->|push, after owner approval| W
+  W -->|one non-force push of the approved commit, read back| GH
+  S -->|publish, after owner approval| W
+  W -->|2 POST shapes, marker per reply| GH
+  P[groundwork_task_gate.py PostToolUse] -->|test runs and reviews| L
+  L -->|workflow list projection| C
+```
+
+### 2. Components and files
+
+| Component | File and functions | Owns |
+|---|---|---|
+| Workflow module | [`hooks/groundwork_workflows.py`](../hooks/groundwork_workflows.py): `start`, `resume`, `cancel`, `context`, `record`, `push`, `publish`, `finish`, `discover` | Canonical PR identity, fresh feedback read, all-eligible selection, reservation, readiness, the typed push and its read-back, dedupe, typed errors |
+| Readiness predicate | `groundwork_workflows.py`: `code_changed`, `readiness_problems`, `push_problem`, `push_target` | One rule for push, publish and finish: no open owner decision, passing declared tests and a clean review on the current content |
+| Active-workflow marker | `groundwork_workflows.py`: `_sync_marker`, `read_marker`; file `groundwork/tasks/<repo>/.workflow-active` | Names each active workflow's worktree and PR, so the gate decides without git |
+| Task gate, PreToolUse | [`hooks/groundwork_task_gate.py`](../hooks/groundwork_task_gate.py): `_workflow_applies`, `_active_workflow`, `check_command`, `segment_sensitive` (git push subcommand), `_workflow_write` | Manual parity fast path; deny GitHub writes and raw pushes while active; ask before the typed push and publish |
+| Task gate, PostToolUse | `groundwork_task_gate.py`: `on_post` | Records declared test runs and reviewer verdicts as evidence (unchanged) |
+| Task ledger | [`hooks/groundwork_tasks.py`](../hooks/groundwork_tasks.py): `intake`, `evidence_state`, `fingerprint` | Task record, no second task in a workflow worktree, content-fingerprinted evidence |
+| CLI | [`scripts/groundwork_cli.py`](../scripts/groundwork_cli.py) | `groundwork workflow …` passes through to the installed module (help text names `push`) |
+| Configuration | `$CLAUDE_CONFIG_DIR/groundwork/config.json`, section `workflows.pr-feedback` | Absent: feature off, gate identical to 2.8.1 |
+| Tests | [`tests/test_workflow.py`](../tests/test_workflow.py) (`test_p1_*`), [`tests/test_permission_boundaries.py`](../tests/test_permission_boundaries.py) | Fixture `gh`, a real local bare remote for pushes, real hooks, isolated config directory |
+
+### 3. Execution flow (one click to verified completion)
+
+```mermaid
+sequenceDiagram
+  participant O as Owner
+  participant H as Herdr
+  participant W as Workflow module
+  participant S as Claude session
+  participant G as Task gate
+  participant GH as GitHub
+  O->>H: Address Feedback (one click)
+  H->>W: start all-eligible, or resume GW-n
+  W->>GH: read PR and all feedback (GET only)
+  W-->>H: projection and launch (argv claude, cwd worktree)
+  H->>S: open native tab, first message is the brief
+  S->>W: context, then record each item
+  S-->>O: stop at needs_decision when a fix is high risk (push refused until decided)
+  S->>S: fix, run declared tests, independent review
+  S->>G: groundwork workflow push GW-n --commit SHA
+  G->>W: push_target (worktree, branch, clean, HEAD = SHA, tests, review)
+  G-->>O: ask, naming task, commit, branch, PR (or deny with the reason)
+  W->>W: same checks again under the lock, PR head on GitHub
+  W->>GH: git push SHA:refs/heads/branch (no force), then ls-remote read-back
+  S->>G: groundwork workflow publish
+  G-->>O: ask, showing replies, commit, tests and review
+  W->>W: readiness again, comment revisions, reply markers
+  W->>GH: POST replies, read back ids
+  S->>W: finish (completes only on recorded proof)
+  W-->>H: projection: completed, partial or blocked
+```
+
+### 4. Change impact of the P1 successor to #122
+
+| Area | Before (`57df5a9`) | After (this branch) | Proven by |
+|---|---|---|---|
+| Replies about a fix | Posted before tests or review | Refused until readiness holds | `test_p1_publish_requires_proof` |
+| Agent push of a fix | Raw `git push`, asked whatever the proof | Raw push denied while active; one typed push of the approved, verified commit, asked, then read back | `test_p1_publish_requires_proof`, `test_workflow_enforcement` |
+| Feature off or inactive | 2–3 git calls, 52–130 ms per command, one false prompt | No git call, no prompt (same as 2.8.1) | `test_p1_manual_parity_and_scope` |
+| Blocking scope | Whole repository; an unreadable ledger blocked every start | The active workflow's worktree; an unreadable ledger blocks only its own worktree or PR | `test_p1_manual_parity_and_scope`, `test_p1_unreadable_scoped_start` |
+| Selection | Client picks items (two clicks in Herdr) | `all-eligible` from a fresh read, overflow shown | `test_p1_all_eligible_start` |
+| Resume and cancel | Launch object only; cancel at any time | Identity, branch and head re-checked; cancel refused while a write may be in flight | `test_p1_resume_and_cancel` |
+| Risk | Escalation excluded for workflow tasks; a prompt without the key could still record a second task | No escalation and no second task; a high-risk item stops the push at `needs_decision` | `test_p1_dedicated_mode` |
+| Session brief | Required stage commands | Records drive the visible state; `stage` optional | `test_fix_publish_and_resume` |
+
+Excluded from this map: ECC internals, routines, the statusLine and Herdr's upstream runtime. The Stop review gate
+(`require_material_review.py`) stops a session from finishing; it is not a pre-action control. The pre-action
+controls for this feature are the PreToolUse gate (raw push denial, GitHub writes, push and publish prompts) and
+the module's own checks before every write. Pushes the gate cannot see (a program, another session, a non-Bash
+tool) are not blocked; see the [coverage matrix](WORKFLOWS.md#coverage-matrix).
+
+### 5. Change record (P1)
+
+| Date | Status | Decisions and evidence |
+|---|---|---|
+| 2026-12-19 | Design approved | P1-D01 to P1-D07, consolidated one-click journey |
+| 2026-12-19 | D08 approved and implemented locally (uncommitted, base `57df5a9`) | One typed `groundwork workflow push`; raw push denied by the existing subcommand check; the earlier refspec, `-C`, `cd` and environment parsing removed. Fixture evidence: `tests/test_workflow.py`, `tests/test_permission_boundaries.py` (local bare remote, fixture `gh`, real hooks) |
+| 2026-12-20 | D08 destination fix implemented locally | The typed push refuses unless its effective push URL (after `pushurl`/`pushInsteadOf`) is the PR's own host and repository, read again just before pushing, and refuses a push URL that a `url.*.insteadOf`/`pushInsteadOf` setting would rewrite again at push time. Demonstrated defect before the fix: a `pushurl` change in the same command as the approved push sent the commit to another repository. Fixture evidence: `tests/test_workflow.py` `test_p1_push_destination_is_the_pr_repo` (zero refs reach the other repository). Git alias pushes and `git send-pack` added to the coverage matrix as not covered (manual probe only) |
+| 2026-12-20 | Transport limitation documented | Connection routing (ssh command, ssh `Host` alias or `ProxyCommand`, HTTP proxy, remote or credential helper) is not checked by the typed push; its read-back follows the same route. Documented in the coverage matrix and known limits; no new enforcement |
+| 2026-12-27 | Runtime-verified in an owner-authorized pilot | Real Herdr click, native push and reply approvals, typed push of the exact commit with read-back, three replies and none duplicated on a re-run, finish, and a later comment handled by a new workflow. Resume, cancel and the nothing-outstanding re-click remain test-only. The new-feedback count now uses the start's selection rule (`counts_as_feedback`). Release and install not authorized |

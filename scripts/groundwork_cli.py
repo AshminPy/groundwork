@@ -252,7 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser(
         "workflow",
-        help="optional workflows (pr-feedback): discover/start/status/list/publish (see 'groundwork workflow --help')",
+        help="optional workflows (pr-feedback): discover/start/status/list/push/publish (see 'groundwork workflow --help')",
         add_help=False,
     )
     return parser

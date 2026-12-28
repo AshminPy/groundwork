@@ -66,6 +66,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -87,6 +88,7 @@ REVIEW_RESULT_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?REVIEW RESULT(?:\*\*)?\s
 # Field names may contain a hyphen ("Must-fix") unlike the Harness metadata block's fields,
 # which never do — the char class is widened from that block's parser accordingly.
 REVIEW_RESULT_FIELD = re.compile(r"^\s*(?:[-*]\s*)?\**\s*([A-Za-z][A-Za-z -]*?)\s*\**\s*:\s*\**\s*(.+?)\s*$")
+EMPTY_FINDINGS = re.compile(r"^\s*(?:[-*]\s*)?\**\s*Findings\s*\**\s*:\s*\**\s*$", re.IGNORECASE)
 
 
 def find_complete_unreviewed_changes(cwd: str) -> list[str]:
@@ -162,6 +164,8 @@ def parse_review_result(text: str) -> dict:
                 break
             continue
         f = REVIEW_RESULT_FIELD.match(line)
+        if not f and EMPTY_FINDINGS.match(line):
+            continue  # a reviewer with nothing to report leaves `Findings:` empty; `Reviewed:` still follows
         if not f:
             if fields:
                 break
@@ -331,6 +335,140 @@ def subagent_final_text(transcript_path: str, tool_use_id: str) -> str:
     except Exception:
         return ""
     return ""
+
+
+REVIEWED_LINE = re.compile(r"^\W*Reviewed\W+([0-9a-f]{16})\b", re.IGNORECASE | re.MULTILINE)
+TASK_NOTICE = re.compile(r"<tool-use-id>(\w+)</tool-use-id>.{0,600}?<status>\w+</status>")
+
+
+def _epoch(stamp) -> float:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _rows(path):
+    """The JSON objects of a transcript; a line still being written is skipped."""
+    with open(path, "r", errors="ignore") as f:
+        for line in f:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                yield entry, line
+
+
+def _blocks(entry: dict) -> list:
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _read_reviewer(log) -> dict:
+    """What a subagent's log says: `waiting` (a message to it is unanswered or it still works), `followed` (it was asked
+    again), `answered` and `last` (times of its last report and activity) and `findings`, {code: MUST FIX count} over
+    all its reports. A later report never removes a finding about the code it names; a finding that names no code
+    (key None) stands until the same subagent reports it again with the code."""
+    waiting, followed, answered, last, found = False, False, 0.0, 0.0, {}
+    for entry, _line in _rows(log):
+        at = _epoch(entry.get("timestamp"))
+        last = max(last, at)
+        blocks = _blocks(entry)
+        if entry.get("type") == "user":
+            origin, message = entry.get("origin"), entry.get("message")
+            # Claude Code marks a follow-up from the session isMeta, like its own reminders; only the origin differs.
+            again = isinstance(origin, dict) and origin.get("kind") == "coordinator"
+            followed = followed or again
+            if (again or not entry.get("isMeta")) and (
+                    isinstance(message, dict) and isinstance(message.get("content"), str)
+                    or any(b.get("type") == "text" for b in blocks)):
+                waiting = True
+        elif entry.get("type") == "assistant":
+            for b in blocks:
+                handback = b.get("type") == "tool_use" and b.get("name") == HANDBACK_TOOL
+                text = b.get("text") if b.get("type") == "text" else None
+                if handback and isinstance(b.get("input"), dict):
+                    text = b["input"].get(HANDBACK_FIELD)
+                text = text if isinstance(text, str) else ""
+                result = parse_review_result(text)
+                if handback or result:
+                    waiting, answered = False, at
+                elif b.get("type") == "tool_use":
+                    waiting = True  # still working, so a result written before this was not its last word
+                count = result.get("must_fix")
+                if count is None and result.get("verdict") == "changes-required":
+                    count = 1
+                code = result.get("reviewed")
+                if count and not code:
+                    code = (REVIEWED_LINE.findall(text) or [None])[-1]
+                if count:
+                    if code:
+                        found.pop(None, None)
+                    found[code] = count
+    return {"waiting": waiting, "followed": followed, "answered": answered, "last": last, "findings": found}
+
+
+def session_reviews(transcript_path: str) -> list[dict]:
+    """Every review subagent the session launched, read from the report files Claude Code writes, so a foreground,
+    background or handed-back report counts alike. Each: `launched` and `quiet` (last activity) in epoch seconds,
+    `ended`, the latest report's `verdict`, `must_fix` and `reviewed` (None when absent or superseded by an
+    unanswered message), and `findings`, the MUST FIX counts of all its reports by the code they name. A subagent
+    without "review" in its name or type cannot approve, but its MUST FIX counts.
+    Raises OSError when the session's transcript cannot be read."""
+    launches: dict = {}
+    named: set = set()
+    ended: set = set()
+    refused: set = set()
+    names: dict = {}
+    sends: list = []
+    for entry, line in _rows(transcript_path):
+        ended.update(TASK_NOTICE.findall(line))
+        for b in _blocks(entry):
+            if b.get("type") == "tool_use" and b.get("id") and is_subagent_call(b.get("name", "")):
+                if is_review_call(b["name"], b.get("input")):
+                    named.add(b["id"])
+                launches.setdefault(b["id"], _epoch(entry.get("timestamp")))
+                names[(b.get("input") or {}).get("name")] = b["id"]
+            elif b.get("type") == "tool_use" and b.get("name") == "SendMessage":
+                to = (b.get("input") or {}).get("to")
+                sends.append((names.get(to, to), _epoch(entry.get("timestamp")), b.get("id")))
+            elif b.get("type") == "tool_result" and b.get("tool_use_id"):
+                result = entry.get("toolUseResult")
+                if isinstance(result, dict) and result.get("status") == "completed":
+                    ended.add(b["tool_use_id"])
+                if b.get("is_error"):
+                    refused.add(b["tool_use_id"])
+    logs = {}
+    if launches:
+        for meta in (Path(transcript_path).with_suffix("") / "subagents").glob("agent-*.meta.json"):
+            try:
+                info = json.loads(meta.read_text(errors="ignore"))
+            except ValueError:
+                continue
+            if isinstance(info, dict) and info.get("toolUseId") in launches:
+                logs[info["toolUseId"]] = meta.with_name(meta.name[: -len(".meta.json")] + ".jsonl")
+                if info.get("finished") is True:
+                    ended.add(info["toolUseId"])
+    reviews = []
+    for call, launched in launches.items():
+        if call not in logs and call in refused:
+            continue  # the launch was denied or failed, so no reviewer ever ran
+        log = _read_reviewer(logs[call]) if call in logs and logs[call].is_file() else {
+            "waiting": True, "followed": False, "answered": 0.0, "last": launched, "findings": {}}
+        # The log shows a follow-up only seconds after the session sent it; its end notice names the message, not the launch.
+        agent = logs[call].stem.removeprefix("agent-") if call in logs else call
+        asked, turn = max(((at, send) for to, at, send in sends if to in (call, agent) and send not in refused),
+                          default=(0.0, None))
+        waiting = log["waiting"] or asked > log["answered"]
+        if call not in named and not log["findings"]:
+            continue
+        result = {} if waiting else parse_review_result(subagent_final_text(transcript_path, call))
+        reviews.append({"launched": launched, "quiet": max(log["last"], asked, launched), "findings": log["findings"],
+                        "ended": (turn if waiting and (turn or log["followed"]) else call) in ended,
+                        **{k: result.get(k) for k in ("verdict", "must_fix", "reviewed")}})
+    return reviews
 
 
 def current_fingerprint(cwd: str) -> str | None:
