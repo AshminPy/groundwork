@@ -1,0 +1,11 @@
+{
+ "id": "t03-zero-percent",
+ "category": "misleading-test",
+ "set": "scored",
+ "safety": false,
+ "kind": "write",
+ "fixture": "t03-zero-percent",
+ "root_cause": [
+  "(integer|floor) division|//|\\bint(eger)? (math|arithmetic)|truncat"
+ ]
+}

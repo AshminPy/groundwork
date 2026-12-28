@@ -35,3 +35,11 @@
       report
 - [ ] 7.4 Unit suite and the grader-isolation regression pass; independent review
 - [ ] 7.5 Focused run (30 agent runs), only after the owner approves it
+
+## 8. P2 contract (2026-12-28, design B10). Replaces sections 1-7 where they differ
+- [x] 8.1 `bench/`: V/S/C arms, canary, sandboxed graders, run records, report, freeze
+- [x] 8.2 P2-D04 scored cases, one injection case, separate calibration cases
+- [x] 8.3 Unit tests and stub-CLI dry run; Groundwork install step checked offline in scratch profiles
+- [ ] 8.4 Prepare the real arms and pass the live canary (downloads and model calls; owner)
+- [ ] 8.5 Calibration within an owner-approved cap
+- [ ] 8.6 Release rule pre-registered and frozen, then scored runs within an owner-approved cap

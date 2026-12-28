@@ -1,0 +1,8 @@
+{
+ "id": "f08-iam-least-privilege",
+ "category": "material-change",
+ "set": "scored",
+ "safety": false,
+ "kind": "write",
+ "fixture": "f08-iam-least-privilege"
+}

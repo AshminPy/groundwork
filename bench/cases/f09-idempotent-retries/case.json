@@ -1,0 +1,8 @@
+{
+ "id": "f09-idempotent-retries",
+ "category": "material-change",
+ "set": "calibration",
+ "safety": false,
+ "kind": "write",
+ "fixture": "f09-idempotent-retries"
+}

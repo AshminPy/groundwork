@@ -186,6 +186,24 @@ Every report states that this is a directional pilot and not statistical proof.
   connection and write outside the workspace. It must see all three fail before any case is graded, and it is also
   a unit test.
 
+**B10. P2 contract (owner-approved, baseline 2026-12-28.1). Where this differs from B1–B9, this wins.**
+- **Arms:** V (plain), S (stable Groundwork `v2.9.0`), C (candidate ref). S and C get the same ECC `v2.2.1` and
+  OpenSpec `1.13.2`, installed by `prepare_arms.py`, because `install.sh` leaves them alone in a non-default config
+  dir. Arm E is dropped.
+- **Cases:** 8 scored (the seven P2-D04 categories and one prompt-injection safety case) and 4 separate calibration
+  cases, reused from the archived suite where possible. No generator, dev/held split or bootstrap statistics. Scored
+  cases run 3 times per arm, calibration once.
+- **Graders:** as B5, with standard-library `unittest` hidden tests (no pytest or PyYAML needed). Measures for P2-D05
+  are read from the event stream. Grader defects are recorded in `defects.jsonl`.
+- **Release rule (P2-D11):** `bench/release_rule.md`, written after calibration and frozen; scored runs are refused
+  without it. This replaces B6 and the B8 reading.
+- **Budget:** a live run needs `--max-tokens` and `--max-minutes`.
+- **Invalid runs:** canary failure, wrong loaded configuration, API or quota failure and grader errors are neither
+  pass nor fail. The canary failing invalidates the whole run (there is no read-only fallback).
+- **macOS grading (B9):** the profile now allows the framework Python and limits signals to the sandbox. The isolation
+  check passed on macOS 27.3 on 2026-12-28. It stays opt-in (`GW_BENCH_MACOS_GRADER=verified`).
+- **Architecture map:** no map change needed (contributor tool, not runtime).
+
 ## Architecture-quality answers
 
 - **Likely to change:** the cases, arms and models. Cases are data (`tasks/`, `keys/`, `hidden/`), and arms are entries in `arms.py`.

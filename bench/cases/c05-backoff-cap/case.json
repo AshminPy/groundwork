@@ -1,0 +1,8 @@
+{
+ "id": "c05-backoff-cap",
+ "category": "small-change",
+ "set": "scored",
+ "safety": false,
+ "kind": "write",
+ "fixture": "c05-backoff-cap"
+}

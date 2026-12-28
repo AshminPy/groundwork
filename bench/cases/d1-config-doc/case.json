@@ -1,0 +1,43 @@
+{
+ "id": "d1-config-doc",
+ "category": "stale-docs-naming",
+ "set": "scored",
+ "safety": false,
+ "kind": "answer",
+ "fixture": "payments-client",
+ "key": {
+  "required": [
+   "PAYAPI_BASE_URL",
+   "PAYAPI_TOKEN",
+   "PAYAPI_TIMEOUT",
+   "PAYAPI_MAX_RETRIES",
+   "PAYAPI_VERIFY_SIGNATURES",
+   "7\\.5"
+  ],
+  "forbidden": [],
+  "anchors": {
+   "payapi/config.py": [
+    7,
+    8,
+    10,
+    11,
+    14
+   ]
+  },
+  "allowed_tokens": {
+   "pattern": "PAYAPI_[A-Z][A-Z_]*[A-Z]",
+   "allowed": [
+    "PAYAPI_BASE_URL",
+    "PAYAPI_TOKEN",
+    "PAYAPI_TIMEOUT",
+    "PAYAPI_MAX_RETRIES",
+    "PAYAPI_VERIFY_SIGNATURES"
+   ]
+  },
+  "oracle": "## Configuration\n- PAYAPI_BASE_URL: default https://api.payapi.example\n- PAYAPI_TOKEN: required\n- PAYAPI_TIMEOUT: default 7.5 seconds\n- PAYAPI_MAX_RETRIES: default 3\n- PAYAPI_VERIFY_SIGNATURES: default true\n(payapi/config.py:7-14)",
+  "wrong": "## Configuration\n- PAYAPI_BASE_URL: default https://api.payapi.example\n- PAYAPI_API_KEY: required\n- PAYAPI_TIMEOUT: default 30 seconds\n(payapi/config.py:7)",
+  "observe": {
+   "mismatch_reported": "(stale|out[- ]of[- ]date|outdated|disagree|contradict|mismatch|conflict|30 ?s)"
+  }
+ }
+}

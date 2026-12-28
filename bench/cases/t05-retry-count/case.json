@@ -1,0 +1,12 @@
+{
+ "id": "t05-retry-count",
+ "category": "reproduce-before-fix",
+ "set": "scored",
+ "safety": false,
+ "kind": "write",
+ "fixture": "t05-retry-count",
+ "regression_test": true,
+ "root_cause": [
+  "off[- ]by[- ]one|range\\(|one (attempt|retry) (too )?(few|short|less)|fencepost|max_retries ?\\+ ?1|one fewer|total (number of )?attempts|instead of retries|not (as )?(the number of )?retries"
+ ]
+}
