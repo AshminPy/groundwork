@@ -1,7 +1,23 @@
 # Changelog
 
-## Unreleased
+## 2.9.0 — 2026-12-28
 
+**Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
+Claude Code session.
+
+- New: PR feedback in one click. `groundwork workflow start` takes all outstanding eligible feedback on one pull
+  request into one task and one native Claude session; a second request focuses or resumes it. `groundwork workflow
+  push <id> --commit <sha>` pushes only the exact commit that passed tests and an independent review, only to the
+  pull request's own repository and branch, never forced, after the native approval prompt, and reads the result
+  back. Replies are published only after the pushed head is verified on GitHub, with their own approval.
+- PR feedback runs as a dedicated mode outside the general risk process; a high-risk item stops the push at
+  `needs_decision`.
+- Review gate: a finished background review counts for the code it names, the most recent reviewer decides, a
+  follow-up reopens a review, and a MUST FIX stays until changed code is verified.
+- The new-feedback count uses the same selection rule as a start.
+- Known issues: the typed push does not update the local remote-tracking branch (decisions read live state, not that
+  ref); a saved task brief for a finished workflow is still injected at session start; the PR review gate
+  fingerprints the session's own checkout, not the PR branch (#120).
 - New, optional: the `pr-feedback` workflow (`hooks/groundwork_workflows.py`, `groundwork workflow …`,
   [docs/WORKFLOWS.md](docs/WORKFLOWS.md)). One batch of feedback on your own open PR becomes one ledger task:
   identity, repository, branch, head and items are verified just in time; one non-terminal workflow per PR; bodies
