@@ -12,7 +12,7 @@ Claude Code session.
   back. Replies are published only after the pushed head is verified on GitHub, with their own approval.
 - PR feedback runs as a dedicated mode outside the general risk process; a high-risk item stops the push at
   `needs_decision`. A pending decision also stops replies and finish when the code is unchanged, and a push whose
-  outcome is unknown blocks cancel until it is reconciled.
+  outcome is unknown blocks cancel and finish --failed until it is reconciled.
 - Review gate: a finished background review counts for the code it names, the most recent reviewer decides, a
   follow-up reopens a review, and a MUST FIX stays until changed code is verified.
 - The new-feedback count uses the same selection rule as a start.
