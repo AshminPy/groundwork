@@ -394,8 +394,86 @@ def test_stop_without_transcript_uses_telemetry() -> None:
     finish()
 
 
+def test_finished_workflow_brief() -> None:
+    print("the brief of this worktree and branch's finished workflow is not reloaded")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        home = tmp / "home"
+        home.mkdir()
+        repo = make_repo(tmp, "proj")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(home)
+        m = load(HOOK, "groundwork_brief")
+        gt = load(REPO_ROOT / "hooks" / "groundwork_tasks.py", "groundwork_tasks")
+        path = m.brief_path(str(repo))
+        root = gt.repo_root(str(repo))
+        own = {"branch": "main", "cwd": root}
+        records = {"GW-1": own, "GW-2": own, "GW-3": own, "GW-4": None, "GW-5": {**own, "branch": "other"},
+                   "GW-6": {**own, "cwd": str(tmp / "other-worktree")}}
+        for key, wf in records.items():
+            task = {"key": key, "title": "t", "state": gt.OPEN, "tier": gt.STANDARD, "created_at": 1}
+            if wf:
+                task["workflow"] = wf
+            gt.save_task(root, task)
+        gt.complete(root, "GW-1", workflow=True)
+        gt.cancel(root, "GW-2", workflow=True)
+        gt.complete(root, "GW-4")
+        gt.complete(root, "GW-5", workflow=True)
+        gt.complete(root, "GW-6", workflow=True)
+        states = [gt.load_task(root, k)["state"] for k in records]
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        check("fixture: GW-3 open, the others closed in the real ledger",
+              states == [gt.COMPLETE, gt.CANCELLED, gt.OPEN, gt.COMPLETE, gt.COMPLETE, gt.COMPLETE], str(states))
+        path.parent.mkdir(parents=True)
+
+        def start(text):
+            path.write_text(text)
+            r = run({"hook_event_name": "SessionStart", "cwd": str(repo), "session_id": "f", "source": "startup"}, home)
+            check(f"exit 0: {text[:40]!r}", r.returncode == 0, r.stderr)
+            return context(r)
+
+        def brief(goal, extra=""):
+            return f"## Goal\n{goal}\n\n## Next step\nPush it.\n{extra}"
+
+        def withheld(ctx, *keys):
+            return ("Push it." not in ctx and "was not loaded" in ctx and str(path) in ctx and "\n" not in ctx.strip()
+                    and all(k in ctx for k in keys))
+
+        def loaded(text):
+            ctx = start(text)
+            return "Push it." in ctx and "was not loaded" not in ctx
+
+        ctx = start(brief("Resolve PR feedback GW-1."))
+        check("completed workflow of this worktree and branch: one-line pointer only", withheld(ctx, "GW-1"), ctx)
+        ctx = start(brief("Resolve PR feedback GW-2."))
+        check("cancelled (or failed) workflow: one-line pointer only", withheld(ctx, "GW-2"), ctx)
+        ctx = start(brief("GW-1 then GW-2."))
+        check("every named task is such a workflow: withheld", withheld(ctx, "GW-1", "GW-2"), ctx)
+        ctx = start("## GW-1 handover\nPush it.\n")
+        check("key named only in a heading: withheld", withheld(ctx, "GW-1"), ctx)
+        check("a manual brief naming a completed non-workflow task loads", loaded(brief("Follow up on GW-4.")))
+        check("a finished workflow of another branch loads", loaded(brief("GW-5.")))
+        check("a finished workflow of another worktree loads", loaded(brief("GW-6.")))
+        check("one named task still active: loaded", loaded(brief("GW-1 done, now GW-3.")))
+        check("one named task not a workflow: loaded", loaded(brief("GW-1 and GW-4.")))
+        check("no task key: loaded", loaded(brief("Tidy the docs.")))
+        check("a key the ledger does not know: loaded", loaded(brief("GW-1 and COR-9.")))
+        check("a key only in the hook's snapshot does not count",
+              loaded(brief("Tidy the docs.", "\n## Snapshot (hook-written)\n- HEAD: abc fix GW-1\n")))
+
+        path.write_text("## Goal\nGW-1.\n\n## Decisions\n- Push it\n\n## Next step\nPush it.\n")
+        t = transcript(tmp, ["Bash"])
+        r = run({"hook_event_name": "Stop", "cwd": str(repo), "session_id": "f2", "transcript_path": str(t),
+                 "stop_hook_active": False, "last_assistant_message": "done"}, home)
+        check("Stop never asks a session to work on a withheld brief's decisions", r.stdout.strip() == "", r.stdout)
+
+        record = home / "groundwork" / "tasks" / path.parent.name / "GW-1.json"
+        record.write_text("{not json")
+        check("unreadable ledger record: loaded (fail-open)", loaded(brief("GW-1.")))
+    finish()
+
+
 if __name__ == "__main__":
-    for fn in (test_paths, test_refresh, test_round_trip_and_races, test_decision_log, test_evidence_ask, test_events, test_stop_without_transcript_uses_telemetry):
+    for fn in (test_paths, test_refresh, test_round_trip_and_races, test_decision_log, test_evidence_ask, test_events, test_stop_without_transcript_uses_telemetry, test_finished_workflow_brief):
         try:
             fn()
         except AssertionError:
