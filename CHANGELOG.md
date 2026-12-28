@@ -11,8 +11,8 @@ Claude Code session.
   pull request's own repository and branch, never forced, after the native approval prompt, and reads the result
   back. Replies are published only after the pushed head is verified on GitHub, with their own approval.
 - PR feedback runs as a dedicated mode outside the general risk process; a high-risk item stops the push at
-  `needs_decision`. A pending decision also stops replies and finish when the code is unchanged, and a push whose
-  outcome is unknown blocks cancel and finish --failed until it is reconciled.
+  `needs_decision`. A pending decision also stops replies and finish when the code is unchanged, and a reply or
+  push whose outcome is unknown blocks cancel and finish --failed until it is reconciled.
 - Review gate: a finished background review counts for the code it names, the most recent reviewer decides, a
   follow-up reopens a review, and a MUST FIX stays until changed code is verified.
 - The new-feedback count uses the same selection rule as a start.
@@ -25,8 +25,9 @@ Claude Code session.
   are printed only by `context` and never stored; replies are posted only by `publish`, deduplicated by a marker and
   reconciled before any retry. Off until configured in `groundwork/config.json`.
 - Workflow-scoped permissions: nothing changes outside a pr-feedback workflow. While one is active in the
-  repository, direct GitHub writes through `gh` (`gh pr comment|review|merge|close|ready|…`, `gh issue comment|…`,
-  `gh api` with a non-GET method, fields or `--input`, graphql mutations) are denied and `git push` asks.
+  working directory's worktree, direct GitHub writes through `gh` (`gh pr comment|review|merge|close|ready|…`,
+  `gh issue comment|…`, `gh api` with a non-GET method, fields or `--input`, graphql mutations) and every raw
+  `git push` are denied; `groundwork workflow push` asks.
   `groundwork workflow publish` always asks, with the reply count; concurrent publishes of one workflow are refused.
 
 ## 2.8.1 — 2026-12-17
