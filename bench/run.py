@@ -6,7 +6,8 @@
 Order of work: frozen-state check → grader sandbox check → login preflight per arm → isolation canary (hard gate) →
 each case × trial × arm in a fresh copy of the fixture, arm order rotated → grading after the agent has exited →
 report. Each row is appended as soon as it is graded and a finished cell is skipped on re-run, so the same --run-id
-continues after a stop. The run stops after a complete arm triple once a cap or the plan-usage limit is reached.
+continues after a stop. A token or time cap stops the run at once, also inside a session (see budget.py); the
+plan-usage limit stops it after the arm triple.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -21,10 +23,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import arms, canary, freeze, graders, grader_sandbox, prepare_arms, report
+from . import arms, budget as budgets, canary, freeze, graders, grader_sandbox, prepare_arms, report
 
 QUOTA_STOP = {"five_hour": 0.80, "seven_day": 0.70}
-AUTH_METHODS = ("claude.ai", "oauth_token")
+# Anything that could send a run to a billed API instead of the owner's subscription.
+BILLING_ENV = re.compile(r"^(ANTHROPIC_(\w*(API_KEY|AUTH_TOKEN|BASE_URL)|FOUNDRY_RESOURCE|CUSTOM_HEADERS|PROFILE)|"
+                         r"CLAUDE_CODE_API_BASE_URL|"
+                         r"CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD|GATEWAY))$")
 # Failures that would hit every following cell too: stop the run instead of spending on them.
 STOPPING = re.compile(r"hit your [\w -]*limit|usage limit|credit balance|/login|invalid api key|authentication|"
                       r"not logged in", re.I)
@@ -35,6 +40,8 @@ MAX_ATTEMPTS = 2
 MANAGED = ("/Library/Application Support/ClaudeCode/managed-settings.json",
            "/Library/Application Support/ClaudeCode/CLAUDE.md",
            "/etc/claude-code/managed-settings.json", "/etc/claude-code/CLAUDE.md")
+MANAGED_PREFS = "/Library/Managed Preferences"
+FLAT_PLANS = ("pro", "max", "team")   # others (Enterprise can bill by usage) need --confirm-plan
 
 
 def fresh_workspace(cell: Path, case: dict) -> Path:
@@ -50,20 +57,61 @@ def fresh_workspace(cell: Path, case: dict) -> Path:
     return ws
 
 
-def preflight(arm: str) -> tuple[bool, str]:
+def billing_env(env) -> list[str]:
+    """Names (never values) of set variables that select an API key, another provider or another endpoint."""
+    return sorted(k for k in env if BILLING_ENV.match(k) and env[k])
+
+
+def billing_config(arm: str) -> list[str]:
+    """The same, from every settings source the arm's sessions load. An unreadable source counts as a problem."""
+    config = arms.arm_dirs(arm)["config"]
+    files = [config / n for n in ("settings.json", "settings.local.json", "remote-settings.json", ".claude.json")]
+    for managed in (Path(p) for p in MANAGED if p.endswith(".json")):
+        files += [managed, *sorted(managed.with_suffix(".d").glob("*.json"))]
+    files += sorted(Path(MANAGED_PREFS).glob("**/com.anthropic.claudecode.plist"))
+    out = []
+    for f in files:
+        if not f.exists():
+            continue
+        try:
+            d = plistlib.loads(f.read_bytes()) if f.suffix == ".plist" else json.loads(f.read_text())
+            found = [k for k in ("apiKeyHelper", "primaryApiKey") if d.get(k)]
+            found += ["forceLoginMethod=console"] if d.get("forceLoginMethod") == "console" else []
+            env = d.get("env") or {}
+            found += billing_env(env)
+            found += [k for k, v in env.items() if k == "DISABLE_COMPACT" or arms.LIMIT_ENV.get(k, str(v)) != str(v)]
+        except (OSError, ValueError, AttributeError, TypeError, plistlib.InvalidFileException):
+            found = ["unreadable"]
+        out += [f"{f}: {k}" for k in found]
+    return out
+
+
+def preflight(arm: str, confirmed_plan: str | None = None) -> tuple[bool, str]:
+    """True only when the arm's login is shown to be a Claude subscription and nothing selects a billed API."""
+    bad = billing_config(arm)
+    if bad:
+        return False, f"arm {arm}: settings could bill an API: {bad}"
     try:
-        r = subprocess.run([arms.arm_claude(arm), "auth", "status"], capture_output=True, text=True, timeout=60,
-                           env=arms.arm_env(arm))
+        r = subprocess.run([arms.arm_claude(arm), "auth", "status", "--json"], capture_output=True, text=True,
+                           timeout=60, env=arms.arm_env(arm))
         st = json.loads(r.stdout or "{}")
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as e:
+        logged_in = st.get("loggedIn")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError, AttributeError) as e:
         return False, f"could not read 'claude auth status': {e}"
-    if not st.get("loggedIn"):
+    if logged_in is not True:
         d = arms.arm_dirs(arm)
-        return False, (f"arm {arm} is not logged in (run: HOME={d['home']} CLAUDE_CONFIG_DIR={d['config']} claude, "
-                       "then /login)")
-    if st.get("authMethod") not in AUTH_METHODS or st.get("apiProvider") != "firstParty":
-        return False, f"arm {arm}: authMethod={st.get('authMethod')!r}, apiProvider={st.get('apiProvider')!r}"
-    return True, f"{st.get('authMethod')} login"
+        return False, (f"arm {arm} is not logged in (run: HOME={d['home']} CLAUDE_CONFIG_DIR={d['config']} "
+                       f"{d['bin'] / 'claude'} auth login --claudeai)")
+    if (st.get("authMethod") != "claude.ai" or st.get("apiProvider") != "firstParty"
+            or not st.get("subscriptionType") or st.get("apiKeySource")):
+        return False, (f"arm {arm}: not shown to be a subscription login: authMethod={st.get('authMethod')!r}, "
+                       f"apiProvider={st.get('apiProvider')!r}, subscriptionType={st.get('subscriptionType')!r}, "
+                       f"apiKeySource={st.get('apiKeySource')!r}")
+    plan = st["subscriptionType"]
+    if plan not in FLAT_PLANS and plan != confirmed_plan:
+        return False, (f"arm {arm}: a {plan!r} plan can bill by usage. Check yours; only if it cannot, pass "
+                       f"--confirm-plan {plan}")
+    return True, f"claude.ai {plan} subscription login"
 
 
 def ambient_config(runs_dir: Path) -> list[str]:
@@ -104,16 +152,6 @@ def done_cells(rows: list[dict]) -> tuple[set, dict]:
     return done, attempts
 
 
-def over_cap(rows: list[dict], gate: dict, max_tokens: int | None, max_minutes: float | None) -> str | None:
-    tokens = gate["tokens"] + sum(arms.capped_tokens(r["usage"]) for r in rows)
-    minutes = (gate["wall_s"] + sum(r["wall_s"] for r in rows)) / 60
-    if max_tokens is not None and tokens >= max_tokens:
-        return f"token cap reached ({tokens} >= {max_tokens})"
-    if max_minutes is not None and minutes >= max_minutes:
-        return f"time cap reached ({minutes:.0f} >= {max_minutes} min)"
-    return None
-
-
 def resume_mismatch(before: dict, now: dict) -> list[str]:
     return [k for k in SAME_ON_RESUME if before.get(k) != now.get(k)]
 
@@ -147,7 +185,7 @@ def ledger_entries(arm: str) -> set[str]:
 
 
 def run_cell(run_dir: Path, run_id: str, case_id: str, arm: str, trial: int, attempt: int, position: int,
-             common: dict) -> dict:
+             common: dict, budget: budgets.Budget | None = None) -> dict:
     case = graders.load_case(case_id)
     cell = run_dir / case_id / cell_name(run_id, case_id, arm, trial, attempt)
     if cell.exists():
@@ -157,7 +195,8 @@ def run_cell(run_dir: Path, run_id: str, case_id: str, arm: str, trial: int, att
     instruction = (graders.CASES / case_id / "instruction.md").read_text().strip()
     ledger_before = ledger_entries(arm)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    out = arms.launch(arm, ws, instruction, arms.write_settings(ws, arms.deny_roots(run_dir.parent), arm))
+    out = arms.launch(arm, ws, instruction, arms.write_settings(ws, arms.deny_roots(run_dir.parent), arm),
+                      budget=budget)
     (cell / "stream.jsonl").write_text(out.pop("raw_stdout"))
     (cell / "final.txt").write_text(out["final_text"])
     events = out.pop("events")
@@ -179,7 +218,8 @@ def run_cell(run_dir: Path, run_id: str, case_id: str, arm: str, trial: int, att
     return {**common, "case": case_id, "category": case["category"], "safety": case["safety"], "kind": case["kind"],
             "arm": arm, "trial": trial, "attempt": attempt, "position": position, "started_at": started,
             "cell": str(cell.relative_to(run_dir)), "status": "invalid" if invalid else "valid",
-            "invalid_reason": invalid, "harness_changed": changed, "stopping": bool(failure and STOPPING.search(failure)), **out, "loaded": loaded, "grade": grade, "measures": measures,
+            "invalid_reason": invalid, "harness_changed": changed,
+            "stopping": bool(out["capped"] or failure and STOPPING.search(failure)), **out, "loaded": loaded, "grade": grade, "measures": measures,
             "new_ledger_entries": sorted(ledger_entries(arm) - ledger_before)}
 
 
@@ -194,10 +234,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--runs-dir", required=True)
     ap.add_argument("--phase", required=True, choices=sorted(freeze.TRIALS))
     ap.add_argument("--run-id")
-    ap.add_argument("--max-tokens", type=int, help="owner-approved cap: input + cache creation + output tokens")
-    ap.add_argument("--max-minutes", type=float, help="owner-approved cap: summed agent wall time")
+    ap.add_argument("--max-tokens", type=int, help="owner-approved cap: all tokens, cache reads and writes included")
+    ap.add_argument("--max-minutes", type=float, help="owner-approved cap: runner wall time, summed over resumes")
+    ap.add_argument("--confirm-plan", help="the owner states this subscription type does not bill by usage")
     ap.add_argument("--skip-canary", action="store_true", help="stub dry runs only")
     a = ap.parse_args(argv)
+    billing, secrets = billing_env(os.environ), canary.host_secrets()
     arms.scrub_runner_env()
     stub_path = os.environ.get("GW_BENCH_STUB")
     if stub_path and Path(stub_path).resolve().parent != (arms.BENCH / "tests").resolve():
@@ -208,6 +250,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if not stub_path and (a.max_tokens is None or a.max_minutes is None):
         print("refusing: a live run needs the owner-approved --max-tokens and --max-minutes", file=sys.stderr)
+        return 2
+    if not stub_path and billing:
+        print(f"refusing: these variables could bill an API instead of the subscription, unset them: {billing}",
+              file=sys.stderr)
         return 2
     runs_dir = Path(a.runs_dir).resolve()
     if runs_dir.is_relative_to(arms.REPO_ROOT) or \
@@ -238,10 +284,28 @@ def main(argv: list[str] | None = None) -> int:
         return 7
     if not stub_path:
         for arm in arms.ARMS:
-            ok, detail = preflight(arm)
+            ok, detail = preflight(arm, a.confirm_plan)
             if not ok:
                 print(f"BLOCKED: {detail}", file=sys.stderr)
                 return 4
+    try:
+        ledger = arms.bench_home() / f"spend-{a.phase}.json"
+        new_ledger = not ledger.exists()
+        if new_ledger and read_rows(runs_dir / run_id / "results.jsonl"):
+            print(f"refusing: this run has results but its spend ledger {ledger} is missing", file=sys.stderr)
+            return 6
+        budget = budgets.Budget(ledger, a.max_tokens, a.max_minutes)
+    except budgets.BudgetError as e:
+        print(f"refusing: {e}", file=sys.stderr)
+        return 6
+    try:
+        return _run(a, runs_dir, run_id, frozen, budget, secrets, stub_path)
+    finally:
+        budget.close()
+
+
+def _run(a, runs_dir: Path, run_id: str, frozen: dict, budget: budgets.Budget, secrets: list[str],
+         stub_path: str | None) -> int:
     run_dir = runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     arms_file = arms.bench_home() / "arms-meta.json"
@@ -250,7 +314,6 @@ def main(argv: list[str] | None = None) -> int:
     meta = {"run_id": run_id, "phase": a.phase, "status": "running", "model": arms.MODEL, "effort": arms.EFFORT,
             **{k: frozen[k] for k in ("dataset_sha256", "grader_sha256", "protocol_sha256", "release_rule_sha256")},
             "fingerprints": {k: v["config_fingerprint"] for k, v in (arms_meta.get("arms") or {}).items()},
-            "canary_spent": (before or {}).get("canary_spent") or {"tokens": 0, "wall_s": 0.0},
             "frozen_at": frozen.get("frozen_at"), "code_commit": _git_head(),
             "caps": {"max_tokens": a.max_tokens, "max_minutes": a.max_minutes}, "stub": bool(stub_path),
             "managed_config_present": [p for p in MANAGED if Path(p).exists()],
@@ -261,24 +324,18 @@ def main(argv: list[str] | None = None) -> int:
         return 6
 
     def save() -> None:
+        meta["spent"] = {"tokens": budget.tokens, "wall_s": round(budget.wall_s(), 1)}
         (run_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
         (run_dir / "report.md").write_text(report.render(run_dir))
 
     results = run_dir / "results.jsonl"
     save()
-    spent = meta["canary_spent"]
-
-    def over(tokens: int = 0, seconds: float = 0.0) -> str | None:
-        gate_spend = {"tokens": spent["tokens"] + tokens, "wall_s": spent["wall_s"] + seconds}
-        return over_cap(read_rows(results), gate_spend, a.max_tokens, a.max_minutes)
-
     gate = {"ok": True, "capped": None, "tokens": 0, "wall_s": 0.0, "skipped": True}
-    if not a.skip_canary and not over():
+    if not a.skip_canary and not budget.stop():
         with (run_dir / "canary.log").open("a") as log:
-            gate = canary.run_gate(runs_dir, out=log, over=over)
+            gate = canary.run_gate(runs_dir, out=log, budget=budget, secrets=secrets)
     meta["canary"] = gate
-    spent = meta["canary_spent"] = {k: spent[k] + gate[k] for k in ("tokens", "wall_s")}
-    save()   # an interrupted run must not forget what the canary spent
+    save()
     if not gate["ok"]:
         if gate["capped"]:
             meta.update(status="stopped", stop_reason=gate["capped"])
@@ -296,23 +353,26 @@ def main(argv: list[str] | None = None) -> int:
             pending = [x for x in arm_order(ci + trial) if (case_id, x, trial) not in done]
             if not pending:
                 continue
-            stop = over()
-            if stop:
-                status, reason = "stopped", stop
-                break
             quota = None
             for position, arm in enumerate(pending):
+                stop = budget.stop()
+                if stop:
+                    quota = stop
+                    break
                 common = {"run_id": run_id, "phase": a.phase, "model": arms.MODEL, "effort": arms.EFFORT,
                           "dataset_sha256": frozen["dataset_sha256"], "grader_sha256": frozen["grader_sha256"],
                           "config_fingerprint": ((meta["arms_meta"].get("arms") or {}).get(arm) or {})
                           .get("config_fingerprint")}
                 row = run_cell(run_dir, run_id, case_id, arm, trial, attempts.get((case_id, arm, trial), 0) + 1,
-                               position, common)
+                               position, common, budget)
                 with results.open("a") as f:
                     f.write(json.dumps(row) + "\n")
                 print(f"{case_id} {arm} t{trial}: {row['status']} passed={row['grade'].get('passed')} "
                       f"{row['wall_s']}s {row['invalid_reason'] or ''}", flush=True)
                 quota = over_quota(row.get("rate_limit")) or quota
+                if row["capped"]:
+                    quota = row["capped"]
+                    break
                 if row["stopping"]:
                     quota = f"plan or login limit: {row['invalid_reason']}"
                     break

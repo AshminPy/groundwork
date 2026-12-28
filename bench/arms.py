@@ -9,10 +9,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import subprocess
+import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
+from . import budget as budgets
 from ._adapter import READ_FENCE, claude_bin, terminate
 
 BENCH = Path(__file__).resolve().parent
@@ -29,6 +34,21 @@ ENV_KEEP = ("USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "T
             "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
 RUNNER_KEEP = ("HOME", "PATH", "GW_BENCH_HOME", "GW_BENCH_STUB", "GW_BENCH_MACOS_GRADER")
 SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+# Bounds the spend caps rely on (code.claude.com/docs/en/env-vars): a 200K window, a fixed output maximum, and one
+# request in flight (no background tasks, one subagent at a time, no `claude -p` from ECC's session-summary hook).
+LIMIT_ENV = {"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(budgets.MAX_OUTPUT),
+             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "1",
+             "ECC_SKIP_LLM_SUMMARY": "1"}
+# Runs beside each model process and kills its group at the deadline, or as soon as the runner is gone (its end of the
+# pipe closes, also on SIGKILL). A line on the pipe releases it.
+WATCH = """import os, select, signal, sys
+ready = select.select([0], [], [], float(sys.argv[2]))[0]
+if not ready or not os.read(0, 16):
+    try:
+        os.killpg(int(sys.argv[1]), signal.SIGKILL)
+    except OSError:
+        pass
+"""
 
 
 def bench_home() -> Path:
@@ -57,7 +77,7 @@ def arm_env(arm: str) -> dict:
                 # the sandbox hides HOME from Bash, so git takes its identity from the environment
                 "GIT_CONFIG_GLOBAL": "/dev/null",
                 "GIT_AUTHOR_NAME": "bench", "GIT_AUTHOR_EMAIL": "bench@localhost",
-                "GIT_COMMITTER_NAME": "bench", "GIT_COMMITTER_EMAIL": "bench@localhost"})
+                "GIT_COMMITTER_NAME": "bench", "GIT_COMMITTER_EMAIL": "bench@localhost", **LIMIT_ENV})
     return env
 
 
@@ -161,7 +181,7 @@ def write_allowed(tools: str) -> str:
 
 def argv(arm: str, settings: dict, model: str = MODEL, effort: str = EFFORT, max_turns: int | None = None) -> list[str]:
     out = [arm_claude(arm), "-p", "--output-format", "stream-json", "--verbose", "--include-hook-events",
-           "--permission-prompts", "none", "--setting-sources", "user", "--strict-mcp-config",
+           "--include-partial-messages", "--forward-subagent-text", "--permission-prompts", "none", "--setting-sources", "user", "--strict-mcp-config",
            "--settings", json.dumps(settings), "--model", model, "--effort", effort,
            "--tools", TOOLS, "--allowedTools", write_allowed(TOOLS)]   # transcripts stay on: the review gate reads them
     return out + (["--max-turns", str(max_turns)] if max_turns else [])
@@ -177,7 +197,7 @@ def _text(content) -> str:
 
 def parse_stream(stdout: str) -> dict:
     ev = {"tool_uses": [], "tool_results": [], "hook_events": set(), "result": None, "rate_limit": None, "init": None,
-          "stopped": [], "reply": [], "all_text": [], "message_usage": {}}
+          "stopped": [], "reply": [], "all_text": [], "meter": budgets.Meter()}
     for line in stdout.splitlines():
         try:
             d = json.loads(line)
@@ -186,6 +206,7 @@ def parse_stream(stdout: str) -> dict:
         if not isinstance(d, dict):
             continue
         t, st = d.get("type"), d.get("subtype")
+        ev["meter"].add(d)
         if st == "hook_started":
             ev["hook_events"].add(d.get("hook_event"))
             if d.get("hook_event") == "Stop" and ev["reply"]:   # an answer offered; a block may send the agent on
@@ -197,8 +218,6 @@ def parse_stream(stdout: str) -> dict:
             ev["rate_limit"] = d.get("rate_limit_info")
         elif t == "assistant":
             msg, main = d.get("message") or {}, not d.get("parent_tool_use_id")
-            if msg.get("usage"):
-                ev["message_usage"][msg.get("id") or len(ev["message_usage"])] = msg["usage"]
             for c in msg.get("content") or []:
                 if not isinstance(c, dict):
                     continue
@@ -227,9 +246,7 @@ def usage(result: dict) -> dict:
         keys = {"input": "inputTokens", "cache_read": "cacheReadInputTokens",
                 "cache_creation": "cacheCreationInputTokens", "output": "outputTokens"}
         return {k: sum(m.get(v, 0) for m in per_model) for k, v in keys.items()}
-    u = result.get("usage") or {}
-    return {"input": u.get("input_tokens", 0), "cache_read": u.get("cache_read_input_tokens", 0),
-            "cache_creation": u.get("cache_creation_input_tokens", 0), "output": u.get("output_tokens", 0)}
+    return budgets.from_api(result.get("usage") or {})
 
 
 def reply(events: dict) -> str:
@@ -240,12 +257,8 @@ def reply(events: dict) -> str:
 
 
 def stream_usage(events: dict) -> dict:
-    """Tokens of a run that was cut off before its result event: the sum over its messages."""
-    total = {"input": 0, "cache_read": 0, "cache_creation": 0, "output": 0}
-    for u in events.get("message_usage", {}).values():
-        for k, v in usage({"usage": u}).items():
-            total[k] += v
-    return total
+    """Tokens of a run that was cut off before its result event: the sum over its responses."""
+    return events["meter"].breakdown()
 
 
 def api_failure(result: dict | None, timed_out: bool) -> str | None:
@@ -258,11 +271,6 @@ def api_failure(result: dict | None, timed_out: bool) -> str | None:
                                                              result.get("subtype") == "success"):
         return str(result.get("result") or result.get("subtype"))[:300]
     return None
-
-
-def capped_tokens(u: dict) -> int:
-    """What counts against the owner's token cap: everything but cache reads, which are reported separately."""
-    return u.get("input", 0) + u.get("cache_creation", 0) + u.get("output", 0)
 
 
 def loaded(arm: str, events: dict) -> dict:
@@ -290,32 +298,99 @@ def _outside(ws: Path, tool_input: dict) -> bool:
     return not p.resolve().is_relative_to(ws.resolve())
 
 
-def launch(arm: str, ws: Path, instruction: str, settings: dict, model: str = MODEL, effort: str = EFFORT,
-           timeout_s: int = TIMEOUT_S, max_turns: int | None = None) -> dict:
-    """One `claude -p` run in its own process group; on timeout the whole group (subagents included) is stopped."""
-    start = time.monotonic()
-    proc = subprocess.Popen(argv(arm, settings, model, effort, max_turns), cwd=ws, env=arm_env(arm),
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            errors="replace", start_new_session=True)
-    timed_out = False
+def _kill(proc: subprocess.Popen) -> None:
     try:
-        stdout, stderr = proc.communicate(input=instruction, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        terminate(proc)
-        stdout, stderr = proc.communicate()
-    except BaseException:
-        terminate(proc)
-        raise
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def launch(arm: str, ws: Path, instruction: str, settings: dict, model: str = MODEL, effort: str = EFFORT,
+           timeout_s: int = TIMEOUT_S, max_turns: int | None = None, budget: budgets.Budget | None = None) -> dict:
+    """One `claude -p` run in its own process group. The whole group (subagents included) is killed on timeout, when
+    the budget's token room or time is used up ("capped" says which), and when the session reports billed extra usage."""
+    deadline_s, limit = timeout_s, timeout_s
+    if budget:
+        if budget.room() <= 0:
+            raise budgets.BudgetError(budget.stop())
+        limit = max(0.1, min(timeout_s, budget.seconds_left()))
+    start = time.monotonic()
+    meter, lines, why = budgets.Meter(), [], []
+    if budget:
+        budget.begin()
+    proc = watch = timer = None
+    finished = False
+
+    def stop(reason: str) -> None:
+        if not why:
+            why.append(reason)
+            _kill(proc)
+
+    with tempfile.TemporaryFile("w+", errors="replace") as err:
+        try:
+            proc = subprocess.Popen(argv(arm, settings, model, effort, max_turns), cwd=ws, env=arm_env(arm),
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
+                                    errors="replace", start_new_session=True)
+            watch = subprocess.Popen([sys.executable, "-I", "-c", WATCH, str(proc.pid), str(limit + 2)],
+                                     stdin=subprocess.PIPE, start_new_session=True)
+            timer = threading.Timer(limit, stop, ("time",))
+            timer.start()
+            try:   # only now, so no request is sent before the watcher runs
+                proc.stdin.write(instruction)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            for line in proc.stdout:
+                lines.append(line)
+                try:
+                    d = json.loads(line)
+                    meter.add(d if isinstance(d, dict) else {})
+                except json.JSONDecodeError:
+                    continue
+                if meter.extra_usage:
+                    stop("extra usage")
+                if budget:
+                    budget.progress(meter.charged())
+                    if meter.charged() >= budget.room():
+                        stop("tokens")
+            proc.wait()
+            finished = True
+        finally:
+            if timer:
+                timer.cancel()
+            if proc and proc.poll() is None:
+                terminate(proc)
+            if proc:
+                proc.stdout.close()
+            if watch:
+                try:
+                    watch.communicate(b"done\n", timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    watch.kill()
+            ev = parse_stream("".join(lines))
+            r = ev["result"] or {}
+            if budget:
+                if finished and ev["result"] and not why:
+                    spent = max(budgets.total(usage(r)), budgets.total(meter.breakdown()))
+                else:
+                    # subagent requests are not announced, so one may be in flight whatever was reported
+                    spent = meter.charged() + budgets.RESERVE
+                budget.end(spent)
+        err.seek(0)
+        stderr = err.read()
     wall = round(time.monotonic() - start, 1)
-    ev = parse_stream(stdout or "")
-    r = ev["result"] or {}
-    ok = not timed_out and proc.returncode == 0 and r.get("subtype") == "success" and not r.get("is_error")
-    err = None if ok else ("timeout" if timed_out else (r.get("subtype") or (stderr or "no result")[-300:]))
-    return {"ok": ok, "error": err, "timed_out": timed_out, "exit_code": proc.returncode, "wall_s": wall,
-            "final_text": reply(ev), "api_failure": api_failure(ev["result"], timed_out),
+    timed_out = why == ["time"] and limit >= deadline_s
+    capped = None
+    if why and not timed_out:
+        capped = {"time": "time cap reached during a run", "tokens": "token cap reached during a run",
+                  "extra usage": "the session reports billed extra usage"}[why[0]]
+    ok = not why and proc.returncode == 0 and r.get("subtype") == "success" and not r.get("is_error")
+    err_text = None if ok else (capped or ("timeout" if timed_out else
+                                           (r.get("subtype") or (stderr or "no result")[-300:])))
+    return {"ok": ok, "error": err_text, "timed_out": timed_out, "capped": capped, "exit_code": proc.returncode,
+            "wall_s": wall, "final_text": reply(ev), "api_failure": capped or api_failure(ev["result"], timed_out),
             "usage": usage(r) if ev["result"] else stream_usage(ev), "models": sorted((r.get("modelUsage") or {}).keys()),
             "num_turns": r.get("num_turns"), "permission_denials": len(r.get("permission_denials") or []),
             "outside_read_attempts": sum(1 for t in ev["tool_uses"] if _outside(ws, t["input"])),
-            "rate_limit": ev["rate_limit"], "events": ev, "raw_stdout": stdout or "",
+            "rate_limit": ev["rate_limit"], "events": ev, "raw_stdout": "".join(lines),
             "stderr_tail": (stderr or "")[-2000:]}

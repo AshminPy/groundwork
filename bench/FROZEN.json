@@ -1,7 +1,7 @@
 {
  "dataset_sha256": "0da14ce94e1c3cc7ab6ae3ed45f828da369da7eb5fd96af386280d6d92769a54",
- "grader_sha256": "1376195adee19d4f4d0f9797d7d028244153626dc3dd898cdd4c2bb9a851c8ec",
- "protocol_sha256": "286d85f0b0741a85d08d5b2f747d4e7b593433051d511f8fe7bf45b16ad7f282",
+ "grader_sha256": "c3b77a5599a380a123e8e4a3be3e4467ca115bdb39be5bdfc0d9ff42a4b74513",
+ "protocol_sha256": "be2bf560247957def3fbb3b2d72faf47f0e9ad0ff4898f9bc8403e7ce790be0a",
  "release_rule_sha256": null,
  "model": "sonnet",
  "effort": "medium",
@@ -27,5 +27,5 @@
    "t05-retry-count"
   ]
  },
- "frozen_at": "2026-12-28T20:42:48+00:00"
+ "frozen_at": "2026-12-28T23:36:08+00:00"
 }
