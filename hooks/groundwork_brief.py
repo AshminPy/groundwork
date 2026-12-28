@@ -31,6 +31,8 @@ Events:
                file:line, ask once per session to add one. Never when `stop_hook_active`.
   SessionStart load the current branch's brief as context (startup, resume, clear and compact),
                Next step first, then the latest decision-log entries, capped, labelled as data to verify.
+               A brief whose named task keys are all closed in the task ledger is not loaded, and Stop does not
+               ask for evidence on it.
 
 Fail-open: any error means no output and exit 0. GROUNDWORK_BRIEF=off disables it.
 """
@@ -110,6 +112,12 @@ def repo_key(root: str) -> str:
 
 
 def brief_path(cwd: str) -> Path | None:
+    located = brief_location(cwd)
+    return located[1] if located else None
+
+
+def brief_location(cwd: str) -> tuple[str, Path] | None:
+    """(repository root, brief path of the current branch)."""
     root = git(cwd, "rev-parse", "--show-toplevel") if cwd else None
     if not root:
         return None
@@ -120,7 +128,7 @@ def brief_path(cwd: str) -> Path | None:
     # long names with one prefix, would share a file and load each other's brief — review finding).
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip("-.")[:80] or "branch"
     digest = hashlib.sha256(branch.encode("utf-8")).hexdigest()[:8]
-    return config_dir() / "groundwork" / "briefs" / repo_key(root) / f"{name}-{digest}.md"
+    return root, config_dir() / "groundwork" / "briefs" / repo_key(root) / f"{name}-{digest}.md"
 
 
 def sections(text: str) -> list:
@@ -139,6 +147,19 @@ def _body_text(body: str) -> str:
 
 def judgment_filled(text: str) -> bool:
     return any(_body_text(body) for head, body in sections(text) if not SNAPSHOT_TITLE.match(head))
+
+
+def about_finished_tasks(root: str, text: str) -> bool:
+    """True when the brief names task keys and the task ledger shows every one of them closed. A key with no
+    readable record counts as not closed: the brief is advisory, so a ledger problem must not drop it silently."""
+    try:
+        from groundwork_tasks import find_keys, is_open, load_task
+    except Exception:
+        return False
+    written = "\n".join(f"{head}\n{_body_text(body)}" for head, body in sections(clean(text))
+                        if not SNAPSHOT_TITLE.match(head))
+    tasks = [load_task(root, key) for key in find_keys(written)]
+    return bool(tasks) and all(task is not None and not is_open(task) for task in tasks)
 
 
 def refresh_snapshot(text: str, facts: list) -> str:
@@ -350,6 +371,9 @@ def on_stop(data: dict) -> None:
     if judgment_filled(text):
         missing = missing_evidence(text)
         if missing and not asked_marker(session_id, "evidence").exists():
+            located = brief_location(cwd)
+            if located and about_finished_tasks(located[0], text):
+                return
             mark_asked(session_id, "evidence")
             listed = "; ".join(m[:160] for m in missing[:5])
             print(json.dumps({"decision": "block", "reason": (
@@ -401,10 +425,13 @@ def render_context(path: Path, text: str) -> str:
 
 
 def on_session_start(data: dict) -> None:
-    path = brief_path(str(data.get("cwd") or ""))
-    if path is None or not path.is_file():
+    located = brief_location(str(data.get("cwd") or ""))
+    if located is None or not located[1].is_file():
         return
+    root, path = located
     text = path.read_text(encoding="utf-8", errors="replace")[:50_000]
+    if about_finished_tasks(root, text):
+        return
     ctx = render_context(path, text)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
 

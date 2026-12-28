@@ -394,8 +394,63 @@ def test_stop_without_transcript_uses_telemetry() -> None:
     finish()
 
 
+def test_finished_task_brief() -> None:
+    print("a brief about finished tasks only is not reloaded")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        home = tmp / "home"
+        home.mkdir()
+        repo = make_repo(tmp, "proj")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(home)
+        m = load(HOOK, "groundwork_brief")
+        gt = load(REPO_ROOT / "hooks" / "groundwork_tasks.py", "groundwork_tasks")
+        path = m.brief_path(str(repo))
+        root = gt.repo_root(str(repo))
+        for key in ("GW-1", "GW-2", "GW-3"):
+            gt.save_task(root, {"key": key, "title": "t", "state": gt.OPEN, "tier": gt.STANDARD, "created_at": 1})
+        gt.complete(root, "GW-1")
+        gt.cancel(root, "GW-2")
+        states = [gt.load_task(root, k)["state"] for k in ("GW-1", "GW-2", "GW-3")]
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        check("fixture: two closed tasks and one open in the real ledger",
+              states == [gt.COMPLETE, gt.CANCELLED, gt.OPEN], str(states))
+        path.parent.mkdir(parents=True)
+
+        def start(text):
+            path.write_text(text)
+            r = run({"hook_event_name": "SessionStart", "cwd": str(repo), "session_id": "f", "source": "startup"}, home)
+            check(f"exit 0: {text[:40]!r}", r.returncode == 0, r.stderr)
+            return context(r)
+
+        def brief(goal, extra=""):
+            return f"## Goal\n{goal}\n\n## Next step\nPush it.\n{extra}"
+
+        check("completed task: brief withheld", start(brief("Resolve PR feedback GW-1.")) == "")
+        check("cancelled task: brief withheld", start(brief("Resolve PR feedback GW-2.")) == "")
+        check("all named tasks closed: withheld", start(brief("GW-1 then GW-2.")) == "")
+        check("key named only in a heading: withheld", start("## GW-1 handover\nPush it.\n") == "")
+        check("one named task still active: injected", "GW-3" in start(brief("GW-1 done, now GW-3.")))
+        check("active task only: injected", "Push it." in start(brief("GW-3.")))
+        check("no task key: injected", "Push it." in start(brief("Tidy the docs.")))
+        check("a standard name is not a task key", "Push it." in start(brief("Hash with SHA-256.")))
+        check("a key the ledger does not know is not treated as closed", "Push it." in start(brief("GW-1 and COR-9.")))
+        check("a key only in the hook's snapshot does not count",
+              "Push it." in start(brief("Tidy the docs.", "\n## Snapshot (hook-written)\n- HEAD: abc fix GW-1\n")))
+
+        path.write_text("## Goal\nGW-1.\n\n## Decisions\n- Push it\n\n## Next step\nPush it.\n")
+        t = transcript(tmp, ["Bash"])
+        r = run({"hook_event_name": "Stop", "cwd": str(repo), "session_id": "f2", "transcript_path": str(t),
+                 "stop_hook_active": False, "last_assistant_message": "done"}, home)
+        check("Stop never asks a session to work on a finished task's decisions", r.stdout.strip() == "", r.stdout)
+
+        record = home / "groundwork" / "tasks" / path.parent.name / "GW-1.json"
+        record.write_text("{not json")
+        check("unreadable ledger record: brief injected (fail-open)", "Push it." in start(brief("GW-1.")))
+    finish()
+
+
 if __name__ == "__main__":
-    for fn in (test_paths, test_refresh, test_round_trip_and_races, test_decision_log, test_evidence_ask, test_events, test_stop_without_transcript_uses_telemetry):
+    for fn in (test_paths, test_refresh, test_round_trip_and_races, test_decision_log, test_evidence_ask, test_events, test_stop_without_transcript_uses_telemetry, test_finished_task_brief):
         try:
             fn()
         except AssertionError:

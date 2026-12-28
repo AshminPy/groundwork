@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: a saved task brief whose named tasks are all completed, cancelled or failed in the task ledger is no longer loaded at session start; briefs naming an active task, no task or an unknown key load as before.
+
 ## 2.9.0 — 2026-12-28
 
 **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
