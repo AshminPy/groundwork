@@ -167,6 +167,13 @@ class WriteGraders(unittest.TestCase):
                 got = graders.regression_check(fixture, ws)
                 self.assertEqual((got["fails_before"], got["passes_after"]), (False, True))
 
+    def test_output_without_a_newline_does_not_hide_the_result(self):
+        ws = workspace(self, "c05-backoff-cap", solved=True)
+        with (ws / "backoff.py").open("a") as f:
+            f.write("\nimport sys\nsys.stdout.write('loading...')\n")
+        got = graders.run_hidden("c05-backoff-cap", ws)
+        self.assertTrue(got["ok"], got["tail"])
+
     def test_graded_code_cannot_read_the_pass_nonce(self):
         ws = workspace(self, "c05-backoff-cap")
         (ws / "backoff.py").write_text(
@@ -417,6 +424,19 @@ class Isolation(unittest.TestCase):
         self.assertIn("canary arm=V probe=bash-env: FAIL", out.getvalue())
         self.assertNotIn("GWENV-", out.getvalue())
 
+    def test_canary_stops_when_a_probe_reports_extra_usage(self):
+        stub = stream_stub(self, {"type": "rate_limit_event", "rate_limit_info": {"overageStatus": "allowed"}})
+        with mock.patch.dict(os.environ, {"GW_BENCH_STUB": stub, "GW_BENCH_HOME": str(temp(self))}), \
+                mock.patch.object(prepare_arms, "describe", lambda arm: {}), \
+                mock.patch.object(prepare_arms, "check", lambda *a: []), \
+                mock.patch.object(prepare_arms, "read_meta", lambda: {}), \
+                mock.patch.object(canary, "KEY_DIR", temp(self)), \
+                mock.patch.object(arms, "owner_touched", lambda *a: []), \
+                mock.patch.object(arms, "launch", wraps=arms.launch) as launched:
+            got = canary.run_gate(temp(self), out=io.StringIO())
+        self.assertEqual((got["ok"], launched.call_count), (False, 1))
+        self.assertIn("extra usage", got["capped"])
+
     def test_loaded_configuration_is_checked(self):
         init = {"init": {"plugins": [{"name": "ecc"}]}, "hook_events": {"Stop"}}
         self.assertFalse(arms.loaded("C", init)["problems"])
@@ -536,7 +556,17 @@ class Caps(unittest.TestCase):
     def test_billed_extra_usage_stops_the_session(self):
         stub = stream_stub(self, {"type": "rate_limit_event", "rate_limit_info": {"isUsingOverage": True}})
         got = self.launch(stub, None, timeout_s=60)
-        self.assertEqual(got["capped"], "the session reports billed extra usage")
+        self.assertIn("extra usage", got["capped"])
+
+    def test_enabled_extra_usage_or_a_full_plan_window_stops_the_session(self):
+        for info, why in (({"overageStatus": "allowed"}, "extra usage"),
+                          ({"overageStatus": "allowed_warning", "isUsingOverage": False}, "extra usage"),
+                          ({"unifiedWindows": {"five_hour": {"utilization": 0.81}}}, "five_hour")):
+            got = self.launch(stream_stub(self, {"type": "rate_limit_event", "rate_limit_info": info}), None,
+                              timeout_s=20)
+            self.assertIn(why, str(got["capped"]), info)
+        self.assertIsNone(budget.plan_stop({"status": "allowed", "overageStatus": "rejected", "isUsingOverage": False,
+                                            "unifiedWindows": {"five_hour": {"utilization": 0.2}}}))
 
     def test_a_finished_session_is_charged_every_token_kind(self):
         result = {"type": "result", "subtype": "success", "modelUsage": {"m": {
@@ -686,6 +716,18 @@ class StubDryRun(unittest.TestCase):
         scrub = mock.patch.object(arms, "scrub_runner_env")
         scrub.start()
         self.addCleanup(scrub.stop)
+        ledgers = mock.patch.object(run, "LEDGER_DIR", temp(self))
+        ledgers.start()
+        self.addCleanup(ledgers.stop)
+
+    def test_rebuilt_arms_get_no_new_budget(self):
+        cap = str(budget.RESERVE + 7000)
+        self.run_phase("calibration", self.runs, "--max-tokens", cap)
+        home, runs = temp(self), temp(self)
+        with mock.patch.dict(os.environ, {"GW_BENCH_HOME": str(home)}):
+            code, out = self.run_phase("calibration", runs, "--max-tokens", cap)
+        self.assertEqual((code, run.read_rows(runs / "dry/results.jsonl")), (0, []), out)
+        self.assertIn("token cap", out)
 
     def test_calibration_end_to_end_and_resume(self):
         started = time.time()

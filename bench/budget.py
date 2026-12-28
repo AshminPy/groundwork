@@ -22,6 +22,8 @@ CONTEXT_WINDOW = 200_000   # arm_env turns the 1M window off
 MAX_OUTPUT = 16_000        # arm_env sets CLAUDE_CODE_MAX_OUTPUT_TOKENS to this
 RESERVE = CONTEXT_WINDOW + MAX_OUTPUT
 BEAT_S = 2.0
+QUOTA_STOP = {"five_hour": 0.80, "seven_day": 0.70}
+BILLED_OVERAGE = ("allowed", "allowed_warning")   # the account would pay for usage beyond the plan
 
 
 class BudgetError(RuntimeError):
@@ -30,6 +32,24 @@ class BudgetError(RuntimeError):
 
 def total(usage: dict) -> int:
     return sum(usage.get(k, 0) for k in KINDS)
+
+
+def over_quota(rate_limit: dict | None) -> str | None:
+    windows = (rate_limit or {}).get("unifiedWindows") or {}
+    for name, limit in QUOTA_STOP.items():
+        used = (windows.get(name) or {}).get("utilization")
+        if used is not None and used >= limit:
+            return f"{name} utilisation {used:.2f} >= {limit}"
+    return None
+
+
+def plan_stop(rate_limit: dict | None) -> str | None:
+    """Why a rate-limit report ends the session."""
+    info = rate_limit or {}
+    if info.get("isUsingOverage") or info.get("overageStatus") in BILLED_OVERAGE:
+        return "extra usage (billed) is enabled or in use: turn it off in the account settings"
+    over = over_quota(info)
+    return f"plan usage limit: {over}" if over else None
 
 
 def from_api(u: dict) -> dict:
@@ -44,7 +64,7 @@ class Meter:
     def __init__(self) -> None:
         self.responses: dict = {}
         self.current: dict = {}   # parent tool use id -> the response being streamed
-        self.extra_usage = False
+        self.plan_stop: str | None = None
 
     def _merge(self, key, usage: dict | None, final: bool = False) -> None:
         if key is None or not usage:
@@ -68,7 +88,7 @@ class Meter:
             m = d.get("message") or {}
             self._merge(m.get("id") or len(self.responses), m.get("usage"))
         elif kind == "rate_limit_event":
-            self.extra_usage = self.extra_usage or bool((d.get("rate_limit_info") or {}).get("isUsingOverage"))
+            self.plan_stop = self.plan_stop or plan_stop(d.get("rate_limit_info"))
 
     def breakdown(self) -> dict:
         """As reported."""

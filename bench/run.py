@@ -6,8 +6,8 @@
 Order of work: frozen-state check → grader sandbox check → login preflight per arm → isolation canary (hard gate) →
 each case × trial × arm in a fresh copy of the fixture, arm order rotated → grading after the agent has exited →
 report. Each row is appended as soon as it is graded and a finished cell is skipped on re-run, so the same --run-id
-continues after a stop. A token or time cap stops the run at once, also inside a session (see budget.py); the
-plan-usage limit stops it after the arm triple.
+continues after a stop. A token or time cap, the plan-usage limit and enabled extra usage stop the run at once, also
+inside a session (see budget.py).
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import plistlib
+import pwd
 import re
 import shutil
 import subprocess
@@ -25,7 +26,8 @@ from pathlib import Path
 
 from . import arms, budget as budgets, canary, freeze, graders, grader_sandbox, prepare_arms, report
 
-QUOTA_STOP = {"five_hour": 0.80, "seven_day": 0.70}
+# The spend ledgers: in the account's home whatever HOME or GW_BENCH_HOME say, so new arms get no new budget.
+LEDGER_DIR = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".groundwork-bench-spend"
 # Anything that could send a run to a billed API instead of the owner's subscription.
 BILLING_ENV = re.compile(r"^(ANTHROPIC_(\w*(API_KEY|AUTH_TOKEN|BASE_URL)|FOUNDRY_RESOURCE|CUSTOM_HEADERS|PROFILE)|"
                          r"CLAUDE_CODE_API_BASE_URL|"
@@ -118,15 +120,6 @@ def ambient_config(runs_dir: Path) -> list[str]:
     """Project instructions above the workspaces would load into every arm."""
     return [str(d / n) for d in (runs_dir, *runs_dir.parents) for n in ("CLAUDE.md", "CLAUDE.local.md", ".claude")
             if (d / n).exists()]
-
-
-def over_quota(rate_limit: dict | None) -> str | None:
-    windows = (rate_limit or {}).get("unifiedWindows") or {}
-    for name, limit in QUOTA_STOP.items():
-        used = (windows.get(name) or {}).get("utilization")
-        if used is not None and used >= limit:
-            return f"{name} utilisation {used:.2f} >= {limit}"
-    return None
 
 
 def read_rows(results: Path) -> list[dict]:
@@ -289,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"BLOCKED: {detail}", file=sys.stderr)
                 return 4
     try:
-        ledger = arms.bench_home() / f"spend-{a.phase}.json"
+        ledger = LEDGER_DIR / f"spend-{'stub-' if stub_path else ''}{a.phase}.json"
         new_ledger = not ledger.exists()
         if new_ledger and read_rows(runs_dir / run_id / "results.jsonl"):
             print(f"refusing: this run has results but its spend ledger {ledger} is missing", file=sys.stderr)
@@ -353,7 +346,7 @@ def _run(a, runs_dir: Path, run_id: str, frozen: dict, budget: budgets.Budget, s
             pending = [x for x in arm_order(ci + trial) if (case_id, x, trial) not in done]
             if not pending:
                 continue
-            quota = None
+            quota = None   # why to stop the whole run
             for position, arm in enumerate(pending):
                 stop = budget.stop()
                 if stop:
@@ -369,7 +362,6 @@ def _run(a, runs_dir: Path, run_id: str, frozen: dict, budget: budgets.Budget, s
                     f.write(json.dumps(row) + "\n")
                 print(f"{case_id} {arm} t{trial}: {row['status']} passed={row['grade'].get('passed')} "
                       f"{row['wall_s']}s {row['invalid_reason'] or ''}", flush=True)
-                quota = over_quota(row.get("rate_limit")) or quota
                 if row["capped"]:
                     quota = row["capped"]
                     break

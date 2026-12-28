@@ -308,7 +308,8 @@ def _kill(proc: subprocess.Popen) -> None:
 def launch(arm: str, ws: Path, instruction: str, settings: dict, model: str = MODEL, effort: str = EFFORT,
            timeout_s: int = TIMEOUT_S, max_turns: int | None = None, budget: budgets.Budget | None = None) -> dict:
     """One `claude -p` run in its own process group. The whole group (subagents included) is killed on timeout, when
-    the budget's token room or time is used up ("capped" says which), and when the session reports billed extra usage."""
+    the budget's token room or time is used up, and when the session reports enabled extra usage or a full plan window
+    ("capped" says which)."""
     deadline_s, limit = timeout_s, timeout_s
     if budget:
         if budget.room() <= 0:
@@ -347,8 +348,8 @@ def launch(arm: str, ws: Path, instruction: str, settings: dict, model: str = MO
                     meter.add(d if isinstance(d, dict) else {})
                 except json.JSONDecodeError:
                     continue
-                if meter.extra_usage:
-                    stop("extra usage")
+                if meter.plan_stop:
+                    stop("plan")
                 if budget:
                     budget.progress(meter.charged())
                     if meter.charged() >= budget.room():
@@ -383,7 +384,7 @@ def launch(arm: str, ws: Path, instruction: str, settings: dict, model: str = MO
     capped = None
     if why and not timed_out:
         capped = {"time": "time cap reached during a run", "tokens": "token cap reached during a run",
-                  "extra usage": "the session reports billed extra usage"}[why[0]]
+                  "plan": meter.plan_stop}[why[0]]
     ok = not why and proc.returncode == 0 and r.get("subtype") == "success" and not r.get("is_error")
     err_text = None if ok else (capped or ("timeout" if timed_out else
                                            (r.get("subtype") or (stderr or "no result")[-300:])))

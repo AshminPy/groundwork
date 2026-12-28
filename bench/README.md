@@ -110,6 +110,10 @@ Limits, stated rather than guessed around:
 
 ### Login and billing
 
+**Before a live run, turn extra usage off in the account's settings on claude.ai.** The harness stops when a session
+reports it, but the CLI reports it only in answer to a request, so that first request (and any already in flight) can
+be billed if extra usage is left on. The same holds for the plan-usage windows.
+
 A live run is refused when the shell sets an API key, auth token, base URL or Bedrock/Vertex/Foundry switch (this
 includes a shell inside a Claude desktop session), when a settings source holds `apiKeyHelper` or such a variable, or
 when an arm's `claude auth status` is not a claude.ai subscription login. A plan other than Pro, Max or Team can bill
@@ -120,12 +124,13 @@ by usage, which cannot be seen here: the run is refused unless you checked and p
 - Scored runs are refused until `release_rule.md` exists and is frozen, and only one scored run per runs dir.
 - `--max-tokens` counts every token kind (input, cache read, cache creation, output), canary included.
   `--max-minutes` counts runner wall time, grading included. Both are summed over resumes in
-  `$GW_BENCH_HOME/spend-<phase>.json`; delete that file only to start a newly approved budget.
+  `~/.groundwork-bench-spend/spend-<phase>.json` (stub runs: `spend-stub-<phase>.json`), which rebuilding the arms or
+  changing `GW_BENCH_HOME` does not move; delete that file only to start a newly approved budget.
 - Both caps stop a running session: its process group is killed. A watcher process does the same when the runner dies.
   The CLI reports usage only after a request is sent, so 216,000 tokens (200K window + 16K output) are held back: a
   cap must exceed that, and up to that much of it stays unused. A stop can leave a case's V/S/C triple incomplete.
-- 80% of the five-hour window (70% weekly) stops the run after the triple; a plan or login limit, or a session that
-  reports billed extra usage, stops it at once.
+- 80% of the five-hour window (70% weekly), a plan or login limit, and a session that reports extra usage as enabled
+  or in use stop the run at once, canary calls included.
 - A run resumes only if the cases, graders, protocol, release rule and arms are unchanged.
 - API or quota failures, a wrong configuration and a grader error are invalid runs: not passed, not failed, retried
   once on resume.

@@ -60,6 +60,7 @@ if pid:
         report = f.read()
     status = os.waitpid(pid, 0)[1]
     if status == 0:
+        print()   # the tests may have left a line open
         print(nonce, report, flush=True)
     sys.exit(0 if status == 0 else 1)
 os.close(report_r)
