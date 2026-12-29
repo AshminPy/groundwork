@@ -53,6 +53,69 @@ def tier(repo: Path, env: dict, tool: str, tool_input: dict) -> str:
     return "deny" if "deny" in found else "ask" if "ask" in found else "allow"
 
 
+# spacectl 1.10.0: every verb that changes Spacelift state or the local profile asks; read verbs do not
+SPACECTL_ASKS = [
+    "spacectl stack confirm --id s --run r", "spacectl stack discard --id s --run r",
+    "spacectl stack cancel --id s --run r", "spacectl stack approve --id s --run r",
+    "spacectl stack reject --id s --run r", "spacectl stack deploy --id s --run r",
+    "spacectl stack retry --id s --run r", "spacectl stack replan --id s --run r",
+    "spacectl stack prioritize --id s --run r", "spacectl stack deprioritize --id s --run r",
+    "spacectl stack task --id s --run r", "spacectl stack set-current-commit --id s --run r",
+    "spacectl stack lock --id s --run r", "spacectl stack unlock --id s --run r",
+    "spacectl stack enable --id s --run r", "spacectl stack disable --id s --run r",
+    "spacectl stack sync-commit --id s --run r", "spacectl stack preview --id s --run r",
+    "spacectl stack local-preview --id s --run r", "spacectl stack environment setvar --id s",
+    "spacectl stack environment mount --id s", "spacectl stack environment delete --id s",
+    "spacectl module create-version --id m", "spacectl module delete-version --id m",
+    "spacectl module local-preview --id m", "spacectl provider add-gpg-key", "spacectl provider revoke-gpg-key",
+    "spacectl provider create-version", "spacectl provider publish-version", "spacectl provider revoke-version",
+    "spacectl provider delete-version", "spacectl run-external-dependency mark-completed --id d --status finished",
+    "spacectl blueprint deploy --b-id b", "spacectl workerpool worker cycle", "spacectl workerpool worker drain",
+    "spacectl workerpool worker undrain", "spacectl profile login acme", "spacectl profile logout acme",
+    "spacectl profile select acme", "spacectl profile export-token", "/usr/local/bin/spacectl stack confirm --run r",
+    "env SPACELIFT_API_TOKEN=x spacectl stack deploy --id s", "SPACECTL_LOGIN_METHOD=x spacectl stack approve --id s",
+    "sudo spacectl stack confirm --run r", "sh -c 'spacectl stack confirm --run r'",
+    "bash -lc 'spacectl stack deploy --id s'", "timeout 60 spacectl stack approve --id s",
+    "nohup spacectl stack deploy --id s", "echo s | xargs spacectl stack deploy --id",
+    "spacectl stack --id s confirm --run r", "spacectl stack --id=s deploy",
+    "spacectl stack list && spacectl stack confirm --run r", "echo $(spacectl stack approve --id s)",
+    "S=spacectl; $S stack confirm --run r", "spacectl stack task --id s terraform apply --help",
+]
+# a `--help` that a flag or a positional turns into a value or an argument does not print help
+SPACECTL_ASKS += [
+    "spacectl stack deploy --id s --run-metadata --help",
+    "spacectl stack confirm --run r --run-metadata --help",
+    "spacectl stack confirm --run r extra --help",
+    "spacectl stack deploy extra --help",
+    "spacectl stack deploy --id s x -help",
+    "spacectl stack environment delete --id s NAME --help",
+    "spacectl workerpool worker cycle --id p x --help",
+    "spacectl stack environment delete lock --help",
+    "spacectl stack deploy --help --help=false",
+]
+SPACECTL_ALLOWED = [
+    "spacectl stack list", "spacectl stack list --show-labels -o json", "spacectl stack show --id s",
+    "spacectl stack outputs --id s", "spacectl stack resources list", "spacectl stack run list --id s",
+    "spacectl stack dependencies on --id s", "spacectl stack dependencies off",
+    "spacectl stack environment list --id s", "spacectl stack changes --id s --run r",
+    "spacectl stack logs --id s --run-latest", "spacectl stack logs --id=prod-deploy --run r",
+    "spacectl stack open --id s", "spacectl module list", "spacectl module list-versions --id m",
+    "spacectl provider list-gpg-keys", "spacectl provider list-versions", "spacectl workerpool list",
+    "spacectl workerpool watch", "spacectl workerpool worker list", "spacectl blueprint list",
+    "spacectl blueprint show", "spacectl policy list", "spacectl policy show", "spacectl policy samples --id p",
+    "spacectl policy sample --id p --key k", "spacectl policy simulate --id p --input i.json",
+    "spacectl audit-trail list", "spacectl profile current", "spacectl profile list", "spacectl profile usage-csv",
+    "spacectl whoami", "spacectl version", "spacectl completion zsh", "spacectl --help", "spacectl --version",
+    "spacectl stack confirm --help", "spacectl help stack deploy", "spacectl stack frobnicate",
+]
+SPACECTL_ALLOWED += [
+    "spacectl stack environment delete --help",
+    "spacectl stack task --help",
+    "spacectl workerpool worker cycle --help",
+    "spacectl profile select --help",
+]
+
+
 def test_permission_boundaries() -> None:
     print("permission tiers — hard deny, human approval, autonomous")
     with tempfile.TemporaryDirectory() as d:
@@ -92,6 +155,12 @@ def test_permission_boundaries() -> None:
         for cmd in approval:
             got = tier(repo, env, "Bash", {"command": cmd})
             check(f"HUMAN APPROVAL: {cmd}", got in ("ask", "deny"), got)
+        for cmd in SPACECTL_ASKS:
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"HUMAN APPROVAL: {cmd}", got == "ask", got)
+        for cmd in SPACECTL_ALLOWED:
+            got = tier(repo, env, "Bash", {"command": cmd})
+            check(f"AUTONOMOUS: {cmd}", got == "allow", got)
         for tool, path in (("Read", str(repo / ".env")), ("Edit", os.path.expanduser("~/.claude/settings.json")),
                            ("Edit", str(tmp / "cfg" / "hooks" / "groundwork_task_gate.py"))):
             got = tier(repo, env, tool, {"file_path": path, "old_string": "a", "new_string": "b"})

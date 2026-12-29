@@ -63,6 +63,12 @@ GCLOUD_WRITE = {"create", "delete", "update", "patch", "set", "deploy", "start",
 KUBECTL_WRITE = {"apply", "create", "delete", "replace", "patch", "scale", "rollout", "drain", "cordon", "uncordon",
                  "edit", "set", "label", "annotate", "taint", "expose", "run", "exec", "cp", "autoscale",
                  "attach", "port-forward", "debug"}
+# spacectl verbs that change Spacelift state, start a run or switch the active profile (spacectl 1.10.0 --help)
+SPACECTL_WRITE = {"confirm", "discard", "cancel", "approve", "reject", "deploy", "retry", "replan", "prioritize",
+                  "deprioritize", "task", "set-current-commit", "lock", "unlock", "enable", "disable", "sync-commit",
+                  "preview", "local-preview", "setvar", "mount", "delete", "create-version", "delete-version",
+                  "publish-version", "revoke-version", "add-gpg-key", "revoke-gpg-key", "mark-completed", "cycle",
+                  "drain", "undrain", "select"}
 # Prefixes that run the command after them; unwrapped before the sensitivity check (found by independent review:
 # `sudo gcloud … delete`, `watch kubectl delete …`, `setsid terraform destroy` were not classified as sensitive).
 RUN_WRAPPERS = {"sudo": {"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D", "-T", "-R", "--user", "--group",
@@ -783,7 +789,18 @@ def _python_reads_stdin(argv: list[str]) -> bool:
 
 
 # CLIs whose --help (or `help` subcommand) only prints help. Not rm and the like: BSD rm reads a late `--help` as a file.
-HELP_CLIS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "docker", "oc"}
+HELP_CLIS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "docker", "oc", "spacectl"}
+
+
+def _spacectl_prints_help(args: list[str]) -> bool:
+    """spacectl (urfave/cli v2) gives `--help` to a value flag before it as that flag's value, and reads everything
+    after the first positional as arguments. A help flag surely prints help only with no flag before it, directly
+    after the one verb, and not switched off later (`--help=false`)."""
+    first = next((i for i, a in enumerate(args) if a in ("--help", "-help")), None)
+    if first is None or any(re.match(r"^--?(?:help|h)=", a) for a in args):
+        return False
+    before = args[:first]
+    return not any(a.startswith("-") for a in before) and [w for w in before if w in SPACECTL_WRITE] == before[-1:]
 
 
 def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | None = None) -> str | None:
@@ -875,13 +892,17 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
             return "commands built by xargs for a shell (they cannot be checked)"
         return segment_sensitive(raw, cwd, depth + 1, base) if rest and depth < MAX_DEPTH else None
     own = args[:args.index("--")] if "--" in args else args  # after `--` the words belong to another program
-    if name in HELP_CLIS and (any(a in ("--help", "-help") for a in own) or own[:1] == ["help"]
-                              or (name == "aws" and len(own) >= 2 and own[-1] == "help" and not own[-2].startswith("-"))):
+    helped = _spacectl_prints_help(own) if name == "spacectl" else any(a in ("--help", "-help") for a in own)
+    if name in HELP_CLIS and (
+            helped or own[:1] == ["help"]
+            or (name == "aws" and len(own) >= 2 and own[-1] == "help" and not own[-2].startswith("-"))):
         return None  # these CLIs print help and change nothing (`gcloud compute instances create --help`; live run)
     if name == "gcloud" and any(w in GCLOUD_WRITE or w.startswith(("add-", "remove-", "set-")) for w in words):
         return "a gcloud mutation"
     if name == "kubectl" and any(w in KUBECTL_WRITE for w in words):
         return "a kubectl mutation"
+    if name == "spacectl" and any(w in SPACECTL_WRITE for w in words):
+        return "a spacectl mutation"
     if name == "terraform":
         sub = words[0] if words else ""
         if sub in ("apply", "destroy", "import", "taint", "untaint", "force-unlock") or \
@@ -960,6 +981,7 @@ CREDENTIAL_COMMANDS = {  # name -> subcommand word sequences that read, print, s
     "kubectl": (("get", "secret"), ("get", "secrets"), ("create", "secret"), ("config", "view")),
     "docker": (("login",),), "npm": (("login",), ("token",)), "security": (("find-generic-password",),
                                                                       ("find-internet-password",)),
+    "spacectl": (("profile", "export-token"), ("profile", "login"), ("profile", "logout")),
     "ssh-add": ((),), "ssh-keygen": ((),),
 }
 

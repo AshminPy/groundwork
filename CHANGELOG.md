@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Security fix: `spacectl` commands that change Spacelift (for example `stack confirm`, `deploy`, `approve`, `task`, `preview`) or its profiles and tokens now ask for approval; `list`, `show`, `logs` and `changes` do not. Manual sessions now get this prompt too.
+
 ## 2.9.1 — 2026-12-28
 
 **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
