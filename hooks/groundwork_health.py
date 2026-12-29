@@ -35,6 +35,7 @@ MIN_PYTHON = (3, 10)
 SELF = "groundwork_health.py"
 SCRIPTS = ("block_protected_push.py", "require_material_review.py", "groundwork_session_snapshot.py",
            "groundwork_telemetry.py", "groundwork_task_gate.py", "groundwork_reply_check.py", "groundwork_brief.py",
+           "groundwork_usage.py",
            SELF)
 # (event, script) -> how it must fail closed
 MANDATORY = {("PreToolUse", "block_protected_push.py"): "onFailure",

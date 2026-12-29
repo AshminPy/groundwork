@@ -6,7 +6,7 @@ Idempotent: safe to run repeatedly (on install, update, or re-run). Never overwr
 the file wholesale — only adds/updates the specific keys Groundwork owns:
   - hooks.PreToolUse / hooks.Stop / hooks.SessionStart / hooks.PostToolUse /
     hooks.PostToolUseFailure / hooks.UserPromptSubmit:
-    appends Groundwork's fifteen hook entries (seven hook scripts;
+    appends Groundwork's seventeen hook entries (nine hook scripts;
     groundwork_telemetry.py is registered three times — Stop for its per-turn
     record, PostToolUse/PostToolUseFailure for its per-tool-call record —
     groundwork_task_gate.py four times, see TASK_GATE_EVENTS,
@@ -86,6 +86,7 @@ REVIEW_CMD = f"{GUARD} --stop {P}/hooks/require_material_review.py{REVIEW_FALLBA
 SNAPSHOT_CMD = f"{PY} {P}/hooks/groundwork_session_snapshot.py"
 HEALTH_CMD = f"{PY} {P}/hooks/groundwork_health.py --session-start"
 TELEMETRY_CMD = f"{PY} {P}/hooks/groundwork_telemetry.py"
+USAGE_CMD = f"{PY} {P}/hooks/groundwork_usage.py"  # per-request token usage
 # Task tracking (openspec/changes/add-task-lifecycle-gate/): one script on four events. UserPromptSubmit records the
 # task; PreToolUse asks the owner before a sensitive action (matcher "" so a new tool cannot slip past); PostToolUse
 # and PostToolUseFailure record evidence. Older installs also registered UserPromptExpansion; merge removes it.
@@ -239,7 +240,7 @@ def drop_command(hooks: dict, event: str, command: str) -> bool:
 
 GROUNDWORK_HOOK_SCRIPTS = ("block_protected_push.py", "require_material_review.py", "groundwork_session_snapshot.py",
                            "groundwork_health.py", "groundwork_telemetry.py", "groundwork_task_gate.py",
-                           "groundwork_reply_check.py", "groundwork_brief.py")
+                           "groundwork_reply_check.py", "groundwork_brief.py", "groundwork_usage.py")
 _GROUNDWORK_SCRIPT_RE = re.compile(r"/hooks/(" + "|".join(re.escape(n) for n in GROUNDWORK_HOOK_SCRIPTS)
                                    + r")(?=[\s'\"]|$)")
 
@@ -258,6 +259,7 @@ def desired_hooks() -> list:
         ("PreToolUse", "Bash", PUSH_CMD, "Checking protected-branch push guard...", None, "block"),
         ("Stop", None, REVIEW_CMD, "Checking material-change review gate...", None, None),
         ("Stop", None, TELEMETRY_CMD, "Recording Groundwork task telemetry...", 10, None),
+        ("Stop", None, USAGE_CMD, "Recording Groundwork token usage...", 30, None),
         # Per-tool-call telemetry: matcher "" (every tool) and a short timeout, so it never adds noticeable latency.
         ("PostToolUse", "", TELEMETRY_CMD, "Recording Groundwork tool-call telemetry...", 5, None),
         ("PostToolUseFailure", "", TELEMETRY_CMD, "Recording Groundwork tool-call telemetry...", 5, None),
