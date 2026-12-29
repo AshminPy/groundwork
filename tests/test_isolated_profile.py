@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""install.sh and uninstall.sh into a dedicated CLAUDE_CONFIG_DIR profile: every command in that profile's
+settings.json runs the profile's own copy, no hook is registered twice, and the default ~/.claude is untouched.
+
+Run: python3 tests/test_isolated_profile.py   (or: python3 -m pytest tests -q)
+HOME is a temporary directory holding a stand-in ~/.claude; claude, openspec, npm, launchctl and gh are stubs.
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LEGACY_STATUSLINE = {"type": "command", "command": "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"}
+
+_FAILURES: list[str] = []
+PASS = FAIL = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global PASS, FAIL
+    if condition:
+        PASS += 1
+        print(f"  ok   {name}")
+    else:
+        FAIL += 1
+        _FAILURES.append(f"{name}  {detail}")
+        print(f"  FAIL {name}  {detail}")
+
+
+def finish() -> None:
+    failures = list(_FAILURES)
+    _FAILURES.clear()
+    assert not failures, "\n".join(failures)
+
+
+class Profile:
+    """A temporary HOME with a populated default profile, and a dedicated profile inside it."""
+
+    def __init__(self, root: Path):
+        self.home = root / "home"
+        self.default = self.home / ".claude"
+        self.cfg = self.home / "claude autopilot"  # inside HOME, with a space: hook commands must quote it
+        (self.default / "hooks").mkdir(parents=True)
+        (self.default / "hooks" / "mine.py").write_text("# mine\n")
+        (self.default / "settings.json").write_text(json.dumps({"statusLine": LEGACY_STATUSLINE, "hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/require_material_review.py"}]}]}}))
+        (self.home / ".zshrc").write_text("# my zshrc\n")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        stubs = {
+            "claude": 'case "$1" in --version) echo "2.1.316 (Claude Code)";; esac; exit 0',
+            "openspec": "exit 0",
+            "npm": "exit 0",
+            "launchctl": "exit 0",
+            "gh": "exit 1",
+        }
+        for name, body in stubs.items():
+            (bin_dir / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+            os.chmod(bin_dir / name, 0o755)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GROUNDWORK_")}
+        self.env.update(PATH=f"{bin_dir}:{os.environ['PATH']}", HOME=str(self.home),
+                        CLAUDE_CONFIG_DIR=str(self.cfg), NODE_USE_SYSTEM_CA="0")
+
+    def run(self, script: str) -> None:
+        r = subprocess.run(["bash", str(REPO_ROOT / script)], capture_output=True, text=True, env=self.env,
+                           timeout=300)
+        check(f"{script} exits 0", r.returncode == 0, r.stdout[-1200:] + r.stderr[-600:])
+
+    def settings(self) -> dict:
+        return json.loads((self.cfg / "settings.json").read_text())
+
+    def outside(self) -> dict:
+        """Every file and directory under HOME that is not part of the dedicated profile."""
+        return {str(f.relative_to(self.home)): f.read_bytes() if f.is_file() else None
+                for f in sorted(self.home.rglob("*")) if f != self.cfg and self.cfg not in f.parents}
+
+
+def commands(settings: dict) -> list:
+    """(event, matcher, command) of every hook, plus the statusLine command."""
+    out = [(event, group.get("matcher"), h["command"])
+           for event, groups in settings.get("hooks", {}).items() for group in groups for h in group["hooks"]]
+    if "statusLine" in settings:
+        out.append(("statusLine", None, settings["statusLine"]["command"]))
+    return out
+
+
+def scripts_run(command: str) -> list:
+    """The .py paths a hook or statusLine command names (the shell fallback after `||` is not part of them)."""
+    return [w for w in shlex.split(command.split(" || ")[0]) if w.endswith(".py")]
+
+
+def test_dedicated_profile_runs_only_its_own_files() -> None:
+    print("dedicated profile: install twice, then uninstall")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        before = p.outside()
+        p.run("install.sh")
+        first = (p.cfg / "settings.json").read_bytes()
+        found = commands(p.settings())
+        check("statusLine runs the profile's own script",
+              scripts_run(p.settings()["statusLine"]["command"])
+              == [str(p.cfg / "groundwork" / "bin" / "groundwork_statusline.py")], p.settings()["statusLine"])
+        check("no command names ~/.claude or the default profile path",
+              not [c for c in found if "~/.claude" in c[2] or str(p.default) in c[2]],
+              [c for c in found if "~/.claude" in c[2] or str(p.default) in c[2]])
+        scripts = [s for c in found for s in scripts_run(c[2])]
+        stray = [s for s in scripts if p.cfg not in Path(s).parents or not Path(s).is_file()]
+        check("every script a command runs exists inside the profile", scripts != [] and stray == [], stray)
+
+        p.run("install.sh")
+        check("reinstall leaves settings.json unchanged", (p.cfg / "settings.json").read_bytes() == first)
+        keys = [(event, matcher, tuple(os.path.basename(s) for s in scripts_run(cmd)))
+                for event, matcher, cmd in commands(p.settings())]
+        check("no hook script is registered twice for one event and matcher", len(keys) == len(set(keys)),
+              sorted({str(k) for k in keys if keys.count(k) > 1}))
+        check("install: default ~/.claude and the rest of HOME unchanged", p.outside() == before,
+              sorted(set(p.outside()) ^ set(before)))
+
+        p.run("uninstall.sh")
+        left = p.settings()
+        check("uninstall removes every Groundwork command from the profile",
+              not [c for c in commands(left) if re.search(r"groundwork|require_material_review|block_protected", c[2])],
+              commands(left))
+        check("uninstall: default ~/.claude and the rest of HOME unchanged", p.outside() == before,
+              sorted(set(p.outside()) ^ set(before)))
+    finish()
+
+
+def test_statusline_from_an_earlier_install() -> None:
+    """Earlier releases registered the default profile's statusline script in every profile."""
+    print("dedicated profile: an earlier release's statusLine is repointed, or removed by uninstall")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.cfg.mkdir()
+        (p.cfg / "settings.json").write_text(json.dumps({"statusLine": LEGACY_STATUSLINE}))
+        p.run("uninstall.sh")
+        check("uninstall removes the earlier statusLine", "statusLine" not in p.settings(), p.settings())
+
+        (p.cfg / "settings.json").write_text(json.dumps({"statusLine": LEGACY_STATUSLINE}))
+        p.run("install.sh")
+        check("upgrade repoints the earlier statusLine at the profile",
+              str(p.cfg) in p.settings()["statusLine"]["command"], p.settings()["statusLine"])
+    finish()
+
+
+def test_own_statusline_is_kept() -> None:
+    print("dedicated profile: a user's own statusLine is kept")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.cfg.mkdir()
+        own = {"type": "command", "command": "my-own-statusline.sh"}
+        (p.cfg / "settings.json").write_text(json.dumps({"statusLine": own}))
+        p.run("install.sh")
+        check("install keeps it", p.settings()["statusLine"] == own, p.settings()["statusLine"])
+        p.run("uninstall.sh")
+        check("uninstall keeps it", p.settings().get("statusLine") == own, p.settings())
+    finish()
+
+
+if __name__ == "__main__":
+    for t in (test_dedicated_profile_runs_only_its_own_files, test_statusline_from_an_earlier_install,
+              test_own_statusline_is_kept):
+        try:
+            t()
+        except AssertionError:
+            pass
+    print(f"\n{PASS} passed, {FAIL} failed")
+    sys.exit(1 if FAIL else 0)
