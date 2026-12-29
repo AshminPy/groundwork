@@ -401,11 +401,14 @@ def aggregate(records: list):
             if b is None:
                 b = acc[k] = {"n": 0, "outcome": Counter(), "validation": Counter(), "block": 0, "evidence": 0,
                               "tests": 0, "impl": 0, "deploy": 0, "clarify": 0, "corroborated": 0,
+                              "tool_tasks": 0, "tool_block": 0,
                               "impl_unverified": 0, "tools": Counter(), "mcp": Counter()}
             b["n"] += 1
             b["outcome"][r["outcome"]] += 1
             b["validation"][r["validation"]] += 1
             b["block"] += r["block"]
+            b["tool_tasks"] += 1 if r["tools"] else 0
+            b["tool_block"] += 1 if (r["tools"] and r["block"]) else 0
             b["evidence"] += r["evidence"]
             b["tests"] += r["tests"]
             b["impl"] += r["impl"]
@@ -428,6 +431,7 @@ def aggregate(records: list):
     for (day, profile, playbook, version, env, ex), b in sorted(acc.items()):
         out.append({"day": day, "profile": profile, "playbook": playbook, "version": version, "environment": env, "exec": ex,
                     "n": b["n"], "outcome": dict(b["outcome"]), "validation": dict(b["validation"]), "block": b["block"],
+                    "tool_tasks": b["tool_tasks"], "tool_block": b["tool_block"],
                     "evidence": b["evidence"], "tests": b["tests"], "impl": b["impl"], "deploy": b["deploy"],
                     "clarify": b["clarify"], "corroborated": b["corroborated"], "impl_unverified": b["impl_unverified"],
                     "tools": dict(b["tools"].most_common(40)), "mcp": dict(b["mcp"].most_common(20))})
@@ -475,7 +479,7 @@ def _summarise(buckets: list) -> dict:
         "verified_outcome": _rate(sum(b["corroborated"] for b in buckets), oc["complete"]),
         "validation": _rate(vc["verified"], vknown),
         "evidence": _rate(sum(b["evidence"] for b in buckets), block),
-        "compliance": _rate(block, n),
+        "compliance": _rate(sum(b["tool_block"] for b in buckets), sum(b["tool_tasks"] for b in buckets)),
         "outcomes": {o: oc[o] for o in OUTCOMES},
         "validations": {v: vc[v] for v in VALIDATIONS},
         "impl_unverified": sum(b["impl_unverified"] for b in buckets),
@@ -648,7 +652,7 @@ function sum(bs,k){let s=0;for(const b of bs)s+=b[k];return s}
 function summarise(bs){const n=sum(bs,"n"),oc=count(bs,"outcome"),vc=count(bs,"validation");const g=k=>oc[k]||0,v=k=>vc[k]||0;
  const known=g("complete")+g("partial")+g("blocked")+g("failed"),vknown=v("verified")+v("partial")+v("not_verified"),block=sum(bs,"block");
  return{total:n,completion:rate(g("complete"),known),gap:rate(g("partial")+g("blocked")+g("failed"),known),verified_outcome:rate(sum(bs,"corroborated"),g("complete")),
- validation:rate(v("verified"),vknown),evidence:rate(sum(bs,"evidence"),block),compliance:rate(block,n),outcomes:Object.fromEntries(OUTCOMES.map(o=>[o,g(o)])),
+ validation:rate(v("verified"),vknown),evidence:rate(sum(bs,"evidence"),block),compliance:rate(sum(bs,"tool_block"),sum(bs,"tool_tasks")),outcomes:Object.fromEntries(OUTCOMES.map(o=>[o,g(o)])),
  validations:Object.fromEntries(VALS.map(x=>[x,v(x)])),impl_unverified:sum(bs,"impl_unverified"),clarify:sum(bs,"clarify"),known}}
 function dstr(d){return d.toISOString().slice(0,10)}
 function addDays(d,n){const x=new Date(d.getTime());x.setUTCDate(x.getUTCDate()+n);return x}
@@ -765,7 +769,7 @@ def render_html(buckets: list, meta: dict, ctx_bands: dict = None) -> str:
 </div>
 </main>
 <footer>
-<p><b>Definitions.</b> Completion = declared outcome <i>complete</i> ÷ tasks with a known outcome. Gap rate = partial + blocked + failed ÷ known outcomes. Verified outcome = completed tasks with an observed test or deploy run ÷ completed tasks. Validation pass = declared <i>verified</i> ÷ tasks with a known validation state. Evidence coverage = tasks declaring at least one evidence source ÷ tasks with a metadata block. Metadata compliance = tasks with a metadata block ÷ all tool-using tasks. Rework rate and verified accuracy need ground truth the telemetry does not collect, so they show N/A rather than 0%.</p>
+<p><b>Definitions.</b> Completion = declared outcome <i>complete</i> ÷ tasks with a known outcome. Gap rate = partial + blocked + failed ÷ known outcomes. Verified outcome = completed tasks with an observed test or deploy run ÷ completed tasks. Validation pass = declared <i>verified</i> ÷ tasks with a known validation state. Evidence coverage = tasks declaring at least one evidence source ÷ tasks with a metadata block. Metadata compliance = tool-using tasks with a metadata block ÷ all tool-using tasks. Rework rate and verified accuracy need ground truth the telemetry does not collect, so they show N/A rather than 0%.</p>
 <p><b>Observed vs declared.</b> Tools, files, tests, deploys, profile and version were determined by the hook; outcome, validation, evidence and playbook are what the model stated and are not independently verified.</p>
 <p><b>Privacy.</b> This page embeds only aggregated counters (no prompts, responses, code, paths, identifiers or secrets) and makes no network requests.</p>
 </footer>

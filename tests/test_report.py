@@ -175,6 +175,7 @@ def test_report() -> None:
         check("day buckets", gran == "day" and all(len(b["day"]) == 10 for b in buckets))
         c = m.compute(buckets, 30, ref)
         s = c["summary"]
+        # (compliance counts tool-using tasks only: the bare record ran no tool)
         # (ref-30, ref]: 8 + 15 + v1 + bare = 25 tasks; known outcomes: 6 complete + failed + partial + 10 complete + 2 blocked = 20
         check("30d total 25", s["total"] == 25, str(s["total"]))
         check("30d completion 16/20", s["completion"] == {"rate": 80.0, "num": 16, "den": 20}, json.dumps(s["completion"]))
@@ -182,14 +183,14 @@ def test_report() -> None:
         check("30d verified outcome 16/16", s["verified_outcome"] == {"rate": 100.0, "num": 16, "den": 16}, json.dumps(s["verified_outcome"]))
         # validation known: verified 17 (16 complete + 1 unknown-outcome), partial 2 (VALIDATE + v1), not_verified 3 -> 17/22
         check("30d validation 17/22", s["validation"] == {"rate": round(100 * 17 / 22, 1), "num": 17, "den": 22}, json.dumps(s["validation"]))
-        check("30d compliance 23/25", s["compliance"] == {"rate": 92.0, "num": 23, "den": 25}, json.dumps(s["compliance"]))
+        check("30d compliance 22/24", s["compliance"] == {"rate": round(100 * 22 / 24, 1), "num": 22, "den": 24}, json.dumps(s["compliance"]))
         check("30d evidence 22/23 (bare record declares none)", s["evidence"] == {"rate": round(100 * 22 / 23, 1), "num": 22, "den": 23}, json.dumps(s["evidence"]))
         check("30d unknown outcomes counted but excluded from denominators", s["outcomes"]["unknown"] == 5 and s["known"] == 20, json.dumps(s["outcomes"]))
         check("rework and accuracy are None (insufficient data), never 0", c["rework"] is None and c["accuracy"] is None)
         # -- gaps (deterministic sentences)
         gaps = "\n".join(c["gaps"])
         check("gap: highest-gap playbook needs >=3 known outcomes (TROUBLESHOOT has 2) -> IMPLEMENT/VALIDATE/DEPLOY excluded too -> none or IMPLEMENT", ("has the highest gap rate" not in gaps) or ("IMPLEMENT" in gaps), gaps)
-        check("gap: compliance sentence with counts", "Metadata compliance is 92% (2 of 25" in gaps, gaps)
+        check("gap: compliance sentence with counts", "Metadata compliance is 92% (2 of 24" in gaps, gaps)
         check("gap: files changed without verified validation (failed DEPLOY + 2 no-block turns)", "3 task(s) that changed files did not declare verified validation" in gaps, gaps)
         check("gap: unknown outcomes sentence", "5 task(s) had no recognisable outcome" in gaps, gaps)
         check("gap: blocked + clarifying questions", "2 task(s) ended blocked; 2 asked a clarifying question" in gaps, gaps)
@@ -443,8 +444,25 @@ def test_rates_round_once() -> None:
     finish()
 
 
+def test_compliance_counts_tool_using_tasks() -> None:
+    print("metadata compliance denominator")
+    m = load()
+    ref = dt.date(2026, 9, 21)
+    day = (ref - dt.timedelta(days=1)).isoformat()
+    # by hand: 2 tool-using tasks, 1 with a block; 1 reply with a block and no tool -> 1/2
+    rows = [rec(day, block=False), rec(day), rec(day, tools=())]
+    c = m.compute(m.aggregate([m.normalise(r) for r in rows])[0], 30, ref)
+    got = c["summary"]
+    check("a reply that used no tool is not a tool-using task",
+          got["total"] == 3 and got["compliance"] == {"rate": 50.0, "num": 1, "den": 2}, json.dumps(got["compliance"]))
+    check("gap sentence counts tool-using tasks", any("(1 of 2 tool-using tasks" in g for g in c["gaps"]), str(c["gaps"]))
+    only = m.compute(m.aggregate([m.normalise(rec(day, tools=()))])[0], 30, ref)["summary"]
+    check("no tool-using task -> compliance N/A, never 0%", only["compliance"] is None, json.dumps(only["compliance"]))
+    finish()
+
+
 if __name__ == "__main__":
-    for test in (test_report, test_one_task_per_prompt, test_rates_round_once):
+    for test in (test_report, test_one_task_per_prompt, test_rates_round_once, test_compliance_counts_tool_using_tasks):
         try:
             test()
         except AssertionError:
