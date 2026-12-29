@@ -412,8 +412,39 @@ def test_one_task_per_prompt() -> None:
     finish()
 
 
+def test_rates_round_once() -> None:
+    print("rates round once")
+    m = load()
+    ref = dt.date(2026, 9, 21)
+    d = lambda n: (ref - dt.timedelta(days=n)).isoformat()
+    # by hand: 5/11 = 45.45% -> 45; 6/11 = 54.55% -> 55; 1/8 = 12.5% -> 13 (half up)
+    check("5/11 shows 45%", m.fmt(m._rate(5, 11)) == "45% (5/11)", m.fmt(m._rate(5, 11)))
+    check("6/11 shows 55% and 1/8 shows 13%", m.fmt(m._rate(6, 11)) == "55% (6/11)" and m.fmt(m._rate(1, 8)) == "13% (1/8)")
+    norm = lambda rows: [m.normalise(r) for r in rows]
+    now = [rec(d(1), block=i < 5) for i in range(11)]
+    buckets = m.aggregate(norm(now))[0]
+    gaps = "\n".join(m.compute(buckets, 30, ref)["gaps"])
+    check("gap sentence rounds once too", "Metadata compliance is 45%" in gaps, gaps)
+    # trend: 8/15 = 53.33% now, 10/21 = 47.62% before: difference 5.71 points -> 6
+    rows = [rec(d(1), outcome="complete" if i < 8 else "failed") for i in range(15)]
+    rows += [rec(d(40), outcome="complete" if i < 10 else "failed") for i in range(21)]
+    t = m.compute(m.aggregate(norm(rows))[0], 30, ref)["trends"]
+    check("trend comes from the counts", m.fmt_trend(t["completion"]) == " ↑6%", str(t))
+    # 3/5 = 60% now, 6/11 = 54.55% before: difference 5.45 points -> 5 (60.0 - 54.5 = 5.5 would show 6)
+    rows = [rec(d(1), outcome="complete" if i < 3 else "failed") for i in range(5)]
+    rows += [rec(d(40), outcome="complete" if i < 6 else "failed") for i in range(11)]
+    t = m.compute(m.aggregate(norm(rows))[0], 30, ref)["trends"]
+    check("trend rounds once", m.fmt_trend(t["completion"]) == " ↑5%", str(t))
+    if shutil.which("node"):
+        page = m.render_html(buckets, {"ref": ref.isoformat(), "window_days": 30, "granularity": "day", "generated": "x",
+                                       "stats": {"lines": 11, "malformed": 0}})
+        js = js_metrics(page, 30, {})
+        check("dashboard JS prints the same gap sentence", "\n".join(js["gaps"]) == gaps, json.dumps(js.get("gaps")))
+    finish()
+
+
 if __name__ == "__main__":
-    for test in (test_report, test_one_task_per_prompt):
+    for test in (test_report, test_one_task_per_prompt, test_rates_round_once):
         try:
             test()
         except AssertionError:

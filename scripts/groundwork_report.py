@@ -440,6 +440,11 @@ def pct0(rate: float) -> int:
     return int(rate + 0.5)
 
 
+def pct(r: dict) -> int:
+    """Whole percent of a rate, rounded once from its counts (r["rate"] is already rounded to one decimal)."""
+    return (200 * r["num"] + r["den"]) // (2 * r["den"])
+
+
 def _rate(num: int, den: int):
     # one decimal, round half up — the same rule as the JS rate(), so the two twins never differ
     return None if den <= 0 else {"rate": int(1000.0 * num / den + 0.5) / 10.0, "num": num, "den": den}
@@ -497,7 +502,7 @@ def compute(buckets: list, window_days, ref: dt.date, filters=None) -> dict:
     for m in ("completion", "gap", "verified_outcome", "validation", "evidence", "compliance"):
         a, b = s.get(m), (p or {}).get(m)
         if a and b and a["den"] >= MIN_TREND_N and b["den"] >= MIN_TREND_N:
-            trends[m] = round(a["rate"] - b["rate"], 1)
+            trends[m] = 100 * (a["num"] * b["den"] - b["num"] * a["den"]) / (a["den"] * b["den"])  # unrounded
     by_playbook = {}
     for pb in sorted({b["playbook"] for b in cur}):
         by_playbook[pb] = _summarise([b for b in cur if b["playbook"] == pb])
@@ -538,9 +543,9 @@ def gap_findings(s: dict, by_playbook: dict) -> list:
             worst = (pb, g)
     if worst and worst[1]["rate"] > 0:
         pb, g = worst
-        out.append(f"{pb} has the highest gap rate: {pct0(g['rate'])}% ({g['num']}/{g['den']} known outcomes not complete).")
+        out.append(f"{pb} has the highest gap rate: {pct(g)}% ({g['num']}/{g['den']} known outcomes not complete).")
     if s["compliance"] and s["compliance"]["rate"] < 100:
-        out.append(f"Metadata compliance is {pct0(s['compliance']['rate'])}% ({s['compliance']['den'] - s['compliance']['num']} of {s['compliance']['den']} tool-using tasks had no Harness metadata block).")
+        out.append(f"Metadata compliance is {pct(s['compliance'])}% ({s['compliance']['den'] - s['compliance']['num']} of {s['compliance']['den']} tool-using tasks had no Harness metadata block).")
     if s["impl_unverified"]:
         out.append(f"{s['impl_unverified']} task(s) that changed files did not declare verified validation.")
     unk = s["outcomes"]["unknown"]
@@ -557,11 +562,11 @@ def gap_findings(s: dict, by_playbook: dict) -> list:
 
 # ---------------------------------------------------------------- render: markdown
 def fmt(r) -> str:
-    return f"{pct0(r['rate'])}% ({r['num']}/{r['den']})" if r else "N/A (insufficient data)"
+    return f"{pct(r)}% ({r['num']}/{r['den']})" if r else "N/A (insufficient data)"
 
 
 def fmt_trend(v) -> str:
-    return "" if v is None else f" {'↑' if v > 0 else '↓' if v < 0 else '→'}{pct0(abs(v))}%"
+    return "" if v is None else f" {'↑' if v >= 0.05 else '↓' if v <= -0.05 else '→'}{pct0(abs(v))}%"
 
 
 def render_markdown(m: dict, meta: dict, tool_metrics: dict = None, ctx_bands: dict = None) -> str:
@@ -637,6 +642,7 @@ JS = r"""
 const OUTCOMES=["complete","partial","blocked","failed","unknown"],VALS=["verified","partial","not_verified","unknown"],MIN_TREND_N=5;
 function rate(n,d){return d>0?{rate:Math.round(1000*n/d)/10,num:n,den:d}:null}
 function pct0(r){return Math.floor(r+0.5)}
+function pctOf(r){return Math.floor((200*r.num+r.den)/(2*r.den))}
 function count(bs,key){const c={};for(const b of bs)for(const k in b[key])c[k]=(c[k]||0)+b[key][k];return c}
 function sum(bs,k){let s=0;for(const b of bs)s+=b[k];return s}
 function summarise(bs){const n=sum(bs,"n"),oc=count(bs,"outcome"),vc=count(bs,"validation");const g=k=>oc[k]||0,v=k=>vc[k]||0;
@@ -649,8 +655,8 @@ function addDays(d,n){const x=new Date(d.getTime());x.setUTCDate(x.getUTCDate()+
 function weekStart(s){const d=new Date(s+"T00:00:00Z");return dstr(addDays(d,-((d.getUTCDay()+6)%7)))}
 function gapFindings(s,byPb){const out=[];if(s.total===0)return["No tasks recorded in this period."];
  let worst=null;for(const pb in byPb){const g=byPb[pb].gap;if(g&&g.den>=3&&(!worst||g.rate>worst[1].rate))worst=[pb,g]}
- if(worst&&worst[1].rate>0)out.push(`${worst[0]} has the highest gap rate: ${pct0(worst[1].rate)}% (${worst[1].num}/${worst[1].den} known outcomes not complete).`);
- if(s.compliance&&s.compliance.rate<100)out.push(`Metadata compliance is ${pct0(s.compliance.rate)}% (${s.compliance.den-s.compliance.num} of ${s.compliance.den} tool-using tasks had no Harness metadata block).`);
+ if(worst&&worst[1].rate>0)out.push(`${worst[0]} has the highest gap rate: ${pctOf(worst[1])}% (${worst[1].num}/${worst[1].den} known outcomes not complete).`);
+ if(s.compliance&&s.compliance.rate<100)out.push(`Metadata compliance is ${pctOf(s.compliance)}% (${s.compliance.den-s.compliance.num} of ${s.compliance.den} tool-using tasks had no Harness metadata block).`);
  if(s.impl_unverified)out.push(`${s.impl_unverified} task(s) that changed files did not declare verified validation.`);
  if(s.outcomes.unknown)out.push(`${s.outcomes.unknown} task(s) had no recognisable outcome (status sentence missing or ambiguous).`);
  if(s.outcomes.blocked)out.push(`${s.outcomes.blocked} task(s) ended blocked; ${s.clarify} asked a clarifying question.`);
@@ -661,7 +667,7 @@ function computeMetrics(buckets,windowDays,refStr,filters){const f=filters||{};c
  const sel=buckets.filter(b=>["profile","playbook","version","environment"].every(k=>!f[k]||f[k]==="all"||b[k]===f[k]));
  let cur=sel,prev=[];if(windowDays){const start=dstr(addDays(ref,-windowDays)),pstart=dstr(addDays(ref,-2*windowDays));cur=sel.filter(b=>b.day>start&&b.day<=refStr);prev=sel.filter(b=>b.day>pstart&&b.day<=start)}
  const s=summarise(cur),p=prev.length?summarise(prev):null,trends={};
- for(const m of["completion","gap","verified_outcome","validation","evidence","compliance"]){const a=s[m],b=p&&p[m];if(a&&b&&a.den>=MIN_TREND_N&&b.den>=MIN_TREND_N)trends[m]=Math.round(10*(a.rate-b.rate))/10}
+ for(const m of["completion","gap","verified_outcome","validation","evidence","compliance"]){const a=s[m],b=p&&p[m];if(a&&b&&a.den>=MIN_TREND_N&&b.den>=MIN_TREND_N)trends[m]=100*(a.num*b.den-b.num*a.den)/(a.den*b.den)}
  const byPb={};for(const pb of[...new Set(cur.map(b=>b.playbook))].sort())byPb[pb]=summarise(cur.filter(b=>b.playbook===pb));
  const ex={},ver={},tools={},mcp={};for(const b of cur){ex[b.exec]=(ex[b.exec]||0)+b.n;ver[b.version]=(ver[b.version]||0)+b.n;for(const t in b.tools)tools[t]=(tools[t]||0)+b.tools[t];for(const t in b.mcp)mcp[t]=(mcp[t]||0)+b.mcp[t]}
  const top=(o,k)=>Object.fromEntries(Object.entries(o).sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).slice(0,k));
@@ -675,8 +681,8 @@ JS_UI = r"""
 const D=JSON.parse(document.getElementById("gw-data").textContent);
 const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const C={completion:"#2b6cb0",gap:"#c9463d",validation:"#2f8f5b",evidence:"#7c5cbf"};
-function pct(r){return r?`${pct0(r.rate)}%`:"N/A"}
-function card(k,r,t,sub,raw){const na=!r&&raw==null;const tr=t==null?"":`<span class="t ${t>0?"up":t<0?"down":"flat"}">${t>0?"↑":t<0?"↓":"→"}${pct0(Math.abs(t))}%</span>`;
+function pct(r){return r?`${pctOf(r)}%`:"N/A"}
+function card(k,r,t,sub,raw){const na=!r&&raw==null;const tr=t==null?"":`<span class="t ${t>=0.05?"up":t<=-0.05?"down":"flat"}">${t>=0.05?"↑":t<=-0.05?"↓":"→"}${pct0(Math.abs(t))}%</span>`;
  return`<div class="card${na?" na":""}"><div class="k">${esc(k)}</div><div class="v">${raw!=null?esc(raw):na?"N/A":pct(r)}${tr}</div><div class="s">${esc(sub||(r?`${r.num}/${r.den}`:"insufficient data"))}</div></div>`}
 function bars(obj,color,fmtv){const es=Object.entries(obj);if(!es.length)return'<div class="empty">No data</div>';const val=v=>v!=null&&v.v!=null?v.v:+v;const max=Math.max(...es.map(e=>val(e[1])),1),h=22,w=520;
  let s=`<svg viewBox="0 0 ${w} ${es.length*h+4}" role="img">`;es.forEach(([k,v],i)=>{const x=val(v),y=i*h+2,bw=Math.max(2,(w-190)*x/max);
@@ -698,7 +704,7 @@ function render(){const win=$("#win").value,f={profile:$("#profile").value,playb
   card("Rework rate",null,null,"not collected"),card("Verified accuracy",null,null,"insufficient data — no ground truth")].join("");
  $("#trend").innerHTML=lines(m.series);
  const pbs={};for(const pb in m.by_playbook)pbs[pb]=m.by_playbook[pb].total;$("#playbooks").innerHTML=bars(pbs,"#2b6cb0");
- const gp={};for(const pb in m.by_playbook){const g=m.by_playbook[pb].gap;if(g)gp[pb]={v:g.rate,c:g.rate>=50?"#c9463d":g.rate>0?"#c98a1b":"#2f8f5b",num:g.num,den:g.den}}$("#gaps-pb").innerHTML=Object.keys(gp).length?bars(gp,"#c98a1b",v=>`${pct0(v.v)}% (${v.num}/${v.den})`):'<div class="empty">No known outcomes yet</div>';
+ const gp={};for(const pb in m.by_playbook){const g=m.by_playbook[pb].gap;if(g)gp[pb]={v:g.rate,c:g.rate>=50?"#c9463d":g.rate>0?"#c98a1b":"#2f8f5b",num:g.num,den:g.den}}$("#gaps-pb").innerHTML=Object.keys(gp).length?bars(gp,"#c98a1b",v=>`${pctOf(v)}% (${v.num}/${v.den})`):'<div class="empty">No known outcomes yet</div>';
  $("#exec").innerHTML=bars(m.exec_modes,"#7c5cbf");$("#tools").innerHTML=bars(Object.assign({},m.tools,Object.fromEntries(Object.entries(m.mcp).map(([k,v])=>["mcp:"+k,v]))),"#2f8f5b");
  $("#versions").innerHTML=bars(m.versions,"#2b6cb0");$("#validation").innerHTML=donut(s.validations,["#2f8f5b","#c98a1b","#c9463d","#9aa4b1"]);
  $("#gaps").innerHTML=m.gaps.map(g=>`<li>${esc(g)}</li>`).join("");
