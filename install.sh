@@ -119,6 +119,7 @@ chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/require_material_review.py \
          "$CLAUDE_DIR"/hooks/groundwork_session_snapshot.py \
          "$CLAUDE_DIR"/hooks/groundwork_telemetry.py \
+         "$CLAUDE_DIR"/hooks/groundwork_usage.py \
          "$CLAUDE_DIR"/hooks/groundwork_task_gate.py \
          "$CLAUDE_DIR"/hooks/groundwork_tasks.py \
          "$CLAUDE_DIR"/hooks/groundwork_workflows.py \

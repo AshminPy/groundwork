@@ -318,6 +318,7 @@ groundwork/
 │   ├── block_protected_push.py        denies push to main/master/production + force-push
 │   ├── require_material_review.py     denies finishing a MATERIAL change without a fresh independent review reporting Must-fix: 0
 │   ├── groundwork_session_snapshot.py injects a deterministic repo snapshot (+ investigation continuity, harness version, profile) at session start
+│   ├── groundwork_usage.py            Stop: per-request token usage from the transcript and its subagents, one row set in telemetry/turn_usage.jsonl tagged with repo and task where known; totals are a lower bound
 │   ├── groundwork_telemetry.py        Stop: one schema-2 JSONL record per tool-using task (observed vs declared); PostToolUse/PostToolUseFailure: one minimal per-tool-call record (tool, category, success) to a sibling file — both fail-open
 │   ├── groundwork_task_gate.py        task tracking: intake on each prompt, Claude Code's permission prompt before sensitive actions, evidence recording
 │   ├── groundwork_tasks.py            task ledger, plan reader and the `groundwork task` CLI; imported by the task gate, not a hook itself
