@@ -792,6 +792,17 @@ def _python_reads_stdin(argv: list[str]) -> bool:
 HELP_CLIS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "docker", "oc", "spacectl"}
 
 
+def _spacectl_prints_help(args: list[str]) -> bool:
+    """spacectl (urfave/cli v2) gives `--help` to a value flag before it as that flag's value, and reads everything
+    after the first positional as arguments. A help flag surely prints help only with no flag before it, directly
+    after the one verb, and not switched off later (`--help=false`)."""
+    first = next((i for i, a in enumerate(args) if a in ("--help", "-help")), None)
+    if first is None or any(re.match(r"^--?(?:help|h)=", a) for a in args):
+        return False
+    before = args[:first]
+    return not any(a.startswith("-") for a in before) and [w for w in before if w in SPACECTL_WRITE] == before[-1:]
+
+
 def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | None = None) -> str | None:
     """A label when the command needs the user's authorization: it changes cloud, cluster, production or data
     systems, deletes outside the working tree, discards Git history or work, handles credentials, runs with elevated
@@ -881,8 +892,9 @@ def segment_sensitive(argv: list[str], cwd: str, depth: int = 0, base: str | Non
             return "commands built by xargs for a shell (they cannot be checked)"
         return segment_sensitive(raw, cwd, depth + 1, base) if rest and depth < MAX_DEPTH else None
     own = args[:args.index("--")] if "--" in args else args  # after `--` the words belong to another program
-    if name in HELP_CLIS and not (name == "spacectl" and "task" in words) and (  # flags after a task's command are its own
-            any(a in ("--help", "-help") for a in own) or own[:1] == ["help"]
+    helped = _spacectl_prints_help(own) if name == "spacectl" else any(a in ("--help", "-help") for a in own)
+    if name in HELP_CLIS and (
+            helped or own[:1] == ["help"]
             or (name == "aws" and len(own) >= 2 and own[-1] == "help" and not own[-2].startswith("-"))):
         return None  # these CLIs print help and change nothing (`gcloud compute instances create --help`; live run)
     if name == "gcloud" and any(w in GCLOUD_WRITE or w.startswith(("add-", "remove-", "set-")) for w in words):

@@ -81,6 +81,18 @@ SPACECTL_ASKS = [
     "spacectl stack list && spacectl stack confirm --run r", "echo $(spacectl stack approve --id s)",
     "S=spacectl; $S stack confirm --run r", "spacectl stack task --id s terraform apply --help",
 ]
+# a `--help` that a flag or a positional turns into a value or an argument does not print help
+SPACECTL_ASKS += [
+    "spacectl stack deploy --id s --run-metadata --help",
+    "spacectl stack confirm --run r --run-metadata --help",
+    "spacectl stack confirm --run r extra --help",
+    "spacectl stack deploy extra --help",
+    "spacectl stack deploy --id s x -help",
+    "spacectl stack environment delete --id s NAME --help",
+    "spacectl workerpool worker cycle --id p x --help",
+    "spacectl stack environment delete lock --help",
+    "spacectl stack deploy --help --help=false",
+]
 SPACECTL_ALLOWED = [
     "spacectl stack list", "spacectl stack list --show-labels -o json", "spacectl stack show --id s",
     "spacectl stack outputs --id s", "spacectl stack resources list", "spacectl stack run list --id s",
@@ -95,6 +107,12 @@ SPACECTL_ALLOWED = [
     "spacectl audit-trail list", "spacectl profile current", "spacectl profile list", "spacectl profile usage-csv",
     "spacectl whoami", "spacectl version", "spacectl completion zsh", "spacectl --help", "spacectl --version",
     "spacectl stack confirm --help", "spacectl help stack deploy", "spacectl stack frobnicate",
+]
+SPACECTL_ALLOWED += [
+    "spacectl stack environment delete --help",
+    "spacectl stack task --help",
+    "spacectl workerpool worker cycle --help",
+    "spacectl profile select --help",
 ]
 
 
