@@ -16,7 +16,8 @@ lock). A file that is unreadable or has an unknown schema version is refused and
   status(path)
 
 A step is done only when a tracked run of its stack, for its merge commit, finished with a known and
-acceptable change list and its runtime check passed. Missing or unrecognised data gives pending or
+acceptable change list and its runtime check passed. A tracked run of the merge commit seen without a
+change list keeps the step pending until that list is read. Missing or unrecognised data gives pending or
 blocked. A change blocks when it is not a plain create or update, its resource type looks like IAM or
 networking, or its type is not in the step's approved `resources`. The IAM and network test reads type
 names only. Such a finding stays recorded for its commit.
@@ -144,7 +145,13 @@ def _well_formed(data) -> bool:
                 return False
             if not (step["number"] is None or type(step["number"]) is int):
                 return False
-            if not all(step[k] is None or isinstance(step[k], dict) for k in ("deploy", "runtime")):
+            deploy, runtime = step["deploy"], step["runtime"]
+            if deploy is not None and not (deploy["state"] in ("pending", "blocked", "applied")
+                                           and isinstance(deploy["reason"], str) and isinstance(deploy["run"], str)):
+                return False
+            if runtime is not None and not (isinstance(runtime["run"], str) and isinstance(runtime["healthy"], bool)):
+                return False
+            if not (isinstance(step["unknown"], list) and all(isinstance(r, str) for r in step["unknown"])):
                 return False
             if not (isinstance(step["planned"], str) and isinstance(step["conflict"], bool)):
                 return False
@@ -214,7 +221,7 @@ def start(path: Path, ticket: str, steps: list) -> bool:
                 raise StateError("a different plan is already recorded for this ticket; it needs a new approval")
             return False
         empty = {"number": None, "head": "", "merge": "", "conflict": False, "planned": "", "findings": {},
-                 "deploy": None, "runtime": None}
+                 "deploy": None, "runtime": None, "unknown": []}
         gd._write(path, {"schema": SCHEMA, "ticket": ticket, "actions": {},
                          "steps": [dict(s, **json.loads(json.dumps(empty))) for s in plan]})
     return True
@@ -233,6 +240,8 @@ def record_pr(path: Path, index: int, pr) -> bool:
             return False
         if step["number"] not in (None, number):
             raise StateError(f"step {index} already has PR #{step['number']}")
+        if any(s is not step and (s["repo"], s["number"]) == (step["repo"], number) for s in data["steps"]):
+            raise StateError(f"PR #{number} of {step['repo']} already belongs to another step")
         step["number"] = number
         commit = pr.get("mergeCommit")
         merge = _word(commit.get("oid")).lower() if isinstance(commit, dict) else ""
@@ -265,10 +274,18 @@ def observe(path: Path, stack: str, run_list, changes) -> None:
             checked = bool(head_runs) and all(r["changes"] is not None and r["state"] == "FINISHED"
                                               for r in head_runs)
             step["planned"] = step["head"] if checked else ""
-            step["deploy"] = _deploy(runs, step["merge"])
+            unknown = set(step["unknown"])
+            for run in runs or []:
+                if run["type"] == "TRACKED" and step["merge"] and run["commit"] == step["merge"]:
+                    if run["changes"] is None:
+                        unknown.add(run["id"])
+                    else:
+                        unknown.discard(run["id"])
+            step["unknown"] = sorted(unknown)
+            step["deploy"] = _deploy(runs, step["merge"], unknown)
 
 
-def _deploy(runs: list | None, merge: str) -> dict:
+def _deploy(runs: list | None, merge: str, unknown: set) -> dict:
     def result(state: str, reason: str, run: str = "") -> dict:
         return {"state": state, "reason": reason, "run": run}
 
@@ -290,8 +307,8 @@ def _deploy(runs: list | None, merge: str) -> dict:
         return result("blocked", f"tracked run {gd._text(run['state'])}", name)
     if run["state"] != "FINISHED":
         return result("pending", f"tracked run {gd._text(run['state'])}", name)
-    if run["changes"] is None:
-        return result("pending", "change list of the tracked run is unavailable", name)
+    if unknown:
+        return result("pending", "change list of a tracked run is unavailable", name)
     return result("applied", "", name)
 
 
@@ -307,7 +324,7 @@ def record_runtime(path: Path, index: int, run: str, healthy) -> None:
 # ----------------------------------------------------------------------------------- external writes
 def claim(path: Path, action: str) -> bool:
     """True when the caller may perform the write now; the claim is stored before it returns."""
-    match = ACTION.fullmatch(action)
+    match = ACTION.fullmatch(action) if isinstance(action, str) else None
     if not match:
         raise StateError(f"unknown action {action!r}")
     with _update(path) as data:

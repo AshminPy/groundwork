@@ -144,7 +144,7 @@ def test_run_states() -> None:
     for state in sorted(o.FAILED_STATES):
         o.observe(path, "infra-dev", [run("r1", state=state)], {"r1": [change()]})
         check(f"{state} is blocked", step(path)["state"] == "blocked", step(path))
-    o.observe(path, "infra-dev", [run("r1", state="FAILED"), run("r2", created=2)], {"r2": [change()]})
+    o.observe(path, "infra-dev", [run("r1", state="FAILED"), run("r2", created=2)], {"r1": [], "r2": [change()]})
     check("a later successful retry counts", step(path)["reason"] == "runtime check not recorded", step(path))
     o.observe(path, "infra-dev", [run("r2"), run("r3", state="FAILED", created=2)], {"r2": [change()]})
     check("a later failed run wins", step(path)["state"] == "blocked", step(path))
@@ -239,6 +239,33 @@ def test_finding_stays_for_its_commit() -> None:
     finish()
 
 
+def test_earlier_run_with_unknown_changes() -> None:
+    for state in ("FINISHED", "FAILED"):
+        path = fresh()
+        merged(path)
+        runs = [run("r1", state=state), run("r2", created=2)]
+        o.observe(path, "infra-dev", runs, {"r2": [change()]})
+        check(f"earlier {state} run without changes keeps it pending",
+              step(path)["state"] == "pending" and "change list" in step(path)["reason"], step(path))
+        o.observe(path, "infra-dev", [run("r2", created=2)], {"r2": [change()]})
+        check(f"dropping the {state} run from the list does not clear it",
+              step(path)["state"] == "pending", step(path))
+        o.observe(path, "infra-dev", runs, {"r1": [], "r2": [change()]})
+        check(f"reading the {state} run's changes clears it",
+              step(path)["reason"] == "runtime check not recorded", step(path))
+    finish()
+
+
+def test_one_pr_per_step() -> None:
+    path = fresh([STEPS[0], dict(STEPS[0], stack="infra-qa")])
+    o.record_pr(path, 0, pr())
+    before = path.read_bytes()
+    check("same PR for a second step refused",
+          refused(lambda: o.record_pr(path, 1, pr())) and path.read_bytes() == before)
+    check("another number of the same repo accepted", o.record_pr(path, 1, pr(number=8)) is True)
+    finish()
+
+
 def test_runtime_and_new_run() -> None:
     path = fresh()
     merged(path)
@@ -246,7 +273,7 @@ def test_runtime_and_new_run() -> None:
     o.record_runtime(path, 0, "r1", "yes")
     check("only True is healthy", step(path)["reason"] == "runtime check failed", step(path))
     o.record_runtime(path, 0, "r1", True)
-    o.observe(path, "infra-dev", [run("r1"), run("r2", created=2)], {"r2": [change()]})
+    o.observe(path, "infra-dev", [run("r1"), run("r2", created=2)], {"r1": [change()], "r2": [change()]})
     check("a newer run needs its own runtime check", step(path)["reason"] == "runtime check not recorded")
     check("stale run id refused", refused(lambda: o.record_runtime(path, 0, "r1", True)))
     finish()
@@ -335,6 +362,16 @@ def test_state_file() -> None:
         ok = all(refused(call) for call in (lambda: o.status(path), lambda: o.claim(path, "teams:0"),
                                             lambda: o.start(path, TICKET, STEPS)))
         check(f"{label} file refused and left untouched", ok and path.read_text() == text)
+    for label, key, value in (("empty deploy", "deploy", {}),
+                              ("unknown deploy state", "deploy", {"state": "done", "reason": "", "run": "r1"}),
+                              ("empty runtime", "runtime", {}),
+                              ("text health", "runtime", {"run": "r1", "healthy": "yes"})):
+        data = json.loads(before)
+        data["steps"][0][key] = value
+        path.write_text(json.dumps(data))
+        check(f"{label} refused", refused(lambda: o.load(path)))
+    path.write_bytes(before)
+    check("action None refused", refused(lambda: o.claim(path, None)))
     missing = path.with_name("none.json")
     check("missing record refused", refused(lambda: o.status(missing)) and not missing.exists())
     for bad in ([], [{}], [dict(STEPS[0], resources=None)], [dict(STEPS[0], stack="")]):
