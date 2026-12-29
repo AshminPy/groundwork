@@ -27,7 +27,7 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 ## HUMAN APPROVAL
 
 - Cloud, cluster, infrastructure, production or data changes (`gcloud`/`aws`/`az` mutations, `kubectl` mutations,
-  `terraform apply`/`destroy`, `helm` changes, database writes).
+  `terraform apply`/`destroy`, `helm` changes, mutating `spacectl` verbs, database writes).
 - Deletes outside the working tree and temporary directories.
 - Discarding Git history or work (`git reset --hard`, `git clean -f`, `git checkout -- .`, `git branch -D`,
   `git stash drop`, forced or deleting pushes).
