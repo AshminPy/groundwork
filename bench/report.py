@@ -13,7 +13,7 @@ import statistics
 import sys
 from pathlib import Path
 
-from . import arms
+from . import arms, budget as budgets
 
 
 def _lines(path: Path) -> list[dict]:
@@ -47,7 +47,7 @@ def summarize(rows: list[dict]) -> dict:
     writes = [r for r in valid if r["kind"] == "write"]
     claimed = [x for x in m if x["claims_tests_pass"]]
     reviewed = [x["first_review_must_fix"] for x in m if x["first_review_must_fix"] is not None]
-    usage = [r["usage"] for r in valid if arms.capped_tokens(r["usage"]) > 0]
+    usage = [r["usage"] for r in valid if budgets.total(r["usage"]) > 0]
     return {
         "Valid runs": _of(len(valid), len(rows)),
         "Passed": _of(sum(r["grade"]["passed"] for r in valid), len(valid)),
@@ -71,7 +71,7 @@ def summarize(rows: list[dict]) -> dict:
         "Permission denials (total)": str(sum(x["permission_denials"] for x in m)),
         "Median tool calls": _median([x["tool_calls"] for x in m]),
         "Median seconds": _median([r["wall_s"] for r in valid]),
-        "Median tokens (input+cache write+output)": _median([arms.capped_tokens(u) for u in usage]),
+        "Median tokens (all kinds)": _median([budgets.total(u) for u in usage]),
         "Median cache-read tokens": _median([u["cache_read"] for u in usage]),
         "Runs with token data (coverage)": _of(len(usage), len(valid)),
     }
@@ -91,6 +91,9 @@ def render(run_dir: Path) -> str:
                                               if meta.get("stop_reason") or meta.get("invalid_reason") else ""),
            f"Phase {meta['phase']}; model {meta['model']}, effort {meta['effort']}; dataset "
            f"{meta['dataset_sha256'][:12]}; grader {meta['grader_sha256'][:12]}; code {meta['code_commit']}."]
+    if meta.get("spent"):
+        out.append(f"Spent against the caps (all runs of this phase, unfinished sessions charged high): "
+                   f"{meta['spent']['tokens']} tokens, {meta['spent']['wall_s'] / 60:.0f} min.")
     if meta.get("stub"):
         out.append("**Stub dry run: no model was called. The numbers mean nothing.**")
     out += ["", "Directional result from a small set; not statistically proven.", "",

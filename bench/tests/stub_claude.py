@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 if len(sys.argv) > 1 and sys.argv[1] == "auth":
-    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                      "subscriptionType": "stub"}))
     sys.exit(0)
 sys.stdin.read()
 cwd = Path.cwd()

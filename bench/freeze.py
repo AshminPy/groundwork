@@ -21,7 +21,7 @@ FROZEN = BENCH / "FROZEN.json"
 RELEASE_RULE = BENCH / "release_rule.md"
 TRIALS = {"calibration": 1, "scored": 3}
 GRADER_FILES = ("graders.py", "grader_sandbox.py")
-PROTOCOL_FILES = ("_adapter.py", "arms.py", "canary.py", "prepare_arms.py", "run.py", "report.py", "freeze.py")
+PROTOCOL_FILES = ("_adapter.py", "arms.py", "budget.py", "canary.py", "prepare_arms.py", "run.py", "report.py", "freeze.py")
 
 
 def _hash(files: list[Path]) -> str:

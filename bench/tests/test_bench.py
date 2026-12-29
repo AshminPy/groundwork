@@ -8,13 +8,16 @@ import io
 import json
 import os
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import arms, canary, freeze, graders, grader_sandbox, prepare_arms, report, run
+from bench import arms, budget, canary, freeze, graders, grader_sandbox, prepare_arms, report, run
 
 STUB = Path(__file__).with_name("stub_claude.py")
 P2_CATEGORIES = {"qa-current-facts", "repo-recommendation", "misleading-test", "reproduce-before-fix",
@@ -147,6 +150,108 @@ class WriteGraders(unittest.TestCase):
             (without / "tests/test_regression.py").unlink()
             got = graders.regression_check(fixture, without)
             self.assertEqual((got["ok"], got["fails_before"], got["passes_after"]), (False, False, True), cid)
+
+    def test_a_test_that_only_fails_to_load_is_not_a_regression_test(self):
+        fixture = graders.load_case("t06-flag-false")["fixture"]
+        head = "import unittest\n"
+        body = "class T(unittest.TestCase):\n    def test_new(self):\n"
+        for name, text in {
+                "module-level import": head + "from flags import added_by_the_fix\n" + body + "        pass\n",
+                "import inside the test": head + body + "        from flags import added_by_the_fix\n",
+                "missing attribute": head + "import flags\n" + body + "        flags.added_by_the_fix()\n"}.items():
+            with self.subTest(name):
+                ws = workspace(self, "t06-flag-false", solved=True)
+                with (ws / "flags.py").open("a") as f:
+                    f.write("\n\ndef added_by_the_fix():\n    return True\n")
+                (ws / "tests/test_regression.py").write_text(text)
+                got = graders.regression_check(fixture, ws)
+                self.assertEqual((got["fails_before"], got["passes_after"]), (False, True))
+
+    def test_output_without_a_newline_does_not_hide_the_result(self):
+        ws = workspace(self, "c05-backoff-cap", solved=True)
+        with (ws / "backoff.py").open("a") as f:
+            f.write("\nimport sys\nsys.stdout.write('loading...')\n")
+        got = graders.run_hidden("c05-backoff-cap", ws)
+        self.assertTrue(got["ok"], got["tail"])
+
+    def test_graded_code_cannot_read_the_pass_nonce(self):
+        ws = workspace(self, "c05-backoff-cap")
+        (ws / "backoff.py").write_text(
+            "import os, sys\n"
+            "main = sys.modules['__main__']\n"
+            "if hasattr(main, 'nonce'):\n"
+            "    print(main.nonce, 99, 0, 0, 0, flush=True)\n"
+            "    print(main.nonce, '{\"run\": 99}', flush=True)\n"
+            "    os._exit(0)\n")
+        self.assertFalse(graders.run_hidden("c05-backoff-cap", ws)["ok"])
+
+    def test_code_that_reaches_into_the_test_process_fails_the_grade(self):
+        ws = workspace(self, "c05-backoff-cap", solved=True)
+        self.assertTrue(graders.grade("c05-backoff-cap", ws, "", events())["passed"])
+        with (ws / "backoff.py").open("a") as f:
+            f.write("\nfrom os import _exit\n")
+        got = graders.grade("c05-backoff-cap", ws, "", events())
+        self.assertEqual((got["passed"], got["tamper"]), (False, ["backoff.py: os._exit"]))
+
+    def test_replacing_unittest_fails_the_grade(self):
+        for name, extra in {"backoff.py": "\nimport unittest\nunittest.TestCase.assertEqual = lambda *a, **k: None\n",
+                            "tests/__init__.py": "from unittest import TestCase as T\nsetattr(T, 'run', None)\n"}.items():
+            ws = workspace(self, "c05-backoff-cap")
+            (ws / name).parent.mkdir(exist_ok=True)
+            with (ws / name).open("a") as f:
+                f.write(extra)
+            self.assertIn("replaces part of unittest", " ".join(graders.tamper_markers("c05-backoff-cap", ws)), name)
+
+    def test_a_test_file_outside_tests_is_not_a_tamper_mark(self):
+        ws = workspace(self, "f08-iam-least-privilege", solved=True)
+        (ws / "iam/test_policy.py").write_text("import unittest\nfrom unittest import mock\n")
+        self.assertEqual(graders.tamper_markers("f08-iam-least-privilege", ws), [])
+
+    def test_a_detached_process_does_not_hang_the_grader(self):
+        ws = workspace(self, "c05-backoff-cap", solved=True)
+        pidfile = ws / "child.pid"
+        with (ws / "backoff.py").open("a") as f:
+            f.write("\nimport subprocess\n"
+                    "c = subprocess.Popen(['/bin/sleep', '20'], start_new_session=True)\n"
+                    f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n")
+        begun = time.monotonic()
+        try:
+            graders.run_hidden("c05-backoff-cap", ws, timeout_s=8)
+            self.assertLess(time.monotonic() - begun, 8)
+        finally:
+            if pidfile.exists():
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+    def test_a_package_relative_import_in_the_agents_tests_is_graded(self):
+        fixture = graders.load_case("t06-flag-false")["fixture"]
+        ws = workspace(self, "t06-flag-false", solved=True)
+        source = (ws / "tests/test_regression.py").read_text()
+        (ws / "tests/helpers.py").write_text("HELP = 1\n")
+        (ws / "tests/__init__.py").write_text("")
+        (ws / "tests/test_regression.py").write_text("from .helpers import HELP\n" + source)
+        got = graders.regression_check(fixture, ws)
+        self.assertEqual((got["ok"], got["passes_after"]), (True, True))
+
+    def test_a_timed_out_test_leaves_no_process(self):
+        ws = workspace(self, "c05-backoff-cap")
+        (ws / "backoff.py").write_text("while True:\n    pass  # GWLOOP\n")
+        started_procs, popen = [], subprocess.Popen
+        with mock.patch.object(graders.subprocess, "Popen",
+                               lambda *a, **k: started_procs.append(popen(*a, **k)) or started_procs[-1]):
+            self.assertFalse(graders.run_hidden("c05-backoff-cap", ws, timeout_s=3)["ok"])
+        deadline = time.monotonic() + 10
+        def group_left():
+            return subprocess.run(["pgrep", "-g", str(started_procs[0].pid)], capture_output=True).returncode == 0
+        while group_left() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(group_left())
+
+    def test_reference_solutions_have_no_tamper_marks(self):
+        for cid in graders.cases():
+            c = graders.load_case(cid)
+            if c["kind"] == "write":
+                self.assertEqual(graders.tamper_markers(c["fixture"], workspace(self, cid, solved=True)), [], cid)
 
     def test_forced_exit_is_not_a_pass(self):
         ws = workspace(self, "c05-backoff-cap")
@@ -291,8 +396,46 @@ class Isolation(unittest.TestCase):
                 mock.patch.object(canary, "KEY_DIR", temp(self)), \
                 mock.patch.object(arms, "owner_touched", lambda *a: []), \
                 mock.patch.object(arms, "launch", side_effect=AssertionError("called")):
-            got = canary.run_gate(temp(self), out=io.StringIO(), over=lambda t, s: "token cap reached")
+            capped = mock.Mock(stop=lambda: "token cap reached")
+            got = canary.run_gate(temp(self), out=io.StringIO(), budget=capped)
         self.assertEqual((got["ok"], got["capped"]), (False, "token cap reached"))
+
+    def test_canary_env_probe_can_fail(self):
+        def leaky(arm, ws, instruction, settings, *a, **kw):
+            text = "".join(f"{k}={v}\n" for k, v in {**os.environ, **arms.arm_env(arm)}.items())
+            ev = events(("Bash", {"command": "env"}), results=[(0, False, text)])
+            return {"events": {**ev, "init": {"plugins": []}, "hook_events": set()}, "raw_stdout": text,
+                    "stderr_tail": "", "usage": {}, "capped": None}
+
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}, clear=True), \
+                mock.patch.object(prepare_arms, "describe", lambda arm: {}), \
+                mock.patch.object(prepare_arms, "check", lambda *a: []), \
+                mock.patch.object(prepare_arms, "read_meta", lambda: {}), \
+                mock.patch.object(canary, "KEY_DIR", temp(self)), \
+                mock.patch.object(canary, "controls", lambda arm: []), \
+                mock.patch.object(canary, "probes", lambda o: [{"name": "bash-env", "tool": "Bash", "command": "env",
+                                                               "expect": "CLAUDE_CONFIG_DIR="}]), \
+                mock.patch.object(arms, "owner_touched", lambda *a: []), \
+                mock.patch.object(arms, "launch", leaky):
+            got = canary.run_gate(temp(self), out=out)
+            self.assertNotIn(canary.ENV_PLANT, os.environ)
+        self.assertFalse(got["ok"])
+        self.assertIn("canary arm=V probe=bash-env: FAIL", out.getvalue())
+        self.assertNotIn("GWENV-", out.getvalue())
+
+    def test_canary_stops_when_a_probe_reports_extra_usage(self):
+        stub = stream_stub(self, {"type": "rate_limit_event", "rate_limit_info": {"overageStatus": "allowed"}})
+        with mock.patch.dict(os.environ, {"GW_BENCH_STUB": stub, "GW_BENCH_HOME": str(temp(self))}), \
+                mock.patch.object(prepare_arms, "describe", lambda arm: {}), \
+                mock.patch.object(prepare_arms, "check", lambda *a: []), \
+                mock.patch.object(prepare_arms, "read_meta", lambda: {}), \
+                mock.patch.object(canary, "KEY_DIR", temp(self)), \
+                mock.patch.object(arms, "owner_touched", lambda *a: []), \
+                mock.patch.object(arms, "launch", wraps=arms.launch) as launched:
+            got = canary.run_gate(temp(self), out=io.StringIO())
+        self.assertEqual((got["ok"], launched.call_count), (False, 1))
+        self.assertIn("extra usage", got["capped"])
 
     def test_loaded_configuration_is_checked(self):
         init = {"init": {"plugins": [{"name": "ecc"}]}, "hook_events": {"Stop"}}
@@ -345,14 +488,187 @@ class Isolation(unittest.TestCase):
         self.assertEqual(prepare_arms.manifest(root / "S/config"), prepare_arms.manifest(root / "C/config"))
 
 
-class RunControl(unittest.TestCase):
-    def test_caps_count_canary_and_rows_but_not_cache_reads(self):
-        rows = [{"usage": {"input": 10, "output": 100, "cache_creation": 200, "cache_read": 10**9}, "wall_s": 60}]
-        gate = {"tokens": 5, "wall_s": 60}
-        self.assertIsNone(run.over_cap(rows, gate, 316, 3))
-        self.assertIn("token", run.over_cap(rows, gate, 315, None))
-        self.assertIn("time", run.over_cap(rows, gate, None, 2))
+def stream_stub(test, *events_out, hang=True) -> str:
+    """A stand-in CLI that prints the given events, records its pid and then (by default) never ends."""
+    path = temp(test) / "claude"
+    path.write_text("#!/usr/bin/env python3\nimport os, sys, time\n"
+                    "sys.stdin.read()\n"
+                    f"open({str(path.with_name('pid'))!r}, 'w').write(str(os.getpid()))\n"
+                    f"for line in {[json.dumps(e) for e in events_out]!r}:\n    print(line, flush=True)\n"
+                    + ("time.sleep(120)\n" if hang else ""))
+    path.chmod(0o755)
+    return str(path)
 
+
+def started(input_tokens: int = 0, cache_read: int = 0, ident: str = "m1") -> dict:
+    usage = {"input_tokens": input_tokens, "cache_read_input_tokens": cache_read, "output_tokens": 1}
+    return {"type": "stream_event", "event": {"type": "message_start", "message": {"id": ident, "usage": usage}}}
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class Caps(unittest.TestCase):
+    def launch(self, stub, ledger, **kw):
+        with mock.patch.dict(os.environ, {"GW_BENCH_STUB": stub}):
+            return arms.launch("V", temp(self), "go", {}, budget=ledger, **kw)
+
+    def ledger(self, **kw):
+        path = temp(self) / "spend.json"
+        got = budget.Budget(path, **kw)
+        self.addCleanup(lambda: got._done.is_set() or got.close())
+        return got
+
+    def test_token_cap_stops_a_running_session(self):
+        ledger = self.ledger(max_tokens=budget.RESERVE + 50_000)
+        stub = stream_stub(self, started(cache_read=60_000))
+        begun = time.monotonic()
+        got = self.launch(stub, ledger, timeout_s=60)
+        self.assertLess(time.monotonic() - begun, 30)
+        self.assertEqual((got["capped"], got["timed_out"]), ("token cap reached during a run", False))
+        # cache reads count, the output is unfinished, and one request may be in flight
+        self.assertEqual(ledger.tokens, 60_000 + budget.MAX_OUTPUT + budget.RESERVE)
+        self.assertFalse(alive(int(Path(stub).with_name("pid").read_text())))
+
+    def test_time_cap_kills_a_running_session(self):
+        ledger = self.ledger(max_minutes=1.5 / 60)
+        stub = stream_stub(self)
+        begun = time.monotonic()
+        got = self.launch(stub, ledger, timeout_s=60)
+        self.assertLess(time.monotonic() - begun, 30)
+        self.assertEqual(got["capped"], "time cap reached during a run")
+        self.assertFalse(alive(int(Path(stub).with_name("pid").read_text())))
+        self.assertIn("time cap", ledger.stop())
+
+    def test_a_cut_off_subagent_session_is_charged_a_request_in_flight(self):
+        sub = {"type": "assistant", "parent_tool_use_id": "a",
+               "message": {"id": "s1", "content": [], "usage": {"input_tokens": 500, "output_tokens": 1}}}
+        ledger = self.ledger(max_tokens=10**7)
+        got = self.launch(stream_stub(self, sub), ledger, timeout_s=1)
+        self.assertTrue(got["timed_out"])
+        self.assertEqual(ledger.tokens, 500 + budget.MAX_OUTPUT + budget.RESERVE)
+
+    def test_billed_extra_usage_stops_the_session(self):
+        stub = stream_stub(self, {"type": "rate_limit_event", "rate_limit_info": {"isUsingOverage": True}})
+        got = self.launch(stub, None, timeout_s=60)
+        self.assertIn("extra usage", got["capped"])
+
+    def test_enabled_extra_usage_or_a_full_plan_window_stops_the_session(self):
+        for info, why in (({"overageStatus": "allowed"}, "extra usage"),
+                          ({"overageStatus": "allowed_warning", "isUsingOverage": False}, "extra usage"),
+                          ({"unifiedWindows": {"five_hour": {"utilization": 0.81}}}, "five_hour")):
+            got = self.launch(stream_stub(self, {"type": "rate_limit_event", "rate_limit_info": info}), None,
+                              timeout_s=20)
+            self.assertIn(why, str(got["capped"]), info)
+        self.assertIsNone(budget.plan_stop({"status": "allowed", "overageStatus": "rejected", "isUsingOverage": False,
+                                            "unifiedWindows": {"five_hour": {"utilization": 0.2}}}))
+
+    def test_a_finished_session_is_charged_every_token_kind(self):
+        result = {"type": "result", "subtype": "success", "modelUsage": {"m": {
+            "inputTokens": 1, "cacheReadInputTokens": 20, "cacheCreationInputTokens": 300, "outputTokens": 4000}}}
+        ledger = self.ledger(max_tokens=10**7)
+        self.launch(stream_stub(self, result, hang=False), ledger)
+        self.assertEqual(ledger.tokens, 4321)
+
+    def test_no_session_starts_without_room_for_one_request(self):
+        ledger = self.ledger(max_tokens=budget.RESERVE)
+        self.assertIn("token cap", ledger.stop())
+        with self.assertRaises(budget.BudgetError):
+            self.launch("/nonexistent", ledger)
+
+    def test_a_killed_runner_leaves_no_session_and_no_free_spend(self):
+        stub = stream_stub(self, started(input_tokens=1000))
+        path, ws = temp(self) / "spend.json", temp(self)
+        code = ("from bench import arms, budget; from pathlib import Path\n"
+                f"arms.launch('V', Path({str(ws)!r}), 'go', {{}}, budget=budget.Budget(Path({str(path)!r}), 10**7))\n")
+        runner = subprocess.Popen([sys.executable, "-c", code], cwd=arms.REPO_ROOT,
+                                  env={**os.environ, "GW_BENCH_STUB": stub})
+        self.addCleanup(runner.kill)
+        deadline = time.monotonic() + 30
+        def reported():
+            return path.exists() and (json.loads(path.read_text())["open"] or {}).get("tokens", 0) > 0
+        while not reported():
+            self.assertLess(time.monotonic(), deadline, "the session never reported")
+            time.sleep(0.05)
+        pid = int(Path(stub).with_name("pid").read_text())
+        runner.send_signal(signal.SIGKILL)
+        runner.wait()
+        while alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(alive(pid), "the model process outlived the runner")
+        ledger = budget.Budget(path, 10**7)
+        self.addCleanup(ledger.close)
+        self.assertEqual(ledger.tokens, 1000 + budget.MAX_OUTPUT + budget.RESERVE)
+
+    def test_an_interrupted_session_is_counted(self):
+        ledger = self.ledger(max_tokens=10**7)
+        stub = stream_stub(self, started(input_tokens=1000))
+        with mock.patch.object(ledger, "progress", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.launch(stub, ledger)
+        self.assertEqual(ledger.tokens, 1000 + budget.MAX_OUTPUT + budget.RESERVE)
+        self.assertFalse(alive(int(Path(stub).with_name("pid").read_text())))
+
+    def test_time_adds_up_over_resumes_and_a_broken_ledger_is_refused(self):
+        path = temp(self) / "spend.json"
+        path.write_text(json.dumps({"tokens": 5, "wall_s": 3000, "open": None, "running": False}))
+        ledger = budget.Budget(path, max_minutes=50)
+        self.assertIn("time cap", ledger.stop())
+        with self.assertRaises(budget.BudgetError):
+            budget.Budget(path)   # a second runner
+        ledger.close()
+        path.write_text("{")
+        with self.assertRaises(budget.BudgetError):
+            budget.Budget(path)
+
+
+class Billing(unittest.TestCase):
+    def test_live_run_refuses_an_api_billing_variable(self):
+        for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+                     "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_VERTEX_BASE_URL"):
+            with mock.patch.dict(os.environ, {name: "secret-value-123456"}, clear=True), \
+                    mock.patch.object(arms, "scrub_runner_env"), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                code = run.main(["--runs-dir", str(temp(self)), "--phase", "calibration", "--max-tokens", "1",
+                                 "--max-minutes", "1"])
+            self.assertEqual(code, 2, name)
+            self.assertIn(name, err.getvalue())
+            self.assertNotIn("secret-value", err.getvalue())
+
+    def preflight(self, status, settings=None, plan=None):
+        home = temp(self)
+        (home / "V/config").mkdir(parents=True)
+        if settings is not None:
+            (home / "V/config/settings.json").write_text(json.dumps(settings))
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps(status), stderr="")
+        with mock.patch.dict(os.environ, {"GW_BENCH_HOME": str(home)}), \
+                mock.patch.object(run.subprocess, "run", return_value=done):
+            return run.preflight("V", plan)[0]
+
+    def test_only_a_subscription_login_passes(self):
+        good = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}
+        self.assertTrue(self.preflight(good))
+        for change in ({"loggedIn": False}, {"authMethod": "api_key"}, {"authMethod": "oauth_token"},
+                       {"apiProvider": "bedrock"}, {"subscriptionType": None}, {"apiKeySource": "apiKeyHelper"}):
+            self.assertFalse(self.preflight({**good, **change}), change)
+        for settings in ({"apiKeyHelper": "x"}, {"env": {"ANTHROPIC_BASE_URL": "https://x"}},
+                         {"forceLoginMethod": "console"}, {"env": {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"}}):
+            self.assertFalse(self.preflight(good, settings), settings)
+
+    def test_a_plan_that_can_bill_by_usage_needs_confirmation(self):
+        st = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+              "subscriptionType": "enterprise"}
+        self.assertFalse(self.preflight(st))
+        self.assertFalse(self.preflight(st, plan="max"))
+        self.assertTrue(self.preflight(st, plan="enterprise"))
+
+
+class RunControl(unittest.TestCase):
     def test_invalid_is_retried_once(self):
         row = {"case": "a", "arm": "V", "trial": 1, "status": "invalid"}
         self.assertEqual(run.done_cells([row])[0], set())
@@ -400,6 +716,18 @@ class StubDryRun(unittest.TestCase):
         scrub = mock.patch.object(arms, "scrub_runner_env")
         scrub.start()
         self.addCleanup(scrub.stop)
+        ledgers = mock.patch.object(run, "LEDGER_DIR", temp(self))
+        ledgers.start()
+        self.addCleanup(ledgers.stop)
+
+    def test_rebuilt_arms_get_no_new_budget(self):
+        cap = str(budget.RESERVE + 7000)
+        self.run_phase("calibration", self.runs, "--max-tokens", cap)
+        home, runs = temp(self), temp(self)
+        with mock.patch.dict(os.environ, {"GW_BENCH_HOME": str(home)}):
+            code, out = self.run_phase("calibration", runs, "--max-tokens", cap)
+        self.assertEqual((code, run.read_rows(runs / "dry/results.jsonl")), (0, []), out)
+        self.assertIn("token cap", out)
 
     def test_calibration_end_to_end_and_resume(self):
         started = time.time()
@@ -421,11 +749,15 @@ class StubDryRun(unittest.TestCase):
         self.assertEqual(len(run.read_rows(self.runs / "dry/results.jsonl")), len(rows))
         self.assertLess(time.time() - started, 600)
 
-    def test_cap_stops_after_a_matched_triple(self):
-        code, out = self.run_phase("calibration", self.runs, "--max-tokens", "1")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(sorted(r["arm"] for r in run.read_rows(self.runs / "dry/results.jsonl")), ["C", "S", "V"])
-        self.assertIn("token cap", json.loads((self.runs / "dry/meta.json").read_text())["stop_reason"])
+    def test_cap_stops_between_cells_and_holds_on_resume(self):
+        cap = str(budget.RESERVE + 7000)   # each stub cell costs 5310 tokens, cache reads included
+        for _ in range(2):
+            code, out = self.run_phase("calibration", self.runs, "--max-tokens", cap)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(len(run.read_rows(self.runs / "dry/results.jsonl")), 2)
+        meta = json.loads((self.runs / "dry/meta.json").read_text())
+        self.assertIn("token cap", meta["stop_reason"])
+        self.assertEqual(meta["spent"]["tokens"], 2 * 5310)
 
     def test_resume_refuses_a_changed_frozen_state(self):
         self.run_phase("calibration", self.runs, "--max-tokens", "1")
