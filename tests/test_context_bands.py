@@ -6,6 +6,7 @@ Run: python3 tests/test_context_bands.py   (or: python3 -m pytest tests -q)
 """
 import datetime as dt
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -46,6 +47,9 @@ def load(path: Path, name: str):
     return mod
 
 
+PROMPTS = itertools.count()
+
+
 def iso(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
@@ -55,7 +59,7 @@ def event(ts: str, sid="s1", outcome="complete", tests=True, ctx=None) -> dict:
                 "files_changed": 1, "tests_run": tests, "implementation_performed": True, "deployment_performed": False}
     if ctx is not None:
         observed["ctx_pct"] = ctx
-    return {"schema": 2, "ts": ts, "session_id": sid, "prompt_id": "p", "harness": "Groundwork", "harness_version": "2.5.0",
+    return {"schema": 2, "ts": ts, "session_id": sid, "prompt_id": f"p{next(PROMPTS)}", "harness": "Groundwork", "harness_version": "2.5.0",
             "cwd_hash": "abc", "observed": observed,
             "declared": {"block_present": True, "playbook": "IMPLEMENT", "execution_mode": "single_agent", "agent_count": 0,
                          "agent_roles": [], "evidence_sources": ["repo"], "validation": "verified", "environment": "unknown",

@@ -27,6 +27,10 @@ output-contract.md asks for, or the older block) OR the current turn used at lea
 with no tool use produces no record. When the block is missing, observed facts are still
 recorded and `declared.block_present` is false (declared fields stay "unknown").
 
+A record describes one Stop, not one task: a prompt that stops again (a Stop hook sent Claude back)
+appends another record with the same session_id and prompt_id. Readers that count tasks combine them
+(scripts/groundwork_report.py's one_per_prompt()).
+
 What is recorded (identifiers and aggregates only — never prompt text, command text, file
 paths, secrets, or reasoning):
   - from the metadata block (as the model stated it): playbook, execution mode, agent count and

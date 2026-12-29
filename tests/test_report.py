@@ -5,6 +5,7 @@ Run: python3 tests/test_report.py   (or: python3 -m pytest tests -q)
 """
 import datetime as dt
 import importlib.util
+import itertools
 import json
 import os
 import plistlib
@@ -39,6 +40,9 @@ def finish() -> None:
     assert not failures, "\n".join(failures)
 
 
+PROMPTS = itertools.count()
+
+
 def load():
     spec = importlib.util.spec_from_file_location("gw_report", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
@@ -49,7 +53,7 @@ def load():
 def rec(day, profile="work", playbook="IMPLEMENT", version="1.3.3", env="unknown", exec_mode="single_agent",
         outcome="complete", validation="verified", block=True, evidence=("repo", "tests"), tests=True, impl=True,
         deploy=False, tools=("Bash", "Edit"), mcp=(), clarify=False) -> dict:
-    return {"schema": 2, "ts": f"{day}T10:00:00Z", "session_id": "s", "prompt_id": "p", "harness": "Groundwork",
+    return {"schema": 2, "ts": f"{day}T10:00:00Z", "session_id": "s", "prompt_id": f"p{next(PROMPTS)}", "harness": "Groundwork",
             "harness_version": version, "cwd_hash": "abc",
             "observed": {"profile": profile, "tools": list(tools), "mcp_servers": list(mcp), "agent_calls": 0, "agent_types": [],
                          "files_changed": 2 if impl else 0, "tests_run": tests, "implementation_performed": impl, "deployment_performed": deploy},
@@ -171,6 +175,7 @@ def test_report() -> None:
         check("day buckets", gran == "day" and all(len(b["day"]) == 10 for b in buckets))
         c = m.compute(buckets, 30, ref)
         s = c["summary"]
+        # (compliance counts tool-using tasks only: the bare record ran no tool)
         # (ref-30, ref]: 8 + 15 + v1 + bare = 25 tasks; known outcomes: 6 complete + failed + partial + 10 complete + 2 blocked = 20
         check("30d total 25", s["total"] == 25, str(s["total"]))
         check("30d completion 16/20", s["completion"] == {"rate": 80.0, "num": 16, "den": 20}, json.dumps(s["completion"]))
@@ -178,14 +183,14 @@ def test_report() -> None:
         check("30d verified outcome 16/16", s["verified_outcome"] == {"rate": 100.0, "num": 16, "den": 16}, json.dumps(s["verified_outcome"]))
         # validation known: verified 17 (16 complete + 1 unknown-outcome), partial 2 (VALIDATE + v1), not_verified 3 -> 17/22
         check("30d validation 17/22", s["validation"] == {"rate": round(100 * 17 / 22, 1), "num": 17, "den": 22}, json.dumps(s["validation"]))
-        check("30d compliance 23/25", s["compliance"] == {"rate": 92.0, "num": 23, "den": 25}, json.dumps(s["compliance"]))
+        check("30d compliance 22/24", s["compliance"] == {"rate": round(100 * 22 / 24, 1), "num": 22, "den": 24}, json.dumps(s["compliance"]))
         check("30d evidence 22/23 (bare record declares none)", s["evidence"] == {"rate": round(100 * 22 / 23, 1), "num": 22, "den": 23}, json.dumps(s["evidence"]))
         check("30d unknown outcomes counted but excluded from denominators", s["outcomes"]["unknown"] == 5 and s["known"] == 20, json.dumps(s["outcomes"]))
         check("rework and accuracy are None (insufficient data), never 0", c["rework"] is None and c["accuracy"] is None)
         # -- gaps (deterministic sentences)
         gaps = "\n".join(c["gaps"])
         check("gap: highest-gap playbook needs >=3 known outcomes (TROUBLESHOOT has 2) -> IMPLEMENT/VALIDATE/DEPLOY excluded too -> none or IMPLEMENT", ("has the highest gap rate" not in gaps) or ("IMPLEMENT" in gaps), gaps)
-        check("gap: compliance sentence with counts", "Metadata compliance is 92% (2 of 25" in gaps, gaps)
+        check("gap: compliance sentence with counts", "Metadata compliance is 92% (2 of 24" in gaps, gaps)
         check("gap: files changed without verified validation (failed DEPLOY + 2 no-block turns)", "3 task(s) that changed files did not declare verified validation" in gaps, gaps)
         check("gap: unknown outcomes sentence", "5 task(s) had no recognisable outcome" in gaps, gaps)
         check("gap: blocked + clarifying questions", "2 task(s) ended blocked; 2 asked a clarifying question" in gaps, gaps)
@@ -380,10 +385,87 @@ def test_report() -> None:
     finish()
 
 
+def test_one_task_per_prompt() -> None:
+    print("one task per prompt")
+    m = load()
+    ref = dt.date(2026, 9, 21)
+
+    def row(prompt_id, session_id="s1", day="2026-09-20", **kw):
+        return m.normalise({**rec(day, **kw), "session_id": session_id, "prompt_id": prompt_id})
+
+    # one prompt stopped twice: the re-stop ran no tools and declared no outcome
+    first = row("p1", outcome="complete", validation="partial", block=False, evidence=(), exec_mode="subagents",
+                tools=("Bash", "Edit"))
+    again = row("p1", outcome="unknown", validation="verified", block=True, evidence=("repo",), tests=False, impl=False,
+                tools=(), mcp=("github",))
+    s = m.compute(m.aggregate([first, again])[0], 30, ref)
+    got = s["summary"]
+    check("two Stops of one prompt count as one task", got["total"] == 1, json.dumps(got))
+    check("observed facts survive the re-stop", got["verified_outcome"] == {"rate": 100.0, "num": 1, "den": 1}
+          and s["tools"] == {"Bash": 1, "Edit": 1} and s["mcp"] == {"github": 1} and s["exec_modes"] == {"subagents": 1}, json.dumps(s))
+    check("latest known declared value wins", got["outcomes"]["complete"] == 1 and got["validations"]["verified"] == 1
+          and got["compliance"] == {"rate": 100.0, "num": 1, "den": 1}, json.dumps(got))
+    other = [row("p1"), row("p2"), row("p1", session_id="s2"), row("unknown"), row("unknown"), row(""), row("")]
+    check("other prompts, sessions and rows without an id stay separate", m.compute(m.aggregate(other)[0], 30, ref)["summary"]["total"] == 7)
+    bands = m.context_bands([dict(first, ctx=10.0), dict(again, ctx=40.0)], {}, 30, ref)
+    check("context bands count the prompt once, at its last reading",
+          [b["n"] for b in bands["bands"]] == [0, 1, 0, 0, 0] and bands["recorded"] == 1, json.dumps(bands))
+    finish()
+
+
+def test_rates_round_once() -> None:
+    print("rates round once")
+    m = load()
+    ref = dt.date(2026, 9, 21)
+    d = lambda n: (ref - dt.timedelta(days=n)).isoformat()
+    # by hand: 5/11 = 45.45% -> 45; 6/11 = 54.55% -> 55; 1/8 = 12.5% -> 13 (half up)
+    check("5/11 shows 45%", m.fmt(m._rate(5, 11)) == "45% (5/11)", m.fmt(m._rate(5, 11)))
+    check("6/11 shows 55% and 1/8 shows 13%", m.fmt(m._rate(6, 11)) == "55% (6/11)" and m.fmt(m._rate(1, 8)) == "13% (1/8)")
+    norm = lambda rows: [m.normalise(r) for r in rows]
+    now = [rec(d(1), block=i < 5) for i in range(11)]
+    buckets = m.aggregate(norm(now))[0]
+    gaps = "\n".join(m.compute(buckets, 30, ref)["gaps"])
+    check("gap sentence rounds once too", "Metadata compliance is 45%" in gaps, gaps)
+    # trend: 8/15 = 53.33% now, 10/21 = 47.62% before: difference 5.71 points -> 6
+    rows = [rec(d(1), outcome="complete" if i < 8 else "failed") for i in range(15)]
+    rows += [rec(d(40), outcome="complete" if i < 10 else "failed") for i in range(21)]
+    t = m.compute(m.aggregate(norm(rows))[0], 30, ref)["trends"]
+    check("trend comes from the counts", m.fmt_trend(t["completion"]) == " ↑6%", str(t))
+    # 3/5 = 60% now, 6/11 = 54.55% before: difference 5.45 points -> 5 (60.0 - 54.5 = 5.5 would show 6)
+    rows = [rec(d(1), outcome="complete" if i < 3 else "failed") for i in range(5)]
+    rows += [rec(d(40), outcome="complete" if i < 6 else "failed") for i in range(11)]
+    t = m.compute(m.aggregate(norm(rows))[0], 30, ref)["trends"]
+    check("trend rounds once", m.fmt_trend(t["completion"]) == " ↑5%", str(t))
+    if shutil.which("node"):
+        page = m.render_html(buckets, {"ref": ref.isoformat(), "window_days": 30, "granularity": "day", "generated": "x",
+                                       "stats": {"lines": 11, "malformed": 0}})
+        js = js_metrics(page, 30, {})
+        check("dashboard JS prints the same gap sentence", "\n".join(js["gaps"]) == gaps, json.dumps(js.get("gaps")))
+    finish()
+
+
+def test_compliance_counts_tool_using_tasks() -> None:
+    print("metadata compliance denominator")
+    m = load()
+    ref = dt.date(2026, 9, 21)
+    day = (ref - dt.timedelta(days=1)).isoformat()
+    # by hand: 2 tool-using tasks, 1 with a block; 1 reply with a block and no tool -> 1/2
+    rows = [rec(day, block=False), rec(day), rec(day, tools=())]
+    c = m.compute(m.aggregate([m.normalise(r) for r in rows])[0], 30, ref)
+    got = c["summary"]
+    check("a reply that used no tool is not a tool-using task",
+          got["total"] == 3 and got["compliance"] == {"rate": 50.0, "num": 1, "den": 2}, json.dumps(got["compliance"]))
+    check("gap sentence counts tool-using tasks", any("(1 of 2 tool-using tasks" in g for g in c["gaps"]), str(c["gaps"]))
+    only = m.compute(m.aggregate([m.normalise(rec(day, tools=()))])[0], 30, ref)["summary"]
+    check("no tool-using task -> compliance N/A, never 0%", only["compliance"] is None, json.dumps(only["compliance"]))
+    finish()
+
+
 if __name__ == "__main__":
-    try:
-        test_report()
-    except AssertionError:
-        pass
+    for test in (test_report, test_one_task_per_prompt, test_rates_round_once, test_compliance_counts_tool_using_tasks):
+        try:
+            test()
+        except AssertionError:
+            pass
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

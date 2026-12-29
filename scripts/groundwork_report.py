@@ -140,12 +140,39 @@ def normalise(raw: dict):
         # for context_bands() only — never copied into buckets, so the page never embeds them
         "ctx": _ctx(ob.get("ctx_pct")),
         "sid": str(raw.get("session_id") or "")[:80],
+        "pid": str(raw.get("prompt_id") or "")[:80],
         "ts": ts[:20],
     }
 
 
 def _ctx(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100 else None
+
+
+def one_per_prompt(records: list) -> list:
+    """One record per task. The telemetry hook writes a row at every Stop, so a prompt that stopped
+    more than once (a Stop hook sent Claude back) has several rows: flags and tool names are
+    combined, and each declared field takes its latest known value. A row without a session or
+    prompt id stands alone."""
+    tasks = {}
+    for i, r in enumerate(records):
+        sid, pid = r.get("sid"), r.get("pid")
+        key = (sid, pid) if sid not in (None, "", "unknown") and pid not in (None, "", "unknown") else i
+        old = tasks.get(key)
+        if old is None:
+            tasks[key] = r
+            continue
+        new = dict(old, day=r["day"], ts=r["ts"])
+        for k in ("block", "evidence", "tests", "impl", "deploy", "clarify"):
+            new[k] = old[k] or r[k]
+        for k in ("profile", "playbook", "version", "environment", "outcome", "validation", "ctx"):
+            if r[k] not in (None, "unknown", "UNKNOWN"):
+                new[k] = r[k]
+        new["exec"] = max(old["exec"], r["exec"], key=("unknown", "single_agent", "subagents", "agent_team").index)
+        for k in ("tools", "mcp"):
+            new[k] = list(dict.fromkeys(old[k] + r[k]))
+        tasks[key] = new
+    return list(tasks.values())
 
 
 def load_events(path: Path):
@@ -291,6 +318,7 @@ def context_bands(records: list, usage: dict, window_days, ref: dt.date) -> dict
     """Outcome rates by context-window fill at task end, for the same period as the main report.
     Uses the context % the telemetry hook recorded; for older records, the statusLine reading
     at or just before the task ended. Same rate definitions as _summarise()."""
+    records = one_per_prompt(records)
     if window_days:
         start = ref - dt.timedelta(days=window_days)
         sel = [r for r in records if start < dt.date.fromisoformat(r["day"]) <= ref]
@@ -363,6 +391,8 @@ def aggregate_tool_calls(records: list, window_days, ref: dt.date, top_n: int = 
 # ---------------------------------------------------------------- aggregate
 def aggregate(records: list):
     """Day-level buckets keyed by the filterable dimensions; counters only, no identifiers."""
+    records = one_per_prompt(records)
+
     def build(day_of):
         acc = {}
         for r in records:
@@ -371,11 +401,14 @@ def aggregate(records: list):
             if b is None:
                 b = acc[k] = {"n": 0, "outcome": Counter(), "validation": Counter(), "block": 0, "evidence": 0,
                               "tests": 0, "impl": 0, "deploy": 0, "clarify": 0, "corroborated": 0,
+                              "tool_tasks": 0, "tool_block": 0,
                               "impl_unverified": 0, "tools": Counter(), "mcp": Counter()}
             b["n"] += 1
             b["outcome"][r["outcome"]] += 1
             b["validation"][r["validation"]] += 1
             b["block"] += r["block"]
+            b["tool_tasks"] += 1 if r["tools"] else 0
+            b["tool_block"] += 1 if (r["tools"] and r["block"]) else 0
             b["evidence"] += r["evidence"]
             b["tests"] += r["tests"]
             b["impl"] += r["impl"]
@@ -398,6 +431,7 @@ def aggregate(records: list):
     for (day, profile, playbook, version, env, ex), b in sorted(acc.items()):
         out.append({"day": day, "profile": profile, "playbook": playbook, "version": version, "environment": env, "exec": ex,
                     "n": b["n"], "outcome": dict(b["outcome"]), "validation": dict(b["validation"]), "block": b["block"],
+                    "tool_tasks": b["tool_tasks"], "tool_block": b["tool_block"],
                     "evidence": b["evidence"], "tests": b["tests"], "impl": b["impl"], "deploy": b["deploy"],
                     "clarify": b["clarify"], "corroborated": b["corroborated"], "impl_unverified": b["impl_unverified"],
                     "tools": dict(b["tools"].most_common(40)), "mcp": dict(b["mcp"].most_common(20))})
@@ -408,6 +442,11 @@ def aggregate(records: list):
 def pct0(rate: float) -> int:
     """Whole percent, round half up — identical to the JS pct0 so both renderers print the same digits."""
     return int(rate + 0.5)
+
+
+def pct(r: dict) -> int:
+    """Whole percent of a rate, rounded once from its counts (r["rate"] is already rounded to one decimal)."""
+    return (200 * r["num"] + r["den"]) // (2 * r["den"])
 
 
 def _rate(num: int, den: int):
@@ -440,7 +479,7 @@ def _summarise(buckets: list) -> dict:
         "verified_outcome": _rate(sum(b["corroborated"] for b in buckets), oc["complete"]),
         "validation": _rate(vc["verified"], vknown),
         "evidence": _rate(sum(b["evidence"] for b in buckets), block),
-        "compliance": _rate(block, n),
+        "compliance": _rate(sum(b["tool_block"] for b in buckets), sum(b["tool_tasks"] for b in buckets)),
         "outcomes": {o: oc[o] for o in OUTCOMES},
         "validations": {v: vc[v] for v in VALIDATIONS},
         "impl_unverified": sum(b["impl_unverified"] for b in buckets),
@@ -467,7 +506,7 @@ def compute(buckets: list, window_days, ref: dt.date, filters=None) -> dict:
     for m in ("completion", "gap", "verified_outcome", "validation", "evidence", "compliance"):
         a, b = s.get(m), (p or {}).get(m)
         if a and b and a["den"] >= MIN_TREND_N and b["den"] >= MIN_TREND_N:
-            trends[m] = round(a["rate"] - b["rate"], 1)
+            trends[m] = 100 * (a["num"] * b["den"] - b["num"] * a["den"]) / (a["den"] * b["den"])  # unrounded
     by_playbook = {}
     for pb in sorted({b["playbook"] for b in cur}):
         by_playbook[pb] = _summarise([b for b in cur if b["playbook"] == pb])
@@ -508,9 +547,9 @@ def gap_findings(s: dict, by_playbook: dict) -> list:
             worst = (pb, g)
     if worst and worst[1]["rate"] > 0:
         pb, g = worst
-        out.append(f"{pb} has the highest gap rate: {pct0(g['rate'])}% ({g['num']}/{g['den']} known outcomes not complete).")
+        out.append(f"{pb} has the highest gap rate: {pct(g)}% ({g['num']}/{g['den']} known outcomes not complete).")
     if s["compliance"] and s["compliance"]["rate"] < 100:
-        out.append(f"Metadata compliance is {pct0(s['compliance']['rate'])}% ({s['compliance']['den'] - s['compliance']['num']} of {s['compliance']['den']} tool-using tasks had no Harness metadata block).")
+        out.append(f"Metadata compliance is {pct(s['compliance'])}% ({s['compliance']['den'] - s['compliance']['num']} of {s['compliance']['den']} tool-using tasks had no Harness metadata block).")
     if s["impl_unverified"]:
         out.append(f"{s['impl_unverified']} task(s) that changed files did not declare verified validation.")
     unk = s["outcomes"]["unknown"]
@@ -527,11 +566,11 @@ def gap_findings(s: dict, by_playbook: dict) -> list:
 
 # ---------------------------------------------------------------- render: markdown
 def fmt(r) -> str:
-    return f"{pct0(r['rate'])}% ({r['num']}/{r['den']})" if r else "N/A (insufficient data)"
+    return f"{pct(r)}% ({r['num']}/{r['den']})" if r else "N/A (insufficient data)"
 
 
 def fmt_trend(v) -> str:
-    return "" if v is None else f" {'↑' if v > 0 else '↓' if v < 0 else '→'}{pct0(abs(v))}%"
+    return "" if v is None else f" {'↑' if v >= 0.05 else '↓' if v <= -0.05 else '→'}{pct0(abs(v))}%"
 
 
 def render_markdown(m: dict, meta: dict, tool_metrics: dict = None, ctx_bands: dict = None) -> str:
@@ -607,20 +646,21 @@ JS = r"""
 const OUTCOMES=["complete","partial","blocked","failed","unknown"],VALS=["verified","partial","not_verified","unknown"],MIN_TREND_N=5;
 function rate(n,d){return d>0?{rate:Math.round(1000*n/d)/10,num:n,den:d}:null}
 function pct0(r){return Math.floor(r+0.5)}
+function pctOf(r){return Math.floor((200*r.num+r.den)/(2*r.den))}
 function count(bs,key){const c={};for(const b of bs)for(const k in b[key])c[k]=(c[k]||0)+b[key][k];return c}
 function sum(bs,k){let s=0;for(const b of bs)s+=b[k];return s}
 function summarise(bs){const n=sum(bs,"n"),oc=count(bs,"outcome"),vc=count(bs,"validation");const g=k=>oc[k]||0,v=k=>vc[k]||0;
  const known=g("complete")+g("partial")+g("blocked")+g("failed"),vknown=v("verified")+v("partial")+v("not_verified"),block=sum(bs,"block");
  return{total:n,completion:rate(g("complete"),known),gap:rate(g("partial")+g("blocked")+g("failed"),known),verified_outcome:rate(sum(bs,"corroborated"),g("complete")),
- validation:rate(v("verified"),vknown),evidence:rate(sum(bs,"evidence"),block),compliance:rate(block,n),outcomes:Object.fromEntries(OUTCOMES.map(o=>[o,g(o)])),
+ validation:rate(v("verified"),vknown),evidence:rate(sum(bs,"evidence"),block),compliance:rate(sum(bs,"tool_block"),sum(bs,"tool_tasks")),outcomes:Object.fromEntries(OUTCOMES.map(o=>[o,g(o)])),
  validations:Object.fromEntries(VALS.map(x=>[x,v(x)])),impl_unverified:sum(bs,"impl_unverified"),clarify:sum(bs,"clarify"),known}}
 function dstr(d){return d.toISOString().slice(0,10)}
 function addDays(d,n){const x=new Date(d.getTime());x.setUTCDate(x.getUTCDate()+n);return x}
 function weekStart(s){const d=new Date(s+"T00:00:00Z");return dstr(addDays(d,-((d.getUTCDay()+6)%7)))}
 function gapFindings(s,byPb){const out=[];if(s.total===0)return["No tasks recorded in this period."];
  let worst=null;for(const pb in byPb){const g=byPb[pb].gap;if(g&&g.den>=3&&(!worst||g.rate>worst[1].rate))worst=[pb,g]}
- if(worst&&worst[1].rate>0)out.push(`${worst[0]} has the highest gap rate: ${pct0(worst[1].rate)}% (${worst[1].num}/${worst[1].den} known outcomes not complete).`);
- if(s.compliance&&s.compliance.rate<100)out.push(`Metadata compliance is ${pct0(s.compliance.rate)}% (${s.compliance.den-s.compliance.num} of ${s.compliance.den} tool-using tasks had no Harness metadata block).`);
+ if(worst&&worst[1].rate>0)out.push(`${worst[0]} has the highest gap rate: ${pctOf(worst[1])}% (${worst[1].num}/${worst[1].den} known outcomes not complete).`);
+ if(s.compliance&&s.compliance.rate<100)out.push(`Metadata compliance is ${pctOf(s.compliance)}% (${s.compliance.den-s.compliance.num} of ${s.compliance.den} tool-using tasks had no Harness metadata block).`);
  if(s.impl_unverified)out.push(`${s.impl_unverified} task(s) that changed files did not declare verified validation.`);
  if(s.outcomes.unknown)out.push(`${s.outcomes.unknown} task(s) had no recognisable outcome (status sentence missing or ambiguous).`);
  if(s.outcomes.blocked)out.push(`${s.outcomes.blocked} task(s) ended blocked; ${s.clarify} asked a clarifying question.`);
@@ -631,7 +671,7 @@ function computeMetrics(buckets,windowDays,refStr,filters){const f=filters||{};c
  const sel=buckets.filter(b=>["profile","playbook","version","environment"].every(k=>!f[k]||f[k]==="all"||b[k]===f[k]));
  let cur=sel,prev=[];if(windowDays){const start=dstr(addDays(ref,-windowDays)),pstart=dstr(addDays(ref,-2*windowDays));cur=sel.filter(b=>b.day>start&&b.day<=refStr);prev=sel.filter(b=>b.day>pstart&&b.day<=start)}
  const s=summarise(cur),p=prev.length?summarise(prev):null,trends={};
- for(const m of["completion","gap","verified_outcome","validation","evidence","compliance"]){const a=s[m],b=p&&p[m];if(a&&b&&a.den>=MIN_TREND_N&&b.den>=MIN_TREND_N)trends[m]=Math.round(10*(a.rate-b.rate))/10}
+ for(const m of["completion","gap","verified_outcome","validation","evidence","compliance"]){const a=s[m],b=p&&p[m];if(a&&b&&a.den>=MIN_TREND_N&&b.den>=MIN_TREND_N)trends[m]=100*(a.num*b.den-b.num*a.den)/(a.den*b.den)}
  const byPb={};for(const pb of[...new Set(cur.map(b=>b.playbook))].sort())byPb[pb]=summarise(cur.filter(b=>b.playbook===pb));
  const ex={},ver={},tools={},mcp={};for(const b of cur){ex[b.exec]=(ex[b.exec]||0)+b.n;ver[b.version]=(ver[b.version]||0)+b.n;for(const t in b.tools)tools[t]=(tools[t]||0)+b.tools[t];for(const t in b.mcp)mcp[t]=(mcp[t]||0)+b.mcp[t]}
  const top=(o,k)=>Object.fromEntries(Object.entries(o).sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).slice(0,k));
@@ -645,8 +685,8 @@ JS_UI = r"""
 const D=JSON.parse(document.getElementById("gw-data").textContent);
 const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const C={completion:"#2b6cb0",gap:"#c9463d",validation:"#2f8f5b",evidence:"#7c5cbf"};
-function pct(r){return r?`${pct0(r.rate)}%`:"N/A"}
-function card(k,r,t,sub,raw){const na=!r&&raw==null;const tr=t==null?"":`<span class="t ${t>0?"up":t<0?"down":"flat"}">${t>0?"↑":t<0?"↓":"→"}${pct0(Math.abs(t))}%</span>`;
+function pct(r){return r?`${pctOf(r)}%`:"N/A"}
+function card(k,r,t,sub,raw){const na=!r&&raw==null;const tr=t==null?"":`<span class="t ${t>=0.05?"up":t<=-0.05?"down":"flat"}">${t>=0.05?"↑":t<=-0.05?"↓":"→"}${pct0(Math.abs(t))}%</span>`;
  return`<div class="card${na?" na":""}"><div class="k">${esc(k)}</div><div class="v">${raw!=null?esc(raw):na?"N/A":pct(r)}${tr}</div><div class="s">${esc(sub||(r?`${r.num}/${r.den}`:"insufficient data"))}</div></div>`}
 function bars(obj,color,fmtv){const es=Object.entries(obj);if(!es.length)return'<div class="empty">No data</div>';const val=v=>v!=null&&v.v!=null?v.v:+v;const max=Math.max(...es.map(e=>val(e[1])),1),h=22,w=520;
  let s=`<svg viewBox="0 0 ${w} ${es.length*h+4}" role="img">`;es.forEach(([k,v],i)=>{const x=val(v),y=i*h+2,bw=Math.max(2,(w-190)*x/max);
@@ -668,7 +708,7 @@ function render(){const win=$("#win").value,f={profile:$("#profile").value,playb
   card("Rework rate",null,null,"not collected"),card("Verified accuracy",null,null,"insufficient data — no ground truth")].join("");
  $("#trend").innerHTML=lines(m.series);
  const pbs={};for(const pb in m.by_playbook)pbs[pb]=m.by_playbook[pb].total;$("#playbooks").innerHTML=bars(pbs,"#2b6cb0");
- const gp={};for(const pb in m.by_playbook){const g=m.by_playbook[pb].gap;if(g)gp[pb]={v:g.rate,c:g.rate>=50?"#c9463d":g.rate>0?"#c98a1b":"#2f8f5b",num:g.num,den:g.den}}$("#gaps-pb").innerHTML=Object.keys(gp).length?bars(gp,"#c98a1b",v=>`${pct0(v.v)}% (${v.num}/${v.den})`):'<div class="empty">No known outcomes yet</div>';
+ const gp={};for(const pb in m.by_playbook){const g=m.by_playbook[pb].gap;if(g)gp[pb]={v:g.rate,c:g.rate>=50?"#c9463d":g.rate>0?"#c98a1b":"#2f8f5b",num:g.num,den:g.den}}$("#gaps-pb").innerHTML=Object.keys(gp).length?bars(gp,"#c98a1b",v=>`${pctOf(v)}% (${v.num}/${v.den})`):'<div class="empty">No known outcomes yet</div>';
  $("#exec").innerHTML=bars(m.exec_modes,"#7c5cbf");$("#tools").innerHTML=bars(Object.assign({},m.tools,Object.fromEntries(Object.entries(m.mcp).map(([k,v])=>["mcp:"+k,v]))),"#2f8f5b");
  $("#versions").innerHTML=bars(m.versions,"#2b6cb0");$("#validation").innerHTML=donut(s.validations,["#2f8f5b","#c98a1b","#c9463d","#9aa4b1"]);
  $("#gaps").innerHTML=m.gaps.map(g=>`<li>${esc(g)}</li>`).join("");
@@ -729,7 +769,7 @@ def render_html(buckets: list, meta: dict, ctx_bands: dict = None) -> str:
 </div>
 </main>
 <footer>
-<p><b>Definitions.</b> Completion = declared outcome <i>complete</i> ÷ tasks with a known outcome. Gap rate = partial + blocked + failed ÷ known outcomes. Verified outcome = completed tasks with an observed test or deploy run ÷ completed tasks. Validation pass = declared <i>verified</i> ÷ tasks with a known validation state. Evidence coverage = tasks declaring at least one evidence source ÷ tasks with a metadata block. Metadata compliance = tasks with a metadata block ÷ all tool-using tasks. Rework rate and verified accuracy need ground truth the telemetry does not collect, so they show N/A rather than 0%.</p>
+<p><b>Definitions.</b> Completion = declared outcome <i>complete</i> ÷ tasks with a known outcome. Gap rate = partial + blocked + failed ÷ known outcomes. Verified outcome = completed tasks with an observed test or deploy run ÷ completed tasks. Validation pass = declared <i>verified</i> ÷ tasks with a known validation state. Evidence coverage = tasks declaring at least one evidence source ÷ tasks with a metadata block. Metadata compliance = tool-using tasks with a metadata block ÷ all tool-using tasks. Rework rate and verified accuracy need ground truth the telemetry does not collect, so they show N/A rather than 0%.</p>
 <p><b>Observed vs declared.</b> Tools, files, tests, deploys, profile and version were determined by the hook; outcome, validation, evidence and playbook are what the model stated and are not independently verified.</p>
 <p><b>Privacy.</b> This page embeds only aggregated counters (no prompts, responses, code, paths, identifiers or secrets) and makes no network requests.</p>
 </footer>
