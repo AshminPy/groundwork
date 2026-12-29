@@ -5,6 +5,7 @@ Run: python3 tests/test_report.py   (or: python3 -m pytest tests -q)
 """
 import datetime as dt
 import importlib.util
+import itertools
 import json
 import os
 import plistlib
@@ -39,6 +40,9 @@ def finish() -> None:
     assert not failures, "\n".join(failures)
 
 
+PROMPTS = itertools.count()
+
+
 def load():
     spec = importlib.util.spec_from_file_location("gw_report", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
@@ -49,7 +53,7 @@ def load():
 def rec(day, profile="work", playbook="IMPLEMENT", version="1.3.3", env="unknown", exec_mode="single_agent",
         outcome="complete", validation="verified", block=True, evidence=("repo", "tests"), tests=True, impl=True,
         deploy=False, tools=("Bash", "Edit"), mcp=(), clarify=False) -> dict:
-    return {"schema": 2, "ts": f"{day}T10:00:00Z", "session_id": "s", "prompt_id": "p", "harness": "Groundwork",
+    return {"schema": 2, "ts": f"{day}T10:00:00Z", "session_id": "s", "prompt_id": f"p{next(PROMPTS)}", "harness": "Groundwork",
             "harness_version": version, "cwd_hash": "abc",
             "observed": {"profile": profile, "tools": list(tools), "mcp_servers": list(mcp), "agent_calls": 0, "agent_types": [],
                          "files_changed": 2 if impl else 0, "tests_run": tests, "implementation_performed": impl, "deployment_performed": deploy},
@@ -380,10 +384,39 @@ def test_report() -> None:
     finish()
 
 
+def test_one_task_per_prompt() -> None:
+    print("one task per prompt")
+    m = load()
+    ref = dt.date(2026, 9, 21)
+
+    def row(prompt_id, session_id="s1", day="2026-09-20", **kw):
+        return m.normalise({**rec(day, **kw), "session_id": session_id, "prompt_id": prompt_id})
+
+    # one prompt stopped twice: the re-stop ran no tools and declared no outcome
+    first = row("p1", outcome="complete", validation="partial", block=False, evidence=(), exec_mode="subagents",
+                tools=("Bash", "Edit"))
+    again = row("p1", outcome="unknown", validation="verified", block=True, evidence=("repo",), tests=False, impl=False,
+                tools=(), mcp=("github",))
+    s = m.compute(m.aggregate([first, again])[0], 30, ref)
+    got = s["summary"]
+    check("two Stops of one prompt count as one task", got["total"] == 1, json.dumps(got))
+    check("observed facts survive the re-stop", got["verified_outcome"] == {"rate": 100.0, "num": 1, "den": 1}
+          and s["tools"] == {"Bash": 1, "Edit": 1} and s["mcp"] == {"github": 1} and s["exec_modes"] == {"subagents": 1}, json.dumps(s))
+    check("latest known declared value wins", got["outcomes"]["complete"] == 1 and got["validations"]["verified"] == 1
+          and got["compliance"] == {"rate": 100.0, "num": 1, "den": 1}, json.dumps(got))
+    other = [row("p1"), row("p2"), row("p1", session_id="s2"), row("unknown"), row("unknown"), row(""), row("")]
+    check("other prompts, sessions and rows without an id stay separate", m.compute(m.aggregate(other)[0], 30, ref)["summary"]["total"] == 7)
+    bands = m.context_bands([dict(first, ctx=10.0), dict(again, ctx=40.0)], {}, 30, ref)
+    check("context bands count the prompt once, at its last reading",
+          [b["n"] for b in bands["bands"]] == [0, 1, 0, 0, 0] and bands["recorded"] == 1, json.dumps(bands))
+    finish()
+
+
 if __name__ == "__main__":
-    try:
-        test_report()
-    except AssertionError:
-        pass
+    for test in (test_report, test_one_task_per_prompt):
+        try:
+            test()
+        except AssertionError:
+            pass
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

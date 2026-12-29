@@ -140,12 +140,39 @@ def normalise(raw: dict):
         # for context_bands() only — never copied into buckets, so the page never embeds them
         "ctx": _ctx(ob.get("ctx_pct")),
         "sid": str(raw.get("session_id") or "")[:80],
+        "pid": str(raw.get("prompt_id") or "")[:80],
         "ts": ts[:20],
     }
 
 
 def _ctx(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100 else None
+
+
+def one_per_prompt(records: list) -> list:
+    """One record per task. The telemetry hook writes a row at every Stop, so a prompt that stopped
+    more than once (a Stop hook sent Claude back) has several rows: flags and tool names are
+    combined, and each declared field takes its latest known value. A row without a session or
+    prompt id stands alone."""
+    tasks = {}
+    for i, r in enumerate(records):
+        sid, pid = r.get("sid"), r.get("pid")
+        key = (sid, pid) if sid not in (None, "", "unknown") and pid not in (None, "", "unknown") else i
+        old = tasks.get(key)
+        if old is None:
+            tasks[key] = r
+            continue
+        new = dict(old, day=r["day"], ts=r["ts"])
+        for k in ("block", "evidence", "tests", "impl", "deploy", "clarify"):
+            new[k] = old[k] or r[k]
+        for k in ("profile", "playbook", "version", "environment", "outcome", "validation", "ctx"):
+            if r[k] not in (None, "unknown", "UNKNOWN"):
+                new[k] = r[k]
+        new["exec"] = max(old["exec"], r["exec"], key=("unknown", "single_agent", "subagents", "agent_team").index)
+        for k in ("tools", "mcp"):
+            new[k] = list(dict.fromkeys(old[k] + r[k]))
+        tasks[key] = new
+    return list(tasks.values())
 
 
 def load_events(path: Path):
@@ -291,6 +318,7 @@ def context_bands(records: list, usage: dict, window_days, ref: dt.date) -> dict
     """Outcome rates by context-window fill at task end, for the same period as the main report.
     Uses the context % the telemetry hook recorded; for older records, the statusLine reading
     at or just before the task ended. Same rate definitions as _summarise()."""
+    records = one_per_prompt(records)
     if window_days:
         start = ref - dt.timedelta(days=window_days)
         sel = [r for r in records if start < dt.date.fromisoformat(r["day"]) <= ref]
@@ -363,6 +391,8 @@ def aggregate_tool_calls(records: list, window_days, ref: dt.date, top_n: int = 
 # ---------------------------------------------------------------- aggregate
 def aggregate(records: list):
     """Day-level buckets keyed by the filterable dimensions; counters only, no identifiers."""
+    records = one_per_prompt(records)
+
     def build(day_of):
         acc = {}
         for r in records:
