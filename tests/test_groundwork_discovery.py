@@ -218,6 +218,119 @@ def test_absent_and_partial() -> None:
     finish()
 
 
+def test_widely_shared_reasons_stay_linear() -> None:
+    title = "Rotate the widget certificate"
+    many = [d.pr_id("code.example.test", "acme/widgets", n) for n in range(800)]
+    cases = {
+        "same title": [ok("github", *[rec(i, title) for i in many])],
+        "indirect chain": [ok("jira", rec(ISSUE), rec(ISSUE2)),
+                           ok("github", *[rec(i, links=["run:s/x"]) for i in many]),
+                           ok("obsidian", rec(NOTE, links=[ISSUE, "run:s/x"]),
+                              rec("note:b", links=[ISSUE2, "run:s/x"]))],
+        "ambiguous alias": [ok("jira", *[rec(d.jira_id(SITE, n), aliases=[KEY]) for n in range(400)]),
+                            ok("github", *[rec(i, links=[KEY]) for i in many[:400]])],
+    }
+    for label, results in cases.items():
+        path = fresh()
+        d.refresh(results, path)
+        size = path.stat().st_size
+        check(f"{label}: 800 records stay under 1.5 MB", size < 1_500_000, size)
+        flags = [t["uncertain"] for t in d.view(path)["tasks"] if t["uncertain"]]
+        check(f"{label}: few entries per task", flags and max(map(len, flags)) <= 5, len(flags))
+    path = fresh()
+    d.refresh([ok("github", *[rec(i, title) for i in many[:7]])], path)
+    entries = d.view(path)["tasks"][0]["uncertain"]
+    check("group entry carries the count", entries == [{"task": "", "reason": "same title", "count": 6}], entries)
+    finish()
+
+
+def test_tracked_includes_unread_links() -> None:
+    other = d.jira_key(SITE, "DEMO-9")
+    path = fresh()
+    d.refresh([ok("groundwork", rec(GW, links=[ISSUE, other, PR]))], path)
+    found = d.tracked("jira", path)
+    check("never-read issue and key are re-read", found == sorted([ISSUE, other]), found)
+    check("never-read PR is re-read", d.tracked("github", path) == [PR])
+    path = fresh()
+    d.refresh([ok("github", rec(PR, links=[KEY]))], path)
+    check("untracked item adds nothing", d.tracked("jira", path) == [])
+    d.select(d.view(path)["tasks"][0]["id"], path)
+    check("selected item's link is re-read", d.tracked("jira", path) == [KEY])
+    finish()
+
+
+def test_untrusted_text() -> None:
+    hidden = ["\x85", "\x9b", "\u061c", "\U000e0041", "\ud800", "\u202e", "\x1b"]
+    path = fresh()
+    d.refresh([ok("jira", rec(ISSUE, "a" + "b".join(hidden) + "c", state="x\ud800"))], path)
+    record = d.load(path)["records"][ISSUE]
+    text = record["title"] + record["state"]
+    check("hidden characters stripped from text", not any(h in text for h in hidden), ascii(text))
+
+    bad = [rec("pr:h/a#1" + h) for h in hidden]
+    bad.append(rec("pr:h/" + "a" * 300))
+    for field in ("aliases", "links", "mentions"):
+        bad += [rec("pr:h/a#2", **{field: [v]}) for v in ("jira:x\x9b", "jira:" + "x" * 300, 5, "nocolon")]
+        bad.append(rec("pr:h/a#3", **{field: [f"run:s/{n}" for n in range(101)]}))
+    bad += [rec("pr:h/a#4", title={"a": 1}), rec("pr:h/a#5", revision=10 ** 5000)]
+    for n, raw in enumerate(bad):
+        path = fresh()
+        try:
+            d.refresh([ok("github", raw, rec(PR, "good"))], path)
+            kept = set(d.load(path)["records"])
+        except Exception as e:
+            kept = repr(e)
+        check(f"bad record {n} rejected alone", kept == {PR}, ascii(kept)[:200])
+
+    urls = {"https://code.example.test/a": True, "HTTP://code.example.test": True, "javascript:alert(1)": False,
+            "file:///etc/hosts": False, "data:text/html,x": False, "https://a b": False,
+            "https://a\x9b": False, "https://" + "a" * 2000: False, "//code.example.test": False}
+    for url, keep in urls.items():
+        path = fresh()
+        d.refresh([ok("github", rec(PR, url=url))], path)
+        check(f"url {ascii(url)[:40]} {'kept' if keep else 'dropped'}",
+              d.load(path)["records"][PR]["url"] == (url if keep else ""))
+    finish()
+
+
+def test_result_without_records_is_a_failure() -> None:
+    for label, extra in (("missing", {}), ("null", {"records": None}), ("not a list", {"records": "x"})):
+        path = fresh()
+        d.refresh(same_work(), path)
+        d.refresh([{"source": "jira", "ok": True, "complete": True, **extra}], path)
+        jira = d.view(path)["sources"]["jira"]
+        check(f"records {label}: stale, record still present",
+              (jira["state"], jira["count"]) == ("stale", 1) and d.load(path)["records"][ISSUE]["present"], jira)
+    finish()
+
+
+def test_nested_corruption_refused() -> None:
+    path = fresh()
+    d.refresh(same_work(), path)
+    good = path.read_text()
+    edits = {
+        "source status": lambda x: x["sources"].update(jira=[]),
+        "source flag": lambda x: x["sources"]["jira"].pop("ok"),
+        "record": lambda x: x["records"].update({ISSUE: "x"}),
+        "record links": lambda x: x["records"][ISSUE].update(links=None),
+        "record source": lambda x: x["records"][ISSUE].update(source="teams"),
+        "task": lambda x: x["tasks"].append(None),
+        "task sources": lambda x: x["tasks"][0].update(sources=[{}]),
+        "task id map": lambda x: x["task_ids"].update({ISSUE: []}),
+    }
+    for label, edit in edits.items():
+        data = json.loads(good)
+        edit(data)
+        path.write_text(json.dumps(data))
+        try:
+            result = refused(path)
+        except Exception as e:
+            result = False
+            label += f" ({type(e).__name__})"
+        check(f"corrupt {label} refused and left untouched", result)
+    finish()
+
+
 def test_selection_grants_no_write() -> None:
     path = fresh()
     d.refresh([ok("jira", rec(ISSUE, "One")), ok("github", rec(PR, "Two"))], path)
@@ -253,6 +366,8 @@ def main() -> int:
                 fn()
             except AssertionError:
                 pass
+            except Exception as e:
+                check(f"{name} raised", False, repr(e)[:200])
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 

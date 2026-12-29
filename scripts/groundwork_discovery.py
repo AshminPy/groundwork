@@ -20,6 +20,12 @@ record      {"id": identity, "title", "url", "state", "revision", "next_action",
   links     identities or aliases the reader verified as the same work; these merge
   mentions  unverified references; these only flag a possible match
 
+A record with a bad id, list entry or value is skipped on its own and the read counts as partial; a
+url that is not http(s) is dropped. A result without a records list is a failed read.
+
+A task's "uncertain" entries are {"task", "reason", "count"}: one other task each, or, when more than
+MAX_PEERS tasks share the reason, a single entry with task "" and the count of the others.
+
 A source left out of a refresh is untouched. Standard library only.
 """
 from __future__ import annotations
@@ -31,6 +37,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 try:
@@ -48,8 +55,13 @@ ANCHORS = {"jira": "jira", "jira-key": "jira", "gw": "gw"}
 TEXT_FIELDS = ("title", "url", "state", "revision", "next_action", "previous", "task_ref")
 LIST_FIELDS = ("aliases", "links", "mentions")
 MAX_TEXT = 500
+MAX_ID = 300
+MAX_URL = 2000
+MAX_LIST = 100
+MAX_PEERS = 5
 MIN_TITLE_MATCH = 12
-CONTROL = re.compile(r"[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
+WEB_URL = re.compile(r"https?://[^\s/]\S*", re.IGNORECASE)
+UNSAFE_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}  # controls, format/bidi characters, surrogates
 
 
 class ProjectionError(Exception):
@@ -110,7 +122,34 @@ def load(path: Path | None = None) -> dict:
     for key, empty in _empty().items():
         if not isinstance(data.get(key), type(empty)):
             raise ProjectionError(f"{path}: '{key}' is missing or has the wrong type")
+    if not _well_formed(data):
+        raise ProjectionError(f"{path} has a malformed entry")
     return data
+
+
+def _strings(item, *names) -> bool:
+    return isinstance(item, dict) and all(isinstance(item.get(n), str) for n in names)
+
+
+def _well_formed(data: dict) -> bool:
+    for name, status in data["sources"].items():
+        if not (name in SOURCES and _strings(status, "error", "last_attempt")
+                and isinstance(status.get("ok"), bool) and isinstance(status.get("complete"), bool)
+                and isinstance(status.get("last_success"), (str, type(None)))):
+            return False
+    for identity, record in data["records"].items():
+        if not (_strings(record, "id", "source", "last_read", *TEXT_FIELDS) and record["id"] == identity
+                and record["source"] in data["sources"] and isinstance(record.get("present"), bool)
+                and all(isinstance(record.get(n), list) and all(isinstance(v, str) for v in record[n])
+                        for n in LIST_FIELDS)):
+            return False
+    for task in data["tasks"]:
+        if not (_strings(task, "id", "title", "state", "next_action", "previous", "task_ref")
+                and isinstance(task.get("selected"), bool) and isinstance(task.get("uncertain"), list)
+                and isinstance(task.get("sources"), list) and task["sources"]
+                and all(_strings(x, "id", "source") and x["id"] in data["records"] for x in task["sources"])):
+            return False
+    return all(isinstance(v, str) for v in data["task_ids"].values())
 
 
 def _write(path: Path, data: dict) -> None:
@@ -140,29 +179,50 @@ def _update(path: Path | None):
 
 
 # ------------------------------------------------------------------------------------------- refresh
+def _unsafe(char: str) -> bool:
+    return unicodedata.category(char) in UNSAFE_CATEGORIES or 0xE0000 <= ord(char) <= 0xE007F
+
+
 def _text(value) -> str:
     if value is None:
         return ""
-    return " ".join(CONTROL.sub(" ", str(value)).split())[:MAX_TEXT]
+    return " ".join("".join(" " if _unsafe(c) else c for c in str(value)).split())[:MAX_TEXT]
+
+
+def _identity(value) -> bool:
+    return (isinstance(value, str) and ":" in value and len(value) <= MAX_ID
+            and not any(_unsafe(c) for c in value))
+
+
+def _url(value) -> str:
+    if not isinstance(value, str) or len(value) > MAX_URL or any(_unsafe(c) for c in value):
+        return ""
+    return value if WEB_URL.fullmatch(value) else ""
 
 
 def _record(source: str, raw) -> dict | None:
+    """The sanitised record, or None when it cannot be trusted."""
     if not isinstance(raw, dict):
         return None
     identity = raw.get("id")
     prefix = SOURCES[source] + ":"
-    if not isinstance(identity, str) or not identity.startswith(prefix) or identity == prefix:
-        return None
-    if CONTROL.search(identity):
+    if not _identity(identity) or not identity.startswith(prefix) or identity == prefix:
         return None
     out = {"id": identity, "source": source}
     for name in TEXT_FIELDS:
-        out[name] = _text(raw.get(name))
-    for name in LIST_FIELDS:
-        values = raw.get(name) or []
-        if not isinstance(values, list):
+        value = raw.get(name)
+        if not isinstance(value, (str, int, float, type(None))):
             return None
-        out[name] = sorted({v for v in values if isinstance(v, str) and ":" in v and v != identity})
+        try:
+            out[name] = _url(value) if name == "url" else _text(value)
+        except ValueError:  # an integer too large to print
+            return None
+    for name in LIST_FIELDS:
+        values = raw.get(name)
+        values = [] if values is None else values
+        if not isinstance(values, list) or len(values) > MAX_LIST or not all(map(_identity, values)):
+            return None
+        out[name] = sorted({v for v in values if v != identity})
     return out
 
 
@@ -172,12 +232,14 @@ def _apply(data: dict, result: dict, now: str, new: list, changed: list) -> None
         raise ValueError(f"unknown source {source!r} (known: {sorted(SOURCES)})")
     status = data["sources"].setdefault(source, {"last_success": None})
     status["last_attempt"] = now
-    if result.get("ok") is not True:
-        status.update(ok=False, complete=False, error=_text(result.get("error")) or "read failed")
+    listed = result.get("records")
+    if result.get("ok") is not True or not isinstance(listed, list):
+        missing = "result has no records list" if result.get("ok") is True else "read failed"
+        status.update(ok=False, complete=False, error=_text(result.get("error")) or missing)
         return
 
     records, rejected = {}, 0
-    for raw in result.get("records") or []:
+    for raw in listed:
         record = _record(source, raw)
         if record is None:
             rejected += 1
@@ -240,23 +302,29 @@ def _conflict(identities) -> bool:
     return len(kinds) != len(set(kinds))
 
 
-def _group(records: dict):
-    """Returns (groups of record identities, {(identity, identity): reason} uncertain pairs)."""
+def _aliases(records: dict) -> dict:
     owners: dict = {}
-    for identity, record in records.items():
-        for alias in record["aliases"]:
-            owners.setdefault(alias, set()).add(identity)
+    for identity in sorted(records):
+        for alias in records[identity]["aliases"]:
+            owners.setdefault(alias, []).append(identity)
+    return owners
 
+
+def _group(records: dict):
+    """Returns (groups of record identities, {(reason, subject): identities that may be the same})."""
+    owners = _aliases(records)
     uncertain: dict = {}
 
-    def flag(a: str, b: str, reason: str) -> None:
-        if a != b and a in records and b in records:
-            uncertain.setdefault(tuple(sorted((a, b))), reason)
+    def flag(reason: str, subject, identities) -> None:
+        uncertain.setdefault((reason, subject), set()).update(i for i in identities if i in records)
 
     def resolve(name: str) -> list:
-        if name in records:
-            return [name]
-        return sorted(owners.get(name, ())) or [name]
+        return [name] if name in records else owners.get(name) or [name]
+
+    def shared(reason: str, name: str, identity: str, targets: list) -> None:
+        if (reason, name) not in uncertain:
+            flag(reason, name, targets)
+        flag(reason, name, (identity,))
 
     edges = set()
     for identity, record in records.items():
@@ -265,8 +333,7 @@ def _group(records: dict):
             if len(targets) == 1:
                 edges.add(tuple(sorted((identity, targets[0]))))
             else:
-                for target in targets:
-                    flag(identity, target, "link matches more than one item")
+                shared("link matches more than one item", link, identity, targets)
 
     # A record connected to two anchors of one kind (a PR for two issues) merges with neither.
     near: dict = {}
@@ -276,37 +343,34 @@ def _group(records: dict):
     hubs = {node for node, others in near.items() if _kind(node) not in ANCHORS and _conflict(others)}
     for hub in hubs:
         for other in near[hub]:
-            flag(hub, other, "linked to more than one task")
+            flag("linked to more than one task", (hub, other), (hub, other))
     edges = {e for e in edges if not hubs.intersection(e)}
     # A direct link between two anchors of one kind is not a merge either.
     for a, b in list(edges):
         if _conflict((a, b)):
-            flag(a, b, "linked, but separate items")
+            flag("linked, but separate items", (a, b), (a, b))
             edges.discard((a, b))
 
     groups = []
     for component in _components(records, edges):
         members = [i for i in component if i in records]
         if _conflict(component):
-            for a in members:
-                for b in members:
-                    flag(a, b, "indirectly linked to more than one task")
+            flag("indirectly linked to more than one task", component[0], members)
             groups.extend([m] for m in members)
         elif members:
             groups.append(members)
 
     for identity, record in records.items():
         for mention in record["mentions"]:
-            for target in resolve(mention):
-                flag(identity, target, "mentioned but not verified")
-    titles: dict = {}
+            targets = resolve(mention)
+            if len(targets) == 1:
+                pair = (identity, targets[0])
+                flag("mentioned but not verified", pair, pair)
+            else:
+                shared("mentioned but not verified", mention, identity, targets)
     for identity, record in records.items():
         if len(record["title"]) >= MIN_TITLE_MATCH:
-            titles.setdefault(record["title"].casefold(), []).append(identity)
-    for same in titles.values():
-        for a in same:
-            for b in same:
-                flag(a, b, "same title")
+            flag("same title", record["title"].casefold(), (identity,))
     return groups, uncertain
 
 
@@ -338,17 +402,25 @@ def _rebuild(data: dict) -> None:
         stale = {r["source"] for r in ordered if data["sources"][r["source"]]["ok"] is not True}
         task["stale_sources"] = sorted(stale)
         task["selected"] = any(r["id"] in data["selected"] for r in ordered)
-        task["uncertain"] = []
         for record in ordered:
             ids[record["id"]] = task_id
             task_of[record["id"]] = task
         tasks.append(task)
 
-    for (a, b), reason in sorted(uncertain.items()):
-        for mine, theirs in ((a, b), (b, a)):
-            entry = {"task": task_of[theirs]["id"], "reason": reason}
-            if task_of[mine] is not task_of[theirs] and entry not in task_of[mine]["uncertain"]:
-                task_of[mine]["uncertain"].append(entry)
+    entries: dict = {}
+    for (reason, _), identities in uncertain.items():
+        peers = {task_of[i]["id"] for i in identities}
+        if len(peers) < 2:
+            continue
+        for mine in peers:
+            found = entries.setdefault(mine, set())
+            if len(peers) > MAX_PEERS:
+                found.add(("", reason, len(peers) - 1))
+            else:
+                found.update((other, reason, 1) for other in peers if other != mine)
+    for task in tasks:
+        task["uncertain"] = [{"task": other, "reason": reason, "count": count}
+                             for other, reason, count in sorted(entries.get(task["id"], ()))]
     data["tasks"] = sorted(tasks, key=lambda t: (t["sources"][0]["id"], t["id"]))
 
 
@@ -401,10 +473,21 @@ def deselect(task_id: str, path: Path | None = None) -> None:
 
 
 def tracked(source: str, path: Path | None = None) -> list:
-    """Identities a reader must re-read even when its filter no longer returns them: every record
-    of a selected item, or of an item that has a Groundwork task."""
-    out = []
-    for task in load(path)["tasks"]:
-        if task["selected"] or any(s["source"] == "groundwork" for s in task["sources"]):
-            out.extend(s["id"] for s in task["sources"] if s["source"] == source)
+    """What a reader must re-read even when its filter no longer returns it: every record of a
+    selected item or of an item with a Groundwork task, and whatever those records link to in this
+    source, including items never read (for Jira these can be jira_key() aliases)."""
+    data = load(path)
+    records = data["records"]
+    owners = _aliases(records)
+    kinds = {kind for kind, anchor in ANCHORS.items() if anchor == SOURCES[source]} | {SOURCES[source]}
+    out = set()
+    for task in data["tasks"]:
+        if not (task["selected"] or any(x["source"] == "groundwork" for x in task["sources"])):
+            continue
+        for item in task["sources"]:
+            if item["source"] == source:
+                out.add(item["id"])
+            for link in records[item["id"]]["links"]:
+                if _kind(link) in kinds:
+                    out.update([link] if link in records else owners.get(link) or [link])
     return sorted(out)
