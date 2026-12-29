@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Security fix: `spacectl` commands that change Spacelift (for example `stack confirm`, `deploy`, `approve`, `task`, `preview`) or its profiles and tokens now ask for approval; `list`, `show`, `logs` and `changes` do not. Manual sessions now get this prompt too.
+- New: `hooks/groundwork_usage.py` (Stop) records token usage per request in
+  `~/.claude/groundwork/telemetry/turn_usage.jsonl`: main thread and subagents, each request once, tagged with the
+  repository and, where exactly one task is bound to the session, the task. Totals are a lower bound: not every model
+  call is in the transcript. `GROUNDWORK_TELEMETRY=off` disables it.
 
 ## 2.9.1 — 2026-12-28
 

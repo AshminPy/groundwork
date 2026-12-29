@@ -11,11 +11,11 @@
 #   - ~/.claude/groundwork/config.json (Groundwork 2.1's own capability/Routines selection —
 #     this is Groundwork's config, not your data, unlike telemetry/reports/investigations)
 #   - ~/.claude/hooks/block_protected_push.py, require_material_review.py,
-#     groundwork_session_snapshot.py, groundwork_telemetry.py, groundwork_shared.py,
+#     groundwork_session_snapshot.py, groundwork_telemetry.py, groundwork_usage.py, groundwork_shared.py,
 #     groundwork_task_gate.py, groundwork_tasks.py, groundwork_workflows.py, groundwork_reply_check.py, groundwork_brief.py, groundwork_health.py, groundwork_guard.py, and the retired owner commands
 #     ~/.claude/commands/gw-approve.md and gw-cancel.md that earlier builds installed
 #     (the task ledger under ~/.claude/groundwork/tasks/ is kept — it is your data)
-#   - the hook entries (eight hook scripts; groundwork_telemetry.py registers three — Stop,
+#   - the hook entries (nine hook scripts; groundwork_telemetry.py registers three — Stop,
 #     PostToolUse, PostToolUseFailure — groundwork_task_gate.py four, groundwork_reply_check.py
 #     two, and groundwork_brief.py three), the deny rules,
 #     and the env defaults this repo's install.sh added to settings.json (via
@@ -93,6 +93,7 @@ rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/hooks/require_material_review.py" \
       "$CLAUDE_DIR/hooks/groundwork_session_snapshot.py" \
       "$CLAUDE_DIR/hooks/groundwork_telemetry.py" \
+      "$CLAUDE_DIR/hooks/groundwork_usage.py" \
       "$CLAUDE_DIR/hooks/groundwork_shared.py" \
       "$CLAUDE_DIR/hooks/groundwork_task_gate.py" \
       "$CLAUDE_DIR/hooks/groundwork_tasks.py" \
@@ -143,6 +144,7 @@ rm -f "$CLAUDE_DIR"/hooks/__pycache__/block_protected_push.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/require_material_review.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_session_snapshot.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_telemetry.*.pyc \
+      "$CLAUDE_DIR"/hooks/__pycache__/groundwork_usage.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_shared.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_task_gate.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_tasks.*.pyc \
