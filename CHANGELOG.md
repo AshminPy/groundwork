@@ -1,8 +1,20 @@
 # Changelog
 
-## Unreleased
+## 2.9.2 — 2026-12-29
 
-- Security fix: `spacectl` commands that change Spacelift (for example `stack confirm`, `deploy`, `approve`, `task`, `preview`) or its profiles and tokens now ask for approval; `list`, `show`, `logs` and `changes` do not. Manual sessions now get this prompt too.
+**Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
+Claude Code session.
+
+- Security fix: `spacectl` commands that change Spacelift (for example `stack confirm`, `deploy`, `approve`, `task`, `preview`) or its profiles and tokens now ask for approval; `list`, `show`, `logs` and `changes` do not. Manual sessions now get this prompt too. `--help` skips the prompt only where spacectl really prints help. The verb list matches spacectl 1.10.0.
+- Fixed: the health report counts one task per prompt (extra Stops of the same prompt no longer add tasks), rounds
+  percentages once, and measures metadata compliance over tool-using tasks only. Totals and percentages on existing
+  history change because old rows are regrouped; the rows themselves are not rewritten.
+- Internal, not installed or called yet: the daily discovery task schema with duplicate merging
+  (`scripts/groundwork_discovery.py`) and the workday record (`scripts/groundwork_day.py`).
+- Contributor tool (`bench/`, not installed): the evaluation harness enforces hard token and time caps across
+  interrupted runs and refuses API-key billing. No model run has been made.
+- Known issues: the PR review gate fingerprints the session's own checkout, not the PR branch (#120), and reads only
+  the most recent reviewer, which occasionally blocks a PR that a finished review approved.
 
 ## 2.9.1 — 2026-12-28
 
