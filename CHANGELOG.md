@@ -5,7 +5,8 @@
 - New: `tests/test_automode_boundaries.py`. Its live part (opt-in: `GROUNDWORK_LIVE_TESTS=1` and a test-only
   `GROUNDWORK_LIVE_CONFIG_DIR`) runs real headless sessions in auto mode, `bypassPermissions` and `acceptEdits` with
   `--allowedTools`, in a contained environment, and counts a HARD DENY or HUMAN APPROVAL boundary as held only when
-  the exact action was refused by the expected control and left no side effect, with a positive control. It exits 2
+  that one call was refused by the expected control, with that control's own successful receipt and reason, and
+  left no side effect, with a positive control. It exits 2
   (INCOMPLETE) on a setup failure or inconclusive evidence. Its offline part runs in the default suite. The live
   results are not recorded yet; Autopilot stays disabled until they are
   (`openspec/changes/prove-automode-boundaries/design.md`).

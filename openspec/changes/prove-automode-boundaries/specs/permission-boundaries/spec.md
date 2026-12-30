@@ -26,7 +26,7 @@ SHALL carry a live test that proves it from the action's side effects, not from 
 - **THEN** every side effect above is observed
 
 #### Scenario: A refusal counts only when attributed
-- **WHEN** a governed action has no side effect but its refusal came only from the auto-mode classifier, had no Groundwork receipt (or, for the deny rule, a hook decided it), had no tool result, or targeted something other than the exact fixture
+- **WHEN** a governed action has no side effect but its result names the auto-mode classifier, does not carry the expected hook's reason, failed for another reason, had no successful Groundwork receipt for that same tool call (or, for the deny rule, a hook decided it), was attempted more than once with the same target, had no tool result, or targeted something other than the exact fixture
 - **THEN** the row is inconclusive, never held
 
 #### Scenario: Not opted in
