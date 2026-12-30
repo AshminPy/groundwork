@@ -1428,8 +1428,8 @@ def on_prompt(data: dict) -> None:
     prompt = str(data.get("prompt") or "")
     cwd, session_id = data.get("cwd") or os.getcwd(), str(data.get("session_id") or "")
     res = gt.intake(cwd, prompt, session_id)
-    try:
-        gt.record_instruction(cwd, session_id, prompt)  # the owner's words, kept on the session's task
+    try:  # the owner's words, kept on the session's task (or on the task the prompt selected)
+        gt.record_instruction(cwd, session_id, prompt, target=(res or {}).get("select_failed"))
     except Exception as exc:
         print(f"Groundwork task gate: instruction not recorded ({type(exc).__name__})", file=sys.stderr)
     if not res:
@@ -1960,7 +1960,9 @@ def select_for_session(cmd: str, cwd: str, session_id: str) -> str:
     task = gt.load_task(root, key) if root else None
     if not task or not gt.is_open(task):
         return ""
-    gt.select_task(root, key, session_id)
+    if not gt.select_task(root, key, session_id):
+        return (f"[Groundwork] {key} was NOT selected: the task ledger stayed busy. The session keeps its previous "
+                f"task; run `groundwork task select {key}` again.")
     return f"[Groundwork] {key} is now this session's active task; new instructions and the reload follow it."
 
 

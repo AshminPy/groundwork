@@ -472,8 +472,15 @@ def task_reload(data: dict) -> str:
         return ""
     try:
         import groundwork_tasks as gt
-        gt.migrate_brief(root, task["key"], cwd, wait=gt.BIND_LOCK_WAIT)
+        try:
+            gt.migrate_brief(root, task["key"], cwd, wait=gt.BIND_LOCK_WAIT)
+        except gt.LedgerBusy:
+            pass  # imported at a later reload
+        drained = gt.drain_pending(root, task, session_id, wait=gt.BIND_LOCK_WAIT)
         task = gt.load_task(root, task["key"]) or task
+        if not drained:  # the ledger is still busy: show the deferred instructions rather than stale context
+            task = {**task, "instructions": list(task.get("instructions") or []) +
+                    [{"ts": p.get("ts"), "text": p["text"]} for p in gt.pending_entries(root, task, session_id)]}
         return gt.reload_context(root, task, session_id)
     except Exception:
         return ""

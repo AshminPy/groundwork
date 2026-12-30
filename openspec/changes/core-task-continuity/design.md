@@ -61,6 +61,13 @@ TRADEOFFS           A brief that names no key is no longer imported (it still lo
 VALIDATION METHOD   `test_chatgpt_review_regressions` in `tests/test_task_continuity.py`, including a fake git that sleeps 6 s on every call with the ledger lock held.
 UNCERTAINTY         Live compact/resume in a real Claude Code session is still RUNTIME VALIDATION REQUIRED.
 
+DECISION            Third independent review of 94ea466 (3 MUST FIX): a selected task that closed leaves the session with no task, never on an older one (the newest-created fallback applies only when no selection was ever recorded); `select_task` reports success, the gate says when a selection was not recorded, and the switching prompt then waits for the selected task instead of landing on the previous one; a prompt deferred while the ledger was busy carries its task key and creation time and is drained only into that task instance (at its next prompt, change, selection or reload, which shows it when still busy); a brief is never imported when the key had an earlier, closed task.
+EVIDENCE            ChatGPT review on #141 (comment 8234858884); each finding reproduced by `test_third_review_regressions` failing 12 checks on 94ea466 and passing after the fix.
+WHY                 An explicit selection is the owner's choice; falling back or reassigning work silently breaks it. A reused key cannot prove which task a legacy brief belongs to.
+TRADEOFFS           After the selected task closes, the next change records a new GW task even when an older task is still open; `continue KEY` or `groundwork task select KEY` returns to it. A legacy brief on a reused key stays unimported.
+VALIDATION METHOD   `test_third_review_regressions` in `tests/test_task_continuity.py`.
+UNCERTAINTY         Live compaction and resume in Claude Code remain runtime validation.
+
 ## Architecture checks
 
 - Likely to change: caps (module constants in `groundwork_tasks.py`) and the read-only command sets.

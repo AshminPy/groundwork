@@ -645,10 +645,126 @@ def test_chatgpt_review_regressions() -> None:
     finish()
 
 
+def test_third_review_regressions() -> None:
+    print("independent review 3: a closed selection, deferred prompts, a reused ticket key")
+    import fcntl
+    import groundwork_tasks as gt
+
+    def texts(task):
+        return " | ".join(e.get("text", "") for e in task.get("instructions", []))
+
+    def hold(env, repo):
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            d = gt.ledger_dir(gt.repo_root(str(repo)))
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        d.mkdir(parents=True, exist_ok=True)
+        fh = open(d / ".lock", "a")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return fh
+
+    def release(fh):
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+
+    with tempfile.TemporaryDirectory() as d:  # A, then B, B completed: new keyless work is new, never A
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        check("B completes", env.cli(repo, "complete", "COR-2").returncode == 0)
+        env.prompt(repo, "use tabs in the new script")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        tasks = env.tasks(repo)
+        check("a keyless change after closing the selected task records a new task",
+              any(k.startswith("GW-") for k in tasks), str(list(tasks)))
+        check("the instruction does not go to the older task A", "tabs" not in texts(tasks["COR-1"]), texts(tasks["COR-1"]))
+        check("compaction does not reload A", "[Groundwork task COR-1" not in env.start(repo, "compact"))
+        env.prompt(repo, "continue COR-1 and fix the second typo")
+        env.prompt(repo, "keep line length at 100")
+        check("an explicit 'continue A' still selects A", "line length" in texts(env.tasks(repo)["COR-1"]))
+
+    with tempfile.TemporaryDirectory() as d:  # a contended selection never announces success or lands on the old task
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        fh = hold(env, repo)
+        try:
+            env.prompt(repo, "continue COR-1 and use spaces not tabs")
+            out = env.pre(repo, "Bash", {"command": "groundwork task select COR-1"})
+        finally:
+            release(fh)
+        check("a contended `task select` reports failure", "NOT selected" in context(out) and
+              "is now this session's active task" not in context(out), str(out))
+        tasks = env.tasks(repo)
+        check("the switching instruction is not written to the previous task", "spaces" not in texts(tasks["COR-2"]),
+              texts(tasks["COR-2"]))
+        env.prompt(repo, "keep the changelog short")
+        tasks = env.tasks(repo)
+        check("the next prompt stays on the still-selected task", "changelog" in texts(tasks["COR-2"]))
+        check("and it does not take the deferred COR-1 instruction", "spaces" not in texts(tasks["COR-2"]))
+        env.prompt(repo, "continue COR-1 now")
+        check("selecting COR-1 later recovers its deferred instruction", "spaces" in texts(env.tasks(repo)["COR-1"]),
+              texts(env.tasks(repo)["COR-1"]))
+
+    with tempfile.TemporaryDirectory() as d:  # A's deferred constraint is recovered at compaction, never given to B
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        fh = hold(env, repo)
+        try:
+            env.prompt(repo, "never change the public API")
+        finally:
+            release(fh)
+        check("while the ledger was busy the constraint was deferred", "public API" not in texts(env.tasks(repo)["COR-1"]))
+        ctx = env.start(repo, "compact")
+        check("compaction without another prompt recovers it into A", "public API" in texts(env.tasks(repo)["COR-1"]))
+        check("and the reload shows it", "public API" in ctx, ctx[:300])
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        env.prompt(repo, "keep it brief")
+        check("switching to B never hands it A's constraint", "public API" not in texts(env.tasks(repo)["COR-2"]))
+        fh = hold(env, repo)
+        try:
+            env.prompt(repo, "use the v2 endpoint")
+            ctx = env.start(repo, "compact")
+        finally:
+            release(fh)
+        check("with the ledger still busy, the reload shows the deferred instruction", "v2 endpoint" in ctx, ctx[:300])
+
+    with tempfile.TemporaryDirectory() as d:  # a reused ticket key never imports the earlier task's brief
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        sys.path.insert(0, str(HOOKS))
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            import groundwork_brief as gb
+            path = gb.brief_path(str(repo))
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        env.prompt(repo, "COR-3 fix the typo in README")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        check("the first COR-3 completes", env.cli(repo, "complete", "COR-3").returncode == 0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("## Goal\nOld COR-3 goal.\n\n## Next step\nOld COR-3 next step.\n")
+        env.prompt(repo, "COR-3 fix the second typo in README")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "b", "new_string": "c"})
+        ctx = env.start(repo, "compact")
+        t = env.tasks(repo)["COR-3"]
+        check("the reopened key is a new task instance", t.get("state") == "open" and
+              any((env.cfg / "groundwork" / "tasks").glob("*/COR-3.closed-*.json")))
+        check("the old brief's goal and next step are not imported", not t.get("goal") and not t.get("next_step"),
+              str({k: t.get(k) for k in ("goal", "next_step")}))
+        check("nor shown as the new task's next step", "Old COR-3 next step" not in ctx.split("[Groundwork task brief")[0])
+    finish()
+
+
 if __name__ == "__main__":
     for fn in (test_read_only_work_records_nothing, test_first_change_binds_keyless_task, test_update_cli_and_stop_ask,
                test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task, test_review_regressions,
-               test_second_review_regressions, test_chatgpt_review_regressions):
+               test_second_review_regressions, test_chatgpt_review_regressions, test_third_review_regressions):
         try:
             fn()
         except AssertionError:

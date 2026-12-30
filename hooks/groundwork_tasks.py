@@ -478,15 +478,20 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         res = _escalate(root, current, cls, text)
-        select_task(root, current["key"], session_id)
+        if not select_task(root, current["key"], session_id) and session_id not in UNBOUND_SESSIONS:
+            res = {**(res or {"action": "existing", "tasks": [current], "root": root}), "select_failed": current["key"]}
         return res
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text)
     if not is_task or (current and not reopen):
-        if is_task and current and is_open(current):
-            select_task(root, current["key"], session_id)  # the prompt names this open ticket as the work
+        failed = None
+        if is_task and current and is_open(current):  # the prompt names this open ticket as the work
+            if not select_task(root, current["key"], session_id) and session_id not in UNBOUND_SESSIONS:
+                failed = current["key"]
+        if failed:
+            return {"action": "existing", "tasks": existing or [current], "root": root, "select_failed": failed}
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
     if cls["tier"] == STANDARD and (mention or not cls["keys"]):
         # untracked STANDARD work stays lightweight; a ticket key that names the work is what asks for tracking
@@ -861,22 +866,19 @@ def set_active(root: str, session_id: str, key: str) -> None:
 
 
 def bound_task(root: str, session_id: str) -> dict | None:
-    """The open task this session works on: the one recorded as its active task, else the newest-created open task
-    bound to it. A later update to another bound task never changes which one this is."""
+    """The open task this session works on: the one recorded as its active task. Only a session with no recorded
+    selection (bound before selections were recorded) falls back to its newest-created bound open task; a selected
+    task that is closed or gone leaves the session unbound, never on an older task."""
     if session_id in UNBOUND_SESSIONS:
         return None
     found = [t for t in open_tasks(root) if session_id in session_ids(t)]
-    if not found:
-        return None
     try:
         active = json.loads(_active_file(root, session_id).read_text())
     except Exception:
-        active = {}
-    if isinstance(active, dict) and active.get("session") == session_id:
-        chosen = next((t for t in found if t.get("key") == active.get("key")), None)
-        if chosen:
-            return chosen
-    return max(found, key=lambda t: float(t.get("created_at") or 0))
+        active = None
+    if isinstance(active, dict) and active.get("session") == session_id and active.get("key"):
+        return next((t for t in found if t.get("key") == active.get("key")), None)
+    return max(found, key=lambda t: float(t.get("created_at") or 0)) if found else None
 
 
 CONTINUE_RE = r"\b(?:continue(?:\s+(?:with|on))?|resume|back\s+to|switch(?:\s+back)?\s+to|work(?:ing)?\s+on)\s+" \
@@ -890,15 +892,18 @@ def names_work(text: str, key: str) -> bool:
                                                  re.IGNORECASE))
 
 
-def select_task(root: str, key: str, session_id: str) -> None:
-    """Bind this session to `key` and make it the session's active task (skipped when the ledger stays busy)."""
+def select_task(root: str, key: str, session_id: str) -> bool:
+    """Bind this session to `key` and make it the session's active task. False when the ledger stays busy: then
+    nothing changed and the session keeps its previous selection."""
     if session_id in UNBOUND_SESSIONS:
-        return
+        return False
     try:
         bind_session(root, key, session_id, wait=BIND_LOCK_WAIT)
     except LedgerBusy:
-        return
+        return False
     set_active(root, session_id, key)
+    drain_pending(root, load_task(root, key) or {"key": key}, session_id, wait=0)
+    return True
 
 
 CLOSE_GRACE_S = 30 * 60
@@ -942,15 +947,6 @@ def _read_pending(session_id: str) -> list[dict]:
             and p.get("session") == session_id and isinstance(p.get("root"), str)]
 
 
-def _drop_pending(session_id: str, root: str) -> None:
-    rest = [p for p in _read_pending(session_id) if p.get("root") != root]
-    with contextlib.suppress(OSError):
-        if rest:
-            _write_private(_pending_file(session_id), rest)
-        else:
-            _pending_file(session_id).unlink()
-
-
 def _write_private(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
@@ -966,24 +962,64 @@ def owner_prompt(text: str) -> bool:
     return bool(raw) and raw[0] not in "/<!"
 
 
-def record_instruction(cwd: str, session_id: str, text: str) -> str | None:
-    """Keep an owner prompt: on the task bound to this session, else as pending for the task the session's first
-    change records. Returns the key it was added to, or None (pending, or nothing to keep)."""
+def _pending_for(p: dict, task: dict) -> bool:
+    """A pending entry belongs to `task`: one kept while the session was unbound, or one deferred for this very task
+    instance (its key and creation time) while the ledger was busy."""
+    if not p.get("key"):
+        return True
+    return p.get("key") == task.get("key") and p.get("instance") in (None, task.get("created_at"))
+
+
+def pending_entries(root: str, task: dict, session_id: str) -> list[dict]:
+    here = os.path.abspath(root)
+    return [p for p in _read_pending(session_id) if p.get("root") == here and _pending_for(p, task)]
+
+
+def _remove_pending(session_id: str, taken: list[dict]) -> None:
+    done = {(p.get("root"), p.get("ts"), p.get("text")) for p in taken}
+    rest = [p for p in _read_pending(session_id) if (p.get("root"), p.get("ts"), p.get("text")) not in done]
+    with contextlib.suppress(OSError):
+        if rest:
+            _write_private(_pending_file(session_id), rest)
+        else:
+            _pending_file(session_id).unlink()
+
+
+def drain_pending(root: str, task: dict, session_id: str, wait: float | None = BIND_LOCK_WAIT) -> bool:
+    """Move this task's pending entries into its record. False when the ledger is busy (they stay pending)."""
+    taken = pending_entries(root, task, session_id) if task.get("key") else []
+    if not taken:
+        return True
+    try:
+        add_instructions(root, task["key"], taken, wait=wait)
+    except LedgerBusy:
+        return False
+    _remove_pending(session_id, taken)
+    return True
+
+
+def record_instruction(cwd: str, session_id: str, text: str, target: str | None = None) -> str | None:
+    """Keep an owner prompt: on `target` when given (a task the prompt selects), else on the task bound to this
+    session, else as pending for the task the session's first change records. A prompt that cannot be written
+    because the ledger is busy stays pending for that task instance only. Returns the key it was added to, or None
+    (pending, or nothing to keep)."""
     root = repo_root(cwd)
     if not root or not session_id or not owner_prompt(text):
         return None
     entry = {"ts": now(), "text": keep_verbatim(text, MAX_INSTRUCTION)}
     here = os.path.abspath(root)
-    task = bound_task(root, session_id)
+    task = load_task(root, target) if target else bound_task(root, session_id)
+    if task and not is_open(task):
+        task = None
     if task:
-        earlier = [p for p in _read_pending(session_id) if p.get("root") == here]
+        earlier = pending_entries(root, task, session_id)
         try:
             add_instructions(root, task["key"], earlier + [entry], wait=BIND_LOCK_WAIT)
         except LedgerBusy:
-            pass  # kept as pending below; the session's task takes it with the next prompt or change
+            entry.update({"key": task["key"], "instance": task.get("created_at")})
         else:
             if earlier:
-                _drop_pending(session_id, here)
+                _remove_pending(session_id, earlier)
             return task["key"]
     every = _read_pending(session_id)
     others = [p for p in every if p.get("root") != here]
@@ -1034,14 +1070,15 @@ def ensure_bound(root: str, session_id: str) -> tuple[dict | None, bool]:
         return None, False
     task = bound_task(root, session_id)
     if task:
-        return task, False  # the common case: already bound, no lock taken
+        drain_pending(root, task, session_id)  # prompts deferred while the ledger was busy; kept if it still is
+        return task, False
     with locked(root, wait=BIND_LOCK_WAIT):
         task = bound_task(root, session_id)
         if task:
             return task, False
         if _workflow_root(root):
             return None, False
-        pending = [p for p in _read_pending(session_id) if p.get("root") == os.path.abspath(root)]
+        pending = [p for p in _read_pending(session_id) if p.get("root") == os.path.abspath(root) and not p.get("key")]
         latest = pending[-1]["text"] if pending else ""
         key = next_gw_key(root)
         task = {
@@ -1057,7 +1094,7 @@ def ensure_bound(root: str, session_id: str) -> tuple[dict | None, bool]:
         add_history(task, "bound", f"keyless task recorded before the first change of session {session_id[:12]}")
         save_task(root, task)
         set_active(root, session_id, key)
-    _drop_pending(session_id, os.path.abspath(root))
+    _remove_pending(session_id, pending)
     return task, True
 
 
@@ -1120,6 +1157,8 @@ def migrate_brief(root: str, key: str, cwd: str, wait: float | None = None) -> b
     task = load_task(root, key)
     if not task or task.get("brief_migrated"):
         return False
+    if any(ledger_dir(root).glob(f"{key}.closed-*.json")):
+        return False  # the key had an earlier task: the brief may be that task's, so it stays historical
     try:
         import groundwork_brief as gb
         located = gb.brief_location(cwd)
