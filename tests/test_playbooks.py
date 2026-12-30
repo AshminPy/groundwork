@@ -114,7 +114,7 @@ def test_install_copies_playbooks() -> None:
         (bin_dir / "openspec").write_text('#!/usr/bin/env bash\ncase "$1" in --version) echo "1.12.0";; *) exit 0;; esac\n')
         for f in ("claude", "openspec"):
             os.chmod(bin_dir / f, 0o755)
-        agents_dir = cfg.parent / "launch-agents"
+        agents_dir = cfg / "groundwork" / "launchagents"  # an isolated profile schedules inside itself
         # Groundwork CLI foundation: install.sh now also writes PATH-registration lines into
         # $HOME/.bashrc/.zshrc/.profile directly — HOME must be isolated here too (found live:
         # this exact test, unguarded, appended a real marked block into this sandbox's actual
