@@ -1946,7 +1946,9 @@ def selected_key(cmd: str) -> str | None:
     if not segs or len(segs) != 1:
         return None
     argv = list(segs[0]["argv"])
-    if not _task_cli(argv):
+    tasks_script = {os.path.realpath(str(gt.claude_dir() / "hooks" / "groundwork_tasks.py")), os.path.realpath(gt.__file__)}
+    if not (argv[:2] == ["groundwork", "task"] or (len(argv) >= 2 and os.path.basename(argv[0]).startswith("python")
+            and os.path.realpath(os.path.expanduser(argv[1])) in tasks_script)):
         return None
     rest = argv[2:]
     return rest[1] if len(rest) == 2 and rest[0] == "select" and gt.KEY_SAFE.match(rest[1]) else None

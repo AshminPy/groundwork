@@ -462,14 +462,19 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         new = [k for k in cls["keys"] if known[k] is None]
         opened = [k for k in cls["keys"] if known[k] and is_open(known[k])]
         closed = [k for k in cls["keys"] if known[k] and k not in opened]
-        primary = next((k for k in new if work_key(text, k)), None) or next(iter(opened), None) or \
-            next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
+        # An open key the prompt names as the work wins over one it only mentions, wherever each appears.
+        intended = [k for k in opened if names_work(text, k)]
+        primary = next((k for k in new if work_key(text, k)), None) or next(iter(intended), None) or \
+            next(iter(opened), None) or next((k for k in closed if work_key(text, k)), None) or \
+            next(iter(new), None) or cls["keys"][0]
     current = load_task(root, primary) if primary else None
     # An open ticket the prompt only mentions ("the same way as in COR-5") is not the work: the prompt is routed as
     # keyless work, so it neither selects nor escalates that ticket.
     mention = bool(is_task and current and is_open(current) and not names_work(text, current["key"]))
     if mention:
-        primary, current = None, None
+        fresh = next((k for k in cls["keys"] if load_task(root, k) is None), None)
+        primary, current = fresh, None  # a new key next to the mentioned ticket is the work; else keyless
+        mention = fresh is None
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         res = _escalate(root, current, cls, text)

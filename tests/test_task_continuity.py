@@ -486,6 +486,19 @@ def test_chatgpt_review_regressions() -> None:
             check(f"intent phrase selects: {phrase}", gt.names_work(phrase, "COR-2"))
         for phrase in ("the same way as in COR-2", "after COR-2 is merged", "continue the COR-2 style"):
             check(f"a mention does not select: {phrase}", not gt.names_work(phrase, "COR-2"))
+        env.prompt(repo, "as done in COR-2, continue COR-1 and fix the second typo")
+        env.prompt(repo, "keep line length at 100")
+        tasks = env.tasks(repo)
+        check("explicit intent on a later key wins over an earlier mention",
+              any("line length" in e.get("text", "") for e in tasks["COR-1"].get("instructions", [])) and
+              not any("line length" in e.get("text", "") for e in tasks["COR-2"].get("instructions", [])))
+        env.prompt(repo, "fix the null check in the parser for COR-60, same as COR-1")
+        check("a new ticket next to a mentioned one is recorded", "COR-60" in env.tasks(repo),
+              str(list(env.tasks(repo))))
+        check("`groundwork workflow select` is not a task selection",
+              gate.selected_key("groundwork workflow select COR-2") is None and
+              gate.selected_key("groundwork task select COR-2") == "COR-2")
+        env.prompt(repo, "continue COR-1 again")
         cmd = f"python3 {TASKS} select COR-2"
         check("the select CLI accepts an open task", env.cli(repo, "select", "COR-2").returncode == 0)
         check("and refuses an unknown one", env.cli(repo, "select", "COR-99").returncode != 0)
