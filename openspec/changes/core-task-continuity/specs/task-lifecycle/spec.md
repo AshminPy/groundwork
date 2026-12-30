@@ -12,8 +12,12 @@ The PreToolUse hook SHALL bind the session to an open task before the session's 
 - **THEN** no task is recorded
 
 #### Scenario: Keyless MATERIAL prompt in a bound session
-- **WHEN** the session is bound to its keyless STANDARD task and the owner asks for MATERIAL work without a key
+- **WHEN** the session is bound to its keyless STANDARD task, no MATERIAL task is open, and the owner asks for MATERIAL work without a key
 - **THEN** the same task is escalated to MATERIAL instead of a second task being recorded
+
+#### Scenario: Keyless MATERIAL prompt while a MATERIAL task is open
+- **WHEN** a MATERIAL task is open (for example recorded with `groundwork task intake`) and the owner asks for MATERIAL work without a key
+- **THEN** the prompt is treated as more of the open MATERIAL task and no task is escalated or recorded
 
 ### Requirement: The task record holds instructions and Claude's working state
 The task SHALL keep each owner prompt of the session word for word, each cut at a fixed size with a visible truncation marker; when the total exceeds its cap, the oldest are removed and counted, and the count is shown. The task SHALL hold Claude-written goal, constraints, decisions, rejected options, progress and next step, recorded with `groundwork task update`. A decision without a reference (a link, file:line or path) SHALL be refused.

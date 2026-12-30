@@ -19,7 +19,7 @@ TRADEOFFS           A call the owner then declines may still have recorded a tas
 VALIDATION METHOD   `tests/test_task_continuity.py` (first edit binds, reads record nothing).
 UNCERTAINTY         None material.
 
-DECISION            "State-changing command" is decided structurally: every parsed segment (and substitution) must be a known reader (`ALWAYS_RO`, `PROTECTED_READERS`, `_reads_only` for git/sed/find/sort, `gh … view|list|status|diff|checks`, `openspec list|show|status|validate`, the task CLI's read subcommands) with no file redirect. Anything else, including an unparsable command, changes state.
+DECISION            "State-changing command" is decided structurally: every parsed segment (and substitution) must be a known reader (`ALWAYS_RO`, `PROTECTED_READERS`, `_reads_only` for git/sed/find/sort, `gh … view|list|status|diff|checks`, `openspec list|show|status|validate`, and Groundwork's own task CLI, which records work through its own checks) with no file redirect. Anything else, including an unparsable command, changes state.
 EVIDENCE            Reuses the gate's parser `split_segments` and its reader sets (`hooks/groundwork_task_gate.py`).
 WHY                 Fails toward tracking: an unknown command records a small task rather than leaving work untracked. Rejected: a keyword list of writers (misses unknown programs).
 TRADEOFFS           A test run (`python3 -m pytest`) counts as a change and binds a task.
@@ -45,6 +45,13 @@ EVIDENCE            Independent review of 0fa827d (3 MUST FIX): `tests/test_task
 WHY                 A binding is bookkeeping and must never decide or delay a tool call beyond its budget.
 TRADEOFFS           A Bash-only follow-up task started within 30 minutes of closing one is recorded at its first file change, not its first command.
 VALIDATION METHOD   `test_review_regressions` in `tests/test_task_continuity.py`.
+UNCERTAINTY         None.
+
+DECISION            The brief import after a new binding (and on reload) also waits at most 2 s for the ledger lock and is retried at the next reload when busy. A keyless MATERIAL prompt escalates the session's first-change task only when no MATERIAL task is open; with one open, the prompt is more of that task, as before. Running the task CLI never binds.
+EVIDENCE            Second independent review of 85e6bf5 (2 MUST FIX), reproduced: a lock taken right after the task was recorded held one PreToolUse for 15.5 s through `migrate_brief`; `groundwork task intake` of MATERIAL work in a bound session, then a keyless MATERIAL prompt, left two MATERIAL tasks.
+WHY                 Every lock PreToolUse takes must be bounded; one piece of work must stay one task with one OpenSpec change.
+TRADEOFFS           A busy ledger at binding leaves the brief unimported until the next reload.
+VALIDATION METHOD   `test_second_review_regressions` in `tests/test_task_continuity.py` (its duplicate-task checks fail on 85e6bf5).
 UNCERTAINTY         None.
 
 ## Architecture checks
