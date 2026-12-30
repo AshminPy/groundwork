@@ -1,0 +1,65 @@
+# Design: the task ledger is the record of each tracked task
+
+## Context
+
+The ledger (`hooks/groundwork_tasks.py`, records under `$CLAUDE_CONFIG_DIR/groundwork/tasks/<repo>/`) recorded a task only for a ticket key or MATERIAL work (`intake`). Continuity across compaction came from the per-branch brief (`hooks/groundwork_brief.py`), which holds Claude-written sections but not the owner's words, and is keyed by branch. This change makes the ledger the one record of a tracked task and binds it to the session, not the branch.
+
+## Hook documentation
+
+- SOURCE https://code.claude.com/docs/en/hooks · read 2026-12-30 · CLAIM SessionStart `source` (and matcher) is one of `startup`, `resume`, `clear`, `compact`, `fork`; `additionalContext` is added to Claude's context; strings are capped at 10,000 characters.
+- SOURCE https://code.claude.com/docs/en/hooks · read 2026-12-30 · CLAIM PreCompact receives `trigger` (`manual`/`auto`) and `custom_instructions`; it can block, and its stdout becomes instructions for the compaction summary. No `additionalContext` is documented for it, so it cannot inject context into the compacted conversation; injection after compaction is SessionStart with source `compact`.
+- SOURCE https://code.claude.com/docs/en/hooks · read 2026-12-30 · CLAIM PreToolUse `hookSpecificOutput.additionalContext` is added alongside the tool result; Stop `decision: "block"` with `reason` keeps Claude working, and `stop_hook_active` marks a continuation.
+
+## Decisions
+
+DECISION            Bind in the existing PreToolUse handler of `hooks/groundwork_task_gate.py`, before its permission checks, wrapped so a binding failure never decides a call.
+EVIDENCE            PreToolUse is already registered with matcher "" (`scripts/merge_settings.py:97`); `on_pre` is where every Edit/Write/Bash passes.
+WHY                 "Before the first material modification" can only be met before the tool runs. Rejected: PostToolUse (after the change); UserPromptSubmit (cannot know whether the turn will change anything, and would track conversations).
+TRADEOFFS           A call the owner then declines may still have recorded a task. One extra `git rev-parse` per Edit/Bash.
+VALIDATION METHOD   `tests/test_task_continuity.py` (first edit binds, reads record nothing).
+UNCERTAINTY         None material.
+
+DECISION            "State-changing command" is decided structurally: every parsed segment (and substitution) must be a known reader (`ALWAYS_RO`, `PROTECTED_READERS`, `_reads_only` for git/sed/find/sort, `gh … view|list|status|diff|checks`, `openspec list|show|status|validate`, the task CLI's read subcommands) with no file redirect. Anything else, including an unparsable command, changes state.
+EVIDENCE            Reuses the gate's parser `split_segments` and its reader sets (`hooks/groundwork_task_gate.py`).
+WHY                 Fails toward tracking: an unknown command records a small task rather than leaving work untracked. Rejected: a keyword list of writers (misses unknown programs).
+TRADEOFFS           A test run (`python3 -m pytest`) counts as a change and binds a task.
+VALIDATION METHOD   Unit cases in `tests/test_task_continuity.py`.
+UNCERTAINTY         None.
+
+DECISION            Owner prompts are kept from UserPromptSubmit: added to the bound task, or held as up to 5 pending prompts per session (`$CLAUDE_CONFIG_DIR/groundwork/state/prompts/<session>.json`, owner-only) until the first change binds a task.
+EVIDENCE            The turn-marker precedent `_turn_marker` in `hooks/groundwork_shared.py` keeps per-session state under `groundwork/state/`.
+WHY                 The prompt that asks for the work arrives before the first change. Rejected: reading the transcript at PreToolUse (its format is not a stable interface).
+TRADEOFFS           Pending prompts of a read-only session stay on disk up to 8 days (the turn markers' retention).
+VALIDATION METHOD   Verbatim, truncation-marker and drop-counter cases in `tests/test_task_continuity.py`.
+UNCERTAINTY         None.
+
+DECISION            The next-step ask and the reload live in the existing Stop and SessionStart handlers of `hooks/groundwork_brief.py`, calling ledger functions.
+EVIDENCE            The brief hook is already registered for SessionStart, PreCompact and Stop (`scripts/merge_settings.py:110-114`) and has the ask-once markers (`asked_marker`, `mark_asked`).
+WHY                 Reuses the registered events and the ask-once logic; no new hook registration. When a task is bound, the brief no longer asks for Goal/Next step (the task holds them), so there is one ask.
+TRADEOFFS           The brief hook now imports the ledger (lazily, fail-open).
+VALIDATION METHOD   Stop and SessionStart cases in `tests/test_task_continuity.py`; `tests/test_task_brief.py` unchanged and passing.
+UNCERTAINTY         The hook docs do not say whether `resume` keeps the session id: RUNTIME VALIDATION REQUIRED (retirement criterion 3).
+
+## Architecture checks
+
+- Likely to change: caps (module constants in `groundwork_tasks.py`) and the read-only command sets.
+- Another repository or session: the ledger is per repository; binding is per session id, and a task can hold several sessions.
+- Dependency failure: ledger or brief unreadable → binding, ask and reload are skipped (fail-open); the gate's permission checks are unaffected.
+- Operator view: `groundwork task show KEY` lists instructions, fields, dropped counts and sessions.
+- Security boundary: the ledger stays writable only by Groundwork (file tools denied, the task CLI exempt); prompt text is stripped of control and bidi characters before it is stored or injected.
+- Rollback: revert the commit; existing task records stay readable (new fields are optional).
+- Scale and cost: one ledger directory scan per first change; reload is bounded at 1024 characters.
+
+## Retirement criteria
+
+The brief, investigation file and decision log are retired in a later change only after all of these pass:
+1. Migration tests: every brief section the brief hook loads today (Goal, Decisions, Verified facts, Rejected, Next step) has a ledger field and is imported, with tests.
+2. Compatibility tests: `tests/test_task_brief.py`, `tests/test_task_lifecycle.py` and `tests/test_task_continuity.py` pass with the brief hook reading only from the ledger.
+3. A real recovery check: in a live session, a bound task survives a real `/compact` and a real `claude --resume`, and the reloaded context names its next step and the owner's latest instruction.
+
+## Verification
+
+- `python3 tests/test_task_continuity.py`
+- `python3 tests/test_task_brief.py`
+- `python3 tests/test_task_lifecycle.py`
+- `openspec validate core-task-continuity --strict`

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Continuity: a session's first change (an edit, or a command that is not read-only) binds it to a task; with none open, a keyless `GW-n` task is recorded. The task keeps the owner's instructions word for word (capped, with a visible marker) and the next step, constraints, decisions and rejected options Claude records with `groundwork task update`. After compaction and on resume the bound task is reloaded (about 1 KB). The branch brief is imported once and keeps working alongside.
+
 ## 2.9.2 — 2026-12-29
 
 **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new

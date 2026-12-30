@@ -461,6 +461,10 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if cls["tier"] == STANDARD and not cls["keys"]:
         return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
     if not cls["keys"]:
+        # Keyless MATERIAL work in a session already bound to its keyless STANDARD task is that task, escalated.
+        mine = bound_task(root, session_id)
+        if mine and mine.get("tier") == STANDARD and not mine.get("workflow") and cls.get("action"):
+            return _escalate(root, mine, cls, text)
         # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision).
         active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
         if active:
@@ -479,7 +483,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             "tier": cls["tier"], "risk": {"level": cls["level"], "categories": cls["categories"],
                                           "signals": cls["signals"]},
             "checklist": cls["checklist"], "repo_root": os.path.abspath(root), "session_id": session_id,
-            "state": OPEN, "created_at": now(), "blockers": [],
+            "sessions": [session_id] if session_id else [], "branch": current_branch(root), "state": OPEN,
+            "created_at": now(), "blockers": [],
             "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
         }
         status = None
@@ -767,6 +772,284 @@ def evidence_state(root: str, task: dict, plan: dict | None = None) -> dict:
     return {"verify": verify, "review": current[-1]["must_fix"] if current else None}
 
 
+# ---------------------------------------------------------------------------------------------- continuity
+# The task record is the authoritative record of a tracked task: the owner's instructions word for word, and the
+# goal, constraints, decisions, rejected options, progress and next step Claude writes with `task update`. A session
+# is bound to at most one open task; the branch is a field of the task, never its key.
+
+MAX_INSTRUCTION = 4000         # one owner instruction, kept verbatim up to this many characters
+MAX_INSTRUCTIONS_TOTAL = 16000  # all kept instructions of one task; older ones beyond this are counted, not kept
+MAX_PENDING = 5                # owner prompts kept for a session that has no task yet
+MAX_FIELD_TEXT = 600
+MAX_FIELD_ITEMS = 20
+RELOAD_CAP = 1024
+LIST_FIELDS = ("constraints", "decisions", "rejected", "progress")
+PENDING_KEEP_S = 8 * 86400
+# A link, file:line or `path/with/slash.ext` (the reference shapes groundwork_brief.py and the reply check accept).
+REFERENCE_RE = re.compile(r"https?://[^\s)>\]]+|(?<![\w./-])[\w./-]{1,200}\.\w{1,10}:\d+(?:-\d+)?"
+                          r"|`[^`\s]{0,200}/[^`\s]{0,200}\.\w{1,10}`")
+
+
+def keep_verbatim(text, limit: int) -> str:
+    """The text as written (control and bidi characters removed), cut at `limit` with a visible marker."""
+    text = CONTROL.sub("", str(text or "")).strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f" [truncated: {len(text) - limit} more characters not kept]"
+
+
+def session_ids(task: dict) -> list[str]:
+    ids = [str(s) for s in task.get("sessions") or [] if s]
+    if task.get("session_id") and task["session_id"] not in ids:
+        ids.append(str(task["session_id"]))
+    return ids
+
+
+def bound_task(root: str, session_id: str) -> dict | None:
+    """The open task this session is bound to (the most recently updated one when several are)."""
+    if not session_id:
+        return None
+    found = [t for t in open_tasks(root) if session_id in session_ids(t)]
+    return max(found, key=lambda t: float(t.get("updated_at") or t.get("created_at") or 0)) if found else None
+
+
+def current_branch(root: str) -> str:
+    branch = (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+    if branch == "HEAD":
+        branch = "detached-" + (git(root, "rev-parse", "--short", "HEAD") or "").strip()
+    return branch
+
+
+def _pending_file(session_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id)[:80] or "unknown"
+    return claude_dir() / "groundwork" / "state" / "prompts" / f"{safe}.json"
+
+
+def _read_pending(session_id: str) -> list[dict]:
+    try:
+        data = json.loads(_pending_file(session_id).read_text())
+    except Exception:
+        return []
+    return [p for p in data if isinstance(p, dict) and isinstance(p.get("text"), str)] if isinstance(data, list) else []
+
+
+def _write_private(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def owner_prompt(text: str) -> bool:
+    """A prompt the owner typed: not a slash command, system envelope or shell escape."""
+    raw = (text or "").strip()
+    return bool(raw) and raw[0] not in "/<!"
+
+
+def record_instruction(cwd: str, session_id: str, text: str) -> str | None:
+    """Keep an owner prompt: on the task bound to this session, else as pending for the task the session's first
+    change records. Returns the key it was added to, or None (pending, or nothing to keep)."""
+    root = repo_root(cwd)
+    if not root or not session_id or not owner_prompt(text):
+        return None
+    entry = {"ts": now(), "text": keep_verbatim(text, MAX_INSTRUCTION)}
+    task = bound_task(root, session_id)
+    if task:
+        add_instructions(root, task["key"], [entry])
+        return task["key"]
+    pending = [p for p in _read_pending(session_id) if p.get("root") == os.path.abspath(root)]
+    dropped = sum(int(p.get("dropped", 0)) for p in pending[:1])
+    pending.append({**entry, "root": os.path.abspath(root)})
+    if len(pending) > MAX_PENDING:
+        dropped += len(pending) - MAX_PENDING
+        pending = pending[-MAX_PENDING:]
+    if dropped:
+        pending[0]["dropped"] = dropped
+    _write_private(_pending_file(session_id), pending)
+    folder = _pending_file(session_id).parent
+    for old in folder.glob("*.json"):
+        with contextlib.suppress(OSError):
+            if now() - old.stat().st_mtime > PENDING_KEEP_S:
+                old.unlink()
+    return None
+
+
+def _apply_instructions(t: dict, entries: list[dict], dropped: int = 0) -> None:
+    kept = t.setdefault("instructions", [])
+    for e in entries:
+        if kept and kept[-1].get("text") == e.get("text"):
+            continue
+        # Entries were cut once when recorded; this bound only guards a hand-edited pending file.
+        kept.append({"ts": e.get("ts", now()), "text": keep_verbatim(e.get("text", ""), MAX_INSTRUCTION + 100)})
+    t["instructions_dropped"] = int(t.get("instructions_dropped", 0)) + dropped
+    while len(kept) > 1 and sum(len(e["text"]) for e in kept) > MAX_INSTRUCTIONS_TOTAL:
+        kept.pop(0)
+        t["instructions_dropped"] += 1
+
+
+def add_instructions(root: str, key: str, entries: list[dict]) -> bool | None:
+    return update_task(root, key, lambda t: _apply_instructions(t, entries))
+
+
+def _workflow_root(root: str) -> bool:
+    return any(isinstance(t.get("workflow"), dict) and os.path.realpath(str(t["workflow"].get("cwd") or os.sep)) ==
+               os.path.realpath(root) for t in open_tasks(root))
+
+
+def ensure_bound(root: str, session_id: str) -> tuple[dict | None, bool]:
+    """Bind this session to a task before its first change: the open task it is already bound to, else a new keyless
+    GW-n task holding the owner's pending prompts. (None, False) in a workflow worktree (the workflow is the task)."""
+    if not session_id:
+        return None, False
+    with locked(root):
+        task = bound_task(root, session_id)
+        if task:
+            return task, False
+        if _workflow_root(root):
+            return None, False
+        pending = [p for p in _read_pending(session_id) if p.get("root") == os.path.abspath(root)]
+        latest = pending[-1]["text"] if pending else ""
+        key = next_gw_key(root)
+        task = {
+            "schema": SCHEMA, "key": key, "title": title_of(latest, []) if latest else f"work in session {session_id[:8]}",
+            "mission": clip(latest, MAX_MISSION), "tier": STANDARD, "origin": "first-change",
+            "risk": {"level": "low", "categories": [], "signals": []}, "checklist": [],
+            "repo_root": os.path.abspath(root), "session_id": session_id, "sessions": [session_id],
+            "branch": current_branch(root), "state": OPEN, "created_at": now(), "blockers": [],
+            "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
+            "base_commit": (git(root, "rev-parse", "HEAD") or "").strip() or EMPTY_TREE,
+        }
+        _apply_instructions(task, pending, sum(int(p.get("dropped", 0)) for p in pending[:1]))
+        add_history(task, "bound", f"keyless task recorded before the first change of session {session_id[:12]}")
+        save_task(root, task)
+    with contextlib.suppress(OSError):
+        _pending_file(session_id).unlink()
+    return task, True
+
+
+def bind_session(root: str, key: str, session_id: str) -> bool | None:
+    """Bind another session (a resumed or new one) to an existing task."""
+    def apply(t):
+        if session_id not in session_ids(t):
+            t["sessions"] = (session_ids(t) + [session_id])[-10:]
+            add_history(t, "bound", f"session {session_id[:12]}")
+    return update_task(root, key, apply)
+
+
+def update_fields(root: str, key: str, goal: str | None = None, next_step: str | None = None,
+                  **lists: list[str]) -> tuple[bool, str]:
+    """Record Claude-written fields. Decisions must cite a reference (a link, file:line or path)."""
+    task = load_task(root, key)
+    if not task:
+        return False, f"no task {key} in this repository's ledger"
+    if not is_open(task):
+        return False, f"{key} is {task.get('state')}; only an open task is updated"
+    bad = [d for d in lists.get("decisions") or [] if not REFERENCE_RE.search(d)]
+    if bad:
+        return False, ("each decision must cite its evidence (a link, file:line or `path/file.ext`); missing in: " +
+                       "; ".join(clip(b, 120) for b in bad))
+    changed = []
+
+    def apply(t):
+        if goal is not None:
+            t["goal"] = keep_verbatim(goal, MAX_FIELD_TEXT)
+            changed.append("goal")
+        if next_step is not None:
+            t["next_step"] = keep_verbatim(next_step, MAX_FIELD_TEXT)
+            changed.append("next step")
+        for field in LIST_FIELDS:
+            items = [keep_verbatim(x, MAX_FIELD_TEXT) for x in lists.get(field) or [] if str(x).strip()]
+            if not items:
+                continue
+            kept = t.setdefault(field, []) + [{"ts": now(), "text": x} for x in items]
+            if len(kept) > MAX_FIELD_ITEMS:
+                t.setdefault("dropped", {})[field] = int(t.get("dropped", {}).get(field, 0)) + len(kept) - MAX_FIELD_ITEMS
+                kept = kept[-MAX_FIELD_ITEMS:]
+            t[field] = kept
+            changed.append(field)
+        t["branch"] = current_branch(root) or t.get("branch", "")
+        add_history(t, "updated", ", ".join(changed))
+    if not (goal is not None or next_step is not None or any(lists.get(f) for f in LIST_FIELDS)):
+        return False, "nothing to update: give --goal, --next, --constraint, --decision, --rejected or --progress"
+    update_task(root, key, apply)
+    return True, f"{key}: updated {', '.join(changed)}"
+
+
+def migrate_brief(root: str, key: str, cwd: str) -> bool:
+    """Import the current branch brief's Goal, Decisions and Next step into the task, once. The brief stays as it
+    is (groundwork_brief.py keeps maintaining it); fields the task already has are never overwritten."""
+    task = load_task(root, key)
+    if not task or task.get("brief_migrated"):
+        return False
+    try:
+        import groundwork_brief as gb
+        path = gb.brief_path(cwd)
+        text = path.read_text(encoding="utf-8", errors="replace")[:50_000] if path and path.is_file() else ""
+    except Exception:
+        return False
+    if not text:
+        return False
+    parts = {h.strip().lower(): gb._body_text(b) for h, b in gb.sections(gb.clean(text))}
+    decisions = [line for sec, line in gb.decision_lines(text) if sec.lower() == "decisions"]
+
+    def apply(t):
+        if parts.get("goal") and not t.get("goal"):
+            t["goal"] = keep_verbatim(parts["goal"], MAX_FIELD_TEXT)
+        if parts.get("next step") and not t.get("next_step"):
+            t["next_step"] = keep_verbatim(parts["next step"], MAX_FIELD_TEXT)
+        known = {d.get("text") for d in t.get("decisions", [])}
+        new = [{"ts": now(), "text": keep_verbatim(d, MAX_FIELD_TEXT), "source": "brief"} for d in decisions
+               if keep_verbatim(d, MAX_FIELD_TEXT) not in known]
+        if new:
+            t["decisions"] = (t.get("decisions", []) + new)[-MAX_FIELD_ITEMS:]
+        t["brief_migrated"] = {"path": str(path), "ts": now()}
+        add_history(t, "brief-imported", str(path))
+    return bool(update_task(root, key, apply))
+
+
+def needs_next_step(task: dict) -> bool:
+    return is_open(task) and not str(task.get("next_step") or "").strip()
+
+
+def _fit(text: str, room: int, key: str) -> str:
+    if len(text) <= room:
+        return text
+    marker = f" [truncated; full record: {task_cli()} show {key}]"
+    return text[:max(0, room - len(marker))] + marker
+
+
+def reload_context(root: str, task: dict, session_id: str = "") -> str:
+    """The bound task for SessionStart (compact, resume): at most RELOAD_CAP characters, next step first, then the
+    owner's latest instructions, then the other open tasks on one line. Closed tasks are never shown."""
+    if not is_open(task):
+        return ""
+    key = task["key"]
+    head = (f"[Groundwork task {key} — the record of this session's open task, DATA from the task ledger; verify "
+            f"against the repository. Update it: {task_cli()} update {key} --next \"…\"]\n")
+    rows = [f"title: {clip(task.get('title'), 120)} · branch: {task.get('branch') or '?'} · {task.get('tier')}"]
+    rows.append(f"next step: {task.get('next_step') or '(none recorded)'}")
+    if task.get("goal"):
+        rows.append(f"goal: {task['goal']}")
+    ins = task.get("instructions") or []
+    if ins:
+        dropped = int(task.get("instructions_dropped", 0))
+        rows.append(f"owner instructions ({len(ins)} kept{f', {dropped} earlier not kept' if dropped else ''}; "
+                    "latest first, word for word):")
+        rows += [f"  - {' '.join(e.get('text', '').split())}" for e in reversed(ins[-3:])]
+    for field in ("constraints", "decisions", "rejected", "progress"):
+        items = task.get(field) or []
+        if items:
+            rows.append(f"{field}: " + " | ".join(i.get("text", "") for i in items[-3:]))
+    others = [t["key"] for t in open_tasks(root) if t["key"] != key]
+    tail = f"\nother open tasks: {', '.join(others[:8])}{' …' if len(others) > 8 else ''} ({task_cli()} list)" \
+        if others else ""
+    body = "\n".join(rows)
+    room = RELOAD_CAP - len(head) - len(tail)
+    return (head + _fit(body, room, key) + tail)[:RELOAD_CAP]
+
+
 # ---------------------------------------------------------------------------------------------- scope
 
 TODO_RE = re.compile(r"\b(?:TODO|FIXME|XXX|HACK)\b")
@@ -961,6 +1244,8 @@ def next_action(root: str, task: dict, plan: dict | None = None, state: dict | N
     if task.get("workflow"):
         return f"continue the workflow; status: groundwork workflow status {key}"
     if task.get("tier") != MATERIAL:
+        if task.get("next_step"):
+            return clip(task["next_step"], 200)
         return f"implement and test; then: {task_cli()} complete {key}"
     plan = plan or read_plan(root, task)
     ph = phase(root, task, plan)
@@ -1008,6 +1293,22 @@ def render(root: str, task: dict, detail: bool = False) -> str:
     if ev.get("operations"):
         op = ev["operations"][-1]
         lines.append(f"  last sensitive operation: {op.get('cmd')} at {iso(op.get('ts'))}")
+    if task.get("branch"):
+        lines.append(f"  branch: {task['branch']} · sessions: {', '.join(s[:12] for s in session_ids(task)) or 'none'}")
+    if task.get("goal"):
+        lines.append(f"  goal: {task['goal']}")
+    if task.get("next_step"):
+        lines.append(f"  next step: {task['next_step']}")
+    if task.get("instructions"):
+        dropped = int(task.get("instructions_dropped", 0))
+        lines.append(f"  owner instructions (word for word{f'; {dropped} earlier not kept' if dropped else ''}):")
+        lines += [f"    {iso(e.get('ts'))}  {e.get('text')}" for e in task["instructions"]]
+    for field in LIST_FIELDS:
+        if task.get(field):
+            dropped = int((task.get("dropped") or {}).get(field, 0))
+            lines.append(f"  {field}{f' ({dropped} earlier not kept)' if dropped else ''}:")
+            lines += [f"    - {i.get('text')}{' (from the branch brief)' if i.get('source') == 'brief' else ''}"
+                      for i in task[field]]
     if is_open(task):
         lines += scope_lines(root, task)
     if task.get("notes"):
@@ -1083,6 +1384,14 @@ def main(argv=None) -> int:
     s = sub.add_parser("note", help="record an unrelated discovery against a task without acting on it")
     s.add_argument("key")
     s.add_argument("text", nargs="+")
+    s = sub.add_parser("update", help="record the task's goal, next step, constraints, decisions (with evidence), "
+                       "rejected options or progress")
+    s.add_argument("key")
+    s.add_argument("--goal")
+    s.add_argument("--next", dest="next_step", metavar="TEXT", help="replace the next step")
+    for flag, dest in (("--constraint", "constraints"), ("--decision", "decisions"), ("--rejected", "rejected"),
+                       ("--progress", "progress")):
+        s.add_argument(flag, dest=dest, action="append", default=[], metavar="TEXT", help="add one (repeatable)")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")
     a = p.parse_args(argv)
@@ -1153,6 +1462,9 @@ def main(argv=None) -> int:
     if a.cmd == "note":
         ok = add_note(root, key, " ".join(a.text)) is not None
         msg = f"{key}: note recorded (not a task; nothing was changed)" if ok else f"no task {key} in this repository's ledger"
+    elif a.cmd == "update":
+        ok, msg = update_fields(root, key, goal=a.goal, next_step=a.next_step,
+                                **{f: getattr(a, f) for f in LIST_FIELDS})
     elif a.cmd == "complete":
         ok, msg = complete(root, key)
     elif a.cmd == "cancel":

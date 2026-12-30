@@ -365,6 +365,31 @@ def mark_asked(session_id: str, kind: str = "") -> None:
             pass
 
 
+def bound_task(cwd: str, session_id: str):
+    """(repository root, the open ledger task bound to this session) or (None, None); fail-open."""
+    try:
+        import groundwork_tasks as gt
+        root = gt.repo_root(cwd) if cwd else None
+        return (root, gt.bound_task(root, session_id)) if root and session_id else (None, None)
+    except Exception:
+        return None, None
+
+
+def ask_next_step(root: str, task: dict, session_id: str) -> bool:
+    """A tracked task with no next step: ask once per task (never on untracked turns). True when it asked."""
+    import groundwork_tasks as gt
+    kind = "next-" + re.sub(r"[^A-Za-z0-9_-]+", "-", gt.repo_key(root))[:40] + "-" + task["key"]
+    if not gt.needs_next_step(task) or asked_marker(task["key"], kind).exists():
+        return False
+    mark_asked(task["key"], kind)
+    print(json.dumps({"decision": "block", "reason": (
+        f"Groundwork task {task['key']}: this session's tracked task has no next step recorded. Record it in one "
+        f"short line: {gt.task_cli()} update {task['key']} --next \"<the next concrete step>\" (add --decision "
+        "with a link or file:line, --constraint or --rejected only if they exist). It is reloaded after compaction "
+        "and on resume. Asked once per task.")}))
+    return True
+
+
 def on_stop(data: dict) -> None:
     cwd = str(data.get("cwd") or "")
     session_id = str(data.get("session_id") or "")
@@ -373,6 +398,9 @@ def on_stop(data: dict) -> None:
         return
     path = refresh(cwd, session_id, "Stop", tools)
     if path is None or data.get("stop_hook_active") or not session_id:
+        return
+    root, task = bound_task(cwd, session_id)
+    if task and ask_next_step(root, task, session_id):
         return
     text = path.read_text(encoding="utf-8", errors="replace")
     if judgment_filled(text):
@@ -388,8 +416,8 @@ def on_stop(data: dict) -> None:
                 "file:line that supports each one (or move it to Rejected with the evidence that rejected it). "
                 "Every change is kept in the append-only decision log beside the brief. Asked once per session.")}))
         return
-    if asked_marker(session_id).exists() or tool_turns(session_id) < SUBSTANTIVE_TURNS:
-        return
+    if task or asked_marker(session_id).exists() or tool_turns(session_id) < SUBSTANTIVE_TURNS:
+        return  # a tracked task holds the goal and next step; the brief does not ask for them again
     mark_asked(session_id)
     reason = (f"Groundwork task brief: this session has done real work, but its brief at {path} has no Goal or "
               "Next step yet. Write 1-5 short lines under `## Goal` and `## Next step` (add Decisions, Verified "
@@ -431,9 +459,32 @@ def render_context(path: Path, text: str) -> str:
     return out[:MAX_CONTEXT]
 
 
+RELOAD_SOURCES = ("compact", "resume")  # SessionStart `source` values after which the bound task is reloaded
+
+
+def task_reload(data: dict) -> str:
+    """After compaction or on resume: the open task bound to this session, from the task ledger (capped there)."""
+    if str(data.get("source") or "") not in RELOAD_SOURCES:
+        return ""
+    cwd, session_id = str(data.get("cwd") or ""), str(data.get("session_id") or "")
+    root, task = bound_task(cwd, session_id)
+    if not task:
+        return ""
+    try:
+        import groundwork_tasks as gt
+        gt.migrate_brief(root, task["key"], cwd)
+        task = gt.load_task(root, task["key"]) or task
+        return gt.reload_context(root, task, session_id)
+    except Exception:
+        return ""
+
+
 def on_session_start(data: dict) -> None:
+    reload = task_reload(data)
     located = brief_location(str(data.get("cwd") or ""))
     if located is None or not located[2].is_file():
+        if reload:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": reload}}))
         return
     root, branch, path = located
     text = path.read_text(encoding="utf-8", errors="replace")[:50_000]
@@ -443,6 +494,8 @@ def on_session_start(data: dict) -> None:
                f"{path} and was not loaded; read it only if the user asks to continue that work.")
     else:
         ctx = render_context(path, text)
+    if reload:
+        ctx = reload + "\n" + ctx
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
 
 

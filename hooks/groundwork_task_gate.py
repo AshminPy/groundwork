@@ -1424,7 +1424,12 @@ def under(path: str, base: Path) -> bool:
 
 def on_prompt(data: dict) -> None:
     prompt = str(data.get("prompt") or "")
-    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, str(data.get("session_id") or ""))
+    cwd, session_id = data.get("cwd") or os.getcwd(), str(data.get("session_id") or "")
+    res = gt.intake(cwd, prompt, session_id)
+    try:
+        gt.record_instruction(cwd, session_id, prompt)  # the owner's words, kept on the session's task
+    except Exception as exc:
+        print(f"Groundwork task gate: instruction not recorded ({type(exc).__name__})", file=sys.stderr)
     if not res:
         return
     root = res["root"]
@@ -1840,10 +1845,78 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     return False
 
 
+GH_READ_VERBS = {"view", "list", "status", "diff", "checks"}
+OPENSPEC_READ = {"list", "show", "status", "validate", "view", "instructions", "--version", "--help"}
+TASK_CLI_READ = {"list", "status", "show", "fingerprint", "--help", "-h"}
+ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _segment_reads(argv: list[str]) -> bool:
+    """One simple command that only reads (used to decide whether a command is the session's first change)."""
+    name = os.path.basename(argv[0])
+    if name in ("sort", "sed", "find", "git"):
+        return _reads_only(argv)
+    if name in ALWAYS_RO or name in PROTECTED_READERS:
+        return True
+    if name == "gh":
+        words = [w for w in argv[1:] if not w.startswith("-")]
+        return len(words) >= 2 and words[1] in GH_READ_VERBS
+    if name == "openspec":
+        return len(argv) > 1 and argv[1] in OPENSPEC_READ
+    if _task_cli(argv):
+        return len(argv) > 2 and argv[2] in TASK_CLI_READ
+    return False
+
+
+def command_changes_state(cmd: str, depth: int = 0) -> bool:
+    """False only when every part of the command, and every substitution in it, is known to only read. A command
+    that cannot be parsed, or that writes a file through a redirect, may change state."""
+    segs = split_segments(cmd)
+    if segs is None or depth > 3:
+        return True
+    for seg in segs:
+        argv = list(seg["argv"])
+        while argv and ASSIGNMENT_RE.match(argv[0]):
+            argv.pop(0)
+        if seg["writes"] or (argv and not _segment_reads(argv)):
+            return True
+    return any(command_changes_state(sub, depth + 1) for sub in (substitutions(cmd) or []))
+
+
+def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
+    """Before the session's first change in a repository (a file tool on a path in it, or a state-changing
+    command run in it), bind the session to a task, recording a keyless GW-n when none is bound. Reads and pure
+    conversation record nothing. Returns context for Claude when a task was recorded, else ""."""
+    if not session_id:
+        return ""
+    if tool in FILE_TOOLS:
+        path = str(ti.get("file_path") or ti.get("notebook_path") or "")
+        root = gt.repo_root(path if os.path.isabs(path) else os.path.join(cwd, path)) if path else None
+    elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str) and command_changes_state(ti["command"]):
+        root = gt.repo_root(cwd)
+    else:
+        return ""
+    if not root:
+        return ""
+    task, created = gt.ensure_bound(root, session_id)
+    if not created or not task:
+        return ""
+    gt.migrate_brief(root, task["key"], cwd)
+    return (f"[Groundwork] recorded {task['key']} for this session's work (no ticket key; bound to this session, "
+            f"branch {task.get('branch') or '?'}). It keeps the owner's instructions word for word. Keep its next "
+            f"step current: {gt.task_cli()} update {task['key']} --next \"…\" (also --constraint, --decision with "
+            f"a link or file:line, --rejected, --progress). Finish with: {gt.task_cli()} complete {task['key']}.")
+
+
 def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    bound = ""
+    try:
+        bound = bind_before_change(tool, ti, cwd, str(data.get("session_id") or ""))
+    except Exception as exc:  # binding is bookkeeping: it never decides a call
+        print(f"Groundwork task gate: task binding failed ({type(exc).__name__})", file=sys.stderr)
     try:
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
@@ -1855,6 +1928,8 @@ def on_pre(data: dict) -> None:
         raise
     except Exception as exc:
         ask(f"an internal error stopped the check of this call ({type(exc).__name__}); confirm it yourself.")
+    if bound:
+        add_context("PreToolUse", bound)
 
 
 CREDENTIAL_FILE_READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "jq", "yq", "wc", "diff", "stat",
