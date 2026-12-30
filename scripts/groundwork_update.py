@@ -78,7 +78,10 @@ REPORT_JSON = CLAUDE_DIR / "groundwork" / "report.json"
 
 def _config_dir_text() -> str:
     """The config directory as setup.sh writes it into a backup's source= line."""
-    return os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/") or f"{Path.home()}/.claude"
+    text = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    while len(text) > 1 and text.endswith(("/", "/.")):
+        text = text[:-1]
+    return text or f"{Path.home()}/.claude"
 
 
 def _backup_root() -> Path:
@@ -262,7 +265,7 @@ def _find_backup_for_version(version_str: str) -> Optional[Path]:
     want = _semver_tuple(version_str)
     if want is None or not BACKUP_ROOT.is_dir():
         return None
-    candidates = []
+    candidates, unsure = [], []
     for d in BACKUP_ROOT.iterdir():
         info = d / "BACKUP-INFO.txt"
         if not info.is_file():
@@ -272,12 +275,15 @@ def _find_backup_for_version(version_str: str) -> Optional[Path]:
         except OSError:
             continue
         source = re.search(r"^source=(.+)$", text, re.MULTILINE)
-        if not source or not _same_dir(source.group(1), _config_dir_text()):
+        # a relative source may belong to another profile of the same name
+        relative = bool(source) and not os.path.isabs(source.group(1))
+        if not source or not (relative or _same_dir(source.group(1), _config_dir_text())):
             continue
         m = re.search(r"^groundwork_version_before=(.+)$", text, re.MULTILINE)
         if m and _semver_tuple(m.group(1).strip()) == want:
-            candidates.append(d)
-    if not candidates:
+            (unsure if relative else candidates).append(d)
+    newest = max((d.stat().st_mtime for d in candidates), default=0)
+    if not candidates or any(d.stat().st_mtime > newest for d in unsure):
         return None
     candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)  # newest match first
     return candidates[0]

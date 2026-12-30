@@ -87,7 +87,7 @@ class Box:
         self.root = root
         self.cfg = root / name
         self.backups = root / "backups"
-        self.agents = root / "launch-agents"
+        self.agents = self.cfg / "groundwork" / "launchagents"  # an isolated profile schedules inside itself
         # Groundwork CLI foundation (openspec/changes/groundwork-cli-foundation/): install.sh's
         # PATH-registration step writes into $HOME/.bashrc, .zshrc, .profile directly (not
         # CLAUDE_CONFIG_DIR-relative) — found live, the hard way, when this class's own HOME-less
@@ -293,7 +293,7 @@ def test_setup() -> None:
         (broken / "BACKUP-INFO.txt").write_text(f"source={m.cfg}\nexisted=yes\n")
         r = m.run("--rollback")
         moved = list(m.root.glob("claude-groundwork-disabled-*"))
-        check("backup without claude/ copy: reassuring message names the moved-aside dir, nothing lost", r.returncode == 1 and "your current setup is intact at" in r.stderr and len(moved) == 1 and (moved[0] / "my-notes.md").is_file(), r.stderr)
+        check("backup without claude/ copy: refused before anything moves", r.returncode == 1 and "nothing was changed" in r.stderr and moved == [] and (m.cfg / "my-notes.md").is_file(), r.stderr)
 
         # ---- prerequisites: OS-aware, opt-in installation with stub package managers
         def prereq_box(name, os_kind, stubs):

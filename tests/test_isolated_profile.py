@@ -320,6 +320,140 @@ def test_links_above_the_profile_are_allowed_and_compare_as_one_directory() -> N
     finish()
 
 
+def shell(p: "Profile", script: str, *args: str, env=None, cwd=None) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", str(REPO_ROOT / script), *args], capture_output=True, text=True,
+                          env=env or p.env, cwd=cwd, timeout=300)
+
+
+def test_a_linked_profile_spelled_with_dot_components_is_refused() -> None:
+    print("a link to the default profile spelled with /. or /.. is refused by every writing command")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        (p.home / ".zshrc").write_text("# mine\n")
+        del p.env["CLAUDE_CONFIG_DIR"]
+        p.run("install.sh")
+        p.cfg.symlink_to(p.default)
+        before = snapshot(p.home)
+        for spelled in (f"{p.cfg}/.", f"{p.cfg}/./", f"{p.cfg}//.//", f"{p.cfg}/rules/.."):
+            env = {**p.env, "CLAUDE_CONFIG_DIR": spelled}
+            for script in (["install.sh"], ["uninstall.sh"], ["setup.sh", "--non-interactive"],
+                           ["setup.sh", "--rollback"], ["setup.sh", "--doctor"]):
+                r = shell(p, *script, env=env)
+                check(f"{spelled[len(str(p.home)) + 1:]}: {' '.join(script)} refuses",
+                      r.returncode != 0 and "nothing was changed" in r.stderr and snapshot(p.home) == before,
+                      (r.returncode, r.stderr[-300:], sorted(set(snapshot(p.home)) ^ set(before))[:5]))
+    finish()
+
+
+def test_doctor_and_verify_do_not_write_through_a_link() -> None:
+    print("linked groundwork/: --doctor refuses and --verify reports it, neither writes")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.run("install.sh")
+        target = p.home / "elsewhere"
+        (p.cfg / "groundwork").rename(target)
+        (p.cfg / "groundwork").symlink_to(target)
+        before = snapshot(p.home)
+        r = shell(p, "setup.sh", "--doctor")
+        check("--doctor refuses", r.returncode != 0 and "symlink" in r.stderr and snapshot(p.home) == before,
+              r.stdout[-300:] + r.stderr[-300:])
+        r = shell(p, "setup.sh", "--verify")
+        check("--verify reports a FAIL",
+              r.returncode != 0 and "Profile isolation" in r.stdout and "FAIL" in r.stdout
+              and snapshot(p.home) == before, r.stdout[-600:] + r.stderr[-300:])
+    finish()
+
+
+def test_relative_profiles_of_one_name_do_not_share_backups() -> None:
+    print("two profiles named alike from different folders, one backup folder: no cross restore")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        root = Path(tmp) / "shared"
+        folders = [p.home / "one", p.home / "two"]
+        env = {**p.env, "CLAUDE_CONFIG_DIR": "prof", "GROUNDWORK_BACKUP_DIR": str(root)}
+        for folder in folders:
+            (folder / "prof").mkdir(parents=True)
+            (folder / "prof" / "marker").write_text(folder.name)
+            r = shell(p, "setup.sh", "--non-interactive", env=env, cwd=folder)
+            check(f"setup in {folder.name} backs up", root.is_dir() and any(root.iterdir()), r.stderr[-400:])
+        sources = sorted(re.search(r"^source=(.+)$", f.read_text(), re.M).group(1)
+                         for f in root.glob("*/BACKUP-INFO.txt"))
+        check("backups record absolute sources",
+              sources == sorted(os.path.realpath(f / "prof") for f in folders), sources)
+        r = shell(p, "setup.sh", "--rollback", env=env, cwd=folders[0])
+        marker = folders[0] / "prof" / "marker"
+        check("rollback restores the first folder's own backup",
+              r.returncode == 0 and marker.read_text() == "one", r.stdout[-400:] + r.stderr[-400:])
+
+        # backups from an earlier release recorded the name as typed
+        legacy = Path(tmp) / "legacy"
+        make_backup(legacy, Path("prof"), "somebody else's", day="02")
+        env["GROUNDWORK_BACKUP_DIR"] = str(legacy)
+        before = snapshot(folders[0])
+        for args in (["--rollback"], ["--rollback", str(next(legacy.iterdir()))]):
+            r = shell(p, "setup.sh", *args, env=env, cwd=folders[0])
+            check(f"a relative source is refused ({len(args)} argument form)",
+                  r.returncode != 0 and "relative" in r.stderr + r.stdout or "absolute" in r.stderr,
+                  r.stderr[-400:])
+            check("the profile is untouched", snapshot(folders[0]) == before)
+        r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "groundwork_update.py"), "rollback",
+                            "--version", "1.0.0"], capture_output=True, text=True, env=env, cwd=folders[0],
+                           timeout=300)
+        check("rollback --version does not take it either",
+              r.returncode != 0 and snapshot(folders[0]) == before, r.stdout[-400:] + r.stderr[-400:])
+    finish()
+
+
+def test_a_backup_holding_a_link_is_refused_before_anything_moves() -> None:
+    print("a backup with a linked managed folder is refused and the current profile stays")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.run("install.sh")
+        for name in ("groundwork", "hooks"):
+            root = Path(tmp) / f"backups-{name}"
+            make_backup(root, p.cfg, "linked")
+            (next(root.iterdir()) / "claude" / name).symlink_to(p.default)
+            before = snapshot(p.home)
+            r = shell(p, "setup.sh", "--rollback", env={**p.env, "GROUNDWORK_BACKUP_DIR": str(root)})
+            check(f"linked {name} in the backup: refused, nothing changed",
+                  r.returncode != 0 and "symlink" in r.stderr and snapshot(p.home) == before,
+                  r.stderr[-400:])
+    finish()
+
+
+def test_printed_commands_act_on_the_profile_from_a_new_terminal() -> None:
+    print("isolated profile with a space in its path: printed commands stay inside it")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        agents = p.home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "com.groundwork.report.plist").write_text("manual job")
+        (p.default / "groundwork").mkdir(parents=True)
+        (p.default / "groundwork" / "report.json").write_text("manual config")
+        calls = Path(tmp) / "launchctl.log"
+        (Path(tmp) / "bin" / "launchctl").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\n')
+        p.env["GROUNDWORK_OS"] = "darwin"
+        p.env["GROUNDWORK_LAUNCH_AGENTS_DIR"] = str(agents)  # inherited from the manual shell
+        before = p.outside()
+        r = shell(p, "setup.sh", "--non-interactive")
+        out = r.stdout + r.stderr
+        check("no direct schedule command is printed", "groundwork_report.py schedule" not in out, out[-800:])
+        lines = [line.strip() for line in out.splitlines() if "setup.sh --" in line]
+        check("every printed setup.sh command names the profile",
+              lines != [] and all("CLAUDE_CONFIG_DIR=" in line for line in lines), lines)
+        verify = next(line for line in lines if line.endswith("--verify"))
+        clean = {k: v for k, v in p.env.items() if k != "CLAUDE_CONFIG_DIR" and not k.startswith("GROUNDWORK_")}
+        r = subprocess.run(["bash", "-c", verify], capture_output=True, text=True, env=clean, cwd=REPO_ROOT,
+                           timeout=300)
+        check("the printed verify command checks this profile", f"{p.cfg}/groundwork" in r.stdout,
+              verify + r.stdout[-600:] + r.stderr[-300:])
+        after = {k: v for k, v in p.outside().items() if not k.startswith(f"{p.cfg.name}-backups")}
+        check("the manual job, config and the rest of HOME are unchanged", after == before,
+              sorted(set(after) ^ set(before)))
+        check("launchd was not called", not calls.exists(), calls.read_text() if calls.exists() else "")
+    finish()
+
+
 def test_a_backup_recorded_in_another_letter_case_is_found() -> None:
     print("dedicated profile: a backup recorded in another letter case is the same profile's")
     with tempfile.TemporaryDirectory() as tmp:
@@ -395,6 +529,10 @@ if __name__ == "__main__":
               test_rollback_with_a_trailing_slash, test_linked_profiles_are_refused,
               test_links_above_the_profile_are_allowed_and_compare_as_one_directory, test_a_users_own_rule_is_left_alone,
               test_a_backup_that_is_only_a_link_is_refused, test_a_backup_recorded_in_another_letter_case_is_found,
+              test_a_linked_profile_spelled_with_dot_components_is_refused, test_doctor_and_verify_do_not_write_through_a_link,
+              test_relative_profiles_of_one_name_do_not_share_backups,
+              test_a_backup_holding_a_link_is_refused_before_anything_moves,
+              test_printed_commands_act_on_the_profile_from_a_new_terminal,
               test_edited_statusline_from_an_earlier_install):
         try:
             t()

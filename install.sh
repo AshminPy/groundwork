@@ -162,7 +162,9 @@ mkdir -p "$CLAUDE_DIR/groundwork/bin" "$CLAUDE_DIR/groundwork/reports"
 cp "$HERE/scripts/groundwork_report.py" "$CLAUDE_DIR/groundwork/bin/groundwork_report.py"
 chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_report.py"
 SCHED=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('schedule','weekly'))" "$CLAUDE_DIR/groundwork/report.json" 2>/dev/null || echo weekly)
-if [ "$(uname -s)" = "Darwin" ]; then
+if [ "$GW_ISOLATED" = 1 ]; then
+  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED recorded in this profile; isolated profiles never load scheduled jobs"
+elif [ "$(uname -s)" = "Darwin" ]; then
   python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED via launchd (change: python3 $CLAUDE_DIR/groundwork/bin/groundwork_report.py schedule <disabled|daily|weekly|monthly|yearly>)"
 else
   python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED recorded, but automatic runs need macOS launchd — on this OS run 'python3 $CLAUDE_DIR/groundwork/bin/groundwork_report.py generate --snapshot' manually or from cron"
@@ -258,6 +260,10 @@ python3 "$HERE/scripts/merge_settings.py" "${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"}" 
 echo ""
 echo "== Groundwork installed. =="
 echo ""
+GW_RUN="$(gw_env_prefix)"
+if [ "$GW_ISOLATED" = 1 ]; then
+  echo "Run this profile's 'groundwork' command as:  ${GW_RUN}$(printf '%q' "$GW_BIN_DIR/groundwork") --help"
+else
 case ":${PATH}:" in
   *:"$GW_BIN_DIR":*)
     echo "The 'groundwork' command is ready: try 'groundwork --help'." ;;
@@ -266,6 +272,7 @@ case ":${PATH}:" in
     echo "Run:  source \"$CLAUDE_DIR/groundwork/env\""
     echo "...or open a new terminal — then 'groundwork --help' will work." ;;
 esac
+fi
 if [ "${#PATH_RC_TOUCHED[@]}" -gt 0 ]; then
   echo "Updated to load it automatically in new shells: ${PATH_RC_TOUCHED[*]}"
 fi
@@ -275,5 +282,5 @@ echo "  1. In any project you want spec-driven MATERIAL work in, run: openspec i
 echo "  2. Read README.md and docs/ARCHITECTURE.md for how the harness behaves."
 echo "  3. Optional sanity check: python3 $HERE/tests/test_hooks.py"
 if [ ${#MERGE_ARGS[@]} -eq 0 ]; then
-  echo "  4. Agent Teams stay off. To opt in later: ./install.sh --agent-teams (interactive sessions only)."
+  echo "  4. Agent Teams stay off. To opt in later: ${GW_RUN}./install.sh --agent-teams (interactive sessions only)."
 fi
