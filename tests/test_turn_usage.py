@@ -64,9 +64,9 @@ class Env:
     def total(self, field="input_tokens", **where):
         return sum(r[field] for r in self.rows() if all(r.get(k) == v for k, v in where.items()))
 
-    def task(self, key, session, created, state=None, updated=None):
+    def task(self, key, session, created, state=None, updated=None, **more):
         task = {"key": key, "session_id": session, "created_at": created, "state": state or gt.OPEN,
-                "updated_at": updated or created}
+                "updated_at": updated or created, **more}
         gt._write_json(gt.task_file(str(self.repo), key), task)
 
 
@@ -124,7 +124,7 @@ def test_tasks() -> None:
         write(t, row("b", e.repo, 4), mode="a")
         e.stop(t)
         check("two candidate tasks: untagged", e.total(task=None) == 6 and e.total(task="GW-2") == 0, e.rows())
-        e.task("GW-2", "s1", at - 60, state=gt.COMPLETE, updated=at + 60)
+        e.task("GW-2", "s1", at - 60, state=gt.COMPLETE, updated=at + 60, completed_at=at + 60)
         e.task("GW-1", "other", at - 60)
         write(t, row("c", e.repo, 8), row("d", e.repo, 16, at="2026-12-28T11:00:00Z"), mode="a")
         e.stop(t)
@@ -133,6 +133,54 @@ def test_tasks() -> None:
         write(t, row("n", Path(tmp) / "gone", 32), mode="a")
         e.stop(t)
         check("no repository: repo and task null", e.total(repo=None) == 32, e.rows())
+
+
+def test_task_end() -> None:
+    """A later note moves updated_at; only the completion or cancellation time ends a task."""
+    at = 1798452000.0  # 2026-12-28T10:00:00Z
+    later = "2026-12-28T10:05:00Z"
+    ended = {"completed": {"state": gt.COMPLETE, "completed_at": at + 1},
+             "cancelled": {"state": gt.CANCELLED, "history": [{"ts": at + 1, "event": "cancelled"}]},
+             "closed, end unknown": {"state": gt.COMPLETE}}
+    for name, how in ended.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(Path(tmp))
+            t = Path(tmp) / "s1.jsonl"
+            e.task("GW-1", "s1", at - 60, updated=at + 600, **how)
+            write(t, row("during", e.repo, 1), row("after", e.repo, 2, at=later))
+            e.stop(t)
+            expected = 0 if name == "closed, end unknown" else 1
+            check(f"{name}: only usage up to the end is tagged",
+                  e.total(task="GW-1") == expected and e.total(task=None) == 3 - expected, e.rows())
+
+
+def test_missing_usage() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Env(Path(tmp))
+        t = Path(tmp) / "s1.jsonl"
+        empty, zero = row("x", e.repo, 1), row("z", e.repo, 0)
+        empty["message"]["usage"] = {}
+        write(t, empty, zero)
+        e.stop(t)
+        check("an empty usage row is not recorded", [r["requests"] for r in e.rows()] == [["z"]], e.rows())
+        write(t, row("x", e.repo, 3), mode="a")
+        e.stop(t)
+        check("its real usage is counted once when it arrives", e.total() == 3, e.rows())
+
+
+def test_legacy_rows_cover_only_their_session() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        e = Env(Path(tmp))
+        e.ledger.parent.mkdir(parents=True)
+        legacy = {"schema": 1, "kind": "turn", "session": "a", "ts_epoch": 1798455600.0, "input_tokens": 100}
+        anonymous = {"schema": 1, "kind": "turn", "ts_epoch": 1798455600.0, "input_tokens": 100}
+        e.ledger.write_text(json.dumps(legacy) + "\n" + json.dumps(anonymous) + "\n")
+        t = Path(tmp) / "b.jsonl"
+        write(t, row("b1", e.repo, 1, session="b"))
+        e.stop(t, "b")
+        e.stop(t, "b")
+        added = [r for r in e.rows() if r.get("requests")]
+        check("another session's earlier request is captured once", [r["requests"] for r in added] == [["b1"]], e.rows())
 
 
 def test_edges() -> None:
@@ -163,6 +211,9 @@ def test_edges() -> None:
 if __name__ == "__main__":
     test_usage()
     test_tasks()
+    test_task_end()
+    test_missing_usage()
+    test_legacy_rows_cover_only_their_session()
     test_edges()
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

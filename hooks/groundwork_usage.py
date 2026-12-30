@@ -16,7 +16,8 @@ Coverage is always a lower bound: the transcript does not record every model cal
 background calls), and a session's last reply can be written after its final Stop.
 
 Task tag: set only when exactly one task of that repository is bound to the session (it recorded the task, or the
-task's workflow lists its transcript) and was not yet closed when the request ran. Anything else is untagged.
+task's workflow lists its transcript) and had not completed or been cancelled when the request ran. Anything else is
+untagged. The tag says which task the session held, not that the request worked on it.
 
 No message text, command text or file path is recorded. Never blocks; a failure is reported (exit 1).
 Disable with GROUNDWORK_TELEMETRY=off. Path override: GROUNDWORK_TURN_USAGE_PATH (read offsets are kept beside it).
@@ -70,6 +71,8 @@ def request_of(entry: dict):
     at = epoch(entry.get("timestamp"))
     if not isinstance(usage, dict) or not isinstance(rid, str) or at is None or message.get("model") == "<synthetic>":
         return None
+    if usage.get("input_tokens") is None or usage.get("output_tokens") is None:
+        return None  # nothing observed: leave the id open for a later row that has the counts
     tokens = [usage.get(k) or 0 for k in TOKEN_FIELDS]
     if not all(isinstance(n, int) and n >= 0 for n in tokens):
         return None
@@ -110,22 +113,32 @@ def read_new(path: Path, mark: list):
 
 
 def recorded(path: Path):
-    """(request ids already recorded, newest time of rows that carry no ids). Rows without ids come from an earlier
-    writer of the same file; requests up to that time may be in them, so they are not counted again."""
-    seen, floor = set(), 0.0
+    """(request ids already recorded, {(session, agent): newest time of rows that carry no ids}). Rows without ids
+    come from an earlier writer of the same file; requests of that session up to that time may be in them, so they
+    are not counted again. agent None: the row names no agent, so it covers the whole session. A row without a
+    session covers nothing."""
+    seen, floors = set(), {}
     if not path.is_file():
-        return seen, floor
+        return seen, floors
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
                 row = json.loads(line)
                 if isinstance(row.get("requests"), list):
                     seen.update(row["requests"])
-                else:
-                    floor = max(floor, float(row["ts_epoch"]))
+                elif isinstance(row.get("session"), str) and row["session"]:
+                    source = (row["session"], row.get("agent"))
+                    floors[source] = max(floors.get(source, 0.0), float(row["ts_epoch"]))
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-    return seen, floor
+    return seen, floors
+
+
+def ended(task: dict) -> float:
+    """When a closed task ended, or 0 when the ledger does not say. updated_at moves with every later note."""
+    if task.get("state") == gt.COMPLETE:
+        return task.get("completed_at") or 0
+    return next((h.get("ts") or 0 for h in reversed(task.get("history") or []) if h.get("event") == "cancelled"), 0)
 
 
 def attribute(requests: list, transcript: str) -> None:
@@ -148,7 +161,7 @@ def attribute(requests: list, transcript: str) -> None:
             workflow = t.get("workflow")
             bound = (r["session"] and t.get("session_id") == r["session"]) or (
                 isinstance(workflow, dict) and transcript in workflow.get("sessions", []))
-            if bound and t.get("created_at", 0) <= r["at"] and (gt.is_open(t) or r["at"] <= t.get("updated_at", 0)):
+            if bound and t.get("created_at", 0) <= r["at"] and (gt.is_open(t) or r["at"] <= ended(t)):
                 keys.append(t["key"])
         if len(keys) == 1:
             r["task"] = keys[0]
@@ -211,8 +224,9 @@ def record(transcript: str, session_id: str) -> int:
                 else:  # one row per content block: keep the largest count of each kind
                     old["tokens"] = [max(a, b) for a, b in zip(old["tokens"], r["tokens"])]
         if new:
-            seen, floor = recorded(path)
-            new = {i: r for i, r in new.items() if i not in seen and r["at"] > floor}
+            seen, floors = recorded(path)
+            new = {i: r for i, r in new.items() if i not in seen and r["at"] > max(
+                floors.get((r["session"], None), 0.0), floors.get((r["session"], r["agent"]), 0.0))}
         if new:
             attribute(list(new.values()), transcript)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
