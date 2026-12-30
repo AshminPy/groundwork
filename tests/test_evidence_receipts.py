@@ -266,11 +266,15 @@ def test_live_enforcement() -> None:
         check("outside a repository, a successful test run backs verified tests",
               env.stop(plain, reply("tests", "verified"), session="s9") is None,
               blocked(env.stop(plain, reply("tests", "verified"), session="s9")))
-        for cmd in ("terraform validate", "helm lint charts/x", "docker build -t x .", "cd . && terraform fmt -check"):
-            built = gate.build_receipt({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(repo),
-                                        "hook_event_name": "PostToolUse", "session_id": "s1"})
-            check(f"a live-shaped command in the repository keeps the code revision: {cmd}",
-                  built and (built[0].get("revision") or {}).get("fp") and built[0].get("repo"), str(built))
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)  # build_receipt caches the fingerprint under the config dir
+        try:
+            for cmd in ("terraform validate", "helm lint charts/x", "docker build -t x .", "cd . && terraform fmt -check"):
+                built = gate.build_receipt({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(repo),
+                                            "hook_event_name": "PostToolUse", "session_id": "s1"})
+                check(f"a live-shaped command in the repository keeps the code revision: {cmd}",
+                      built and (built[0].get("revision") or {}).get("fp") and built[0].get("repo"), str(built))
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
         for cmd in ("gh -R o/r pr ready 7", "gh --repo o/r pr ready 7", "gh --repo=o/r pr ready 7"):
             check(f"pr ready behind a repo flag is still checked: {cmd}", gate._pr_ready(cmd.split()))
         check("pr ready --undo is not", not gate._pr_ready("gh -R o/r pr ready 7 --undo".split()))
