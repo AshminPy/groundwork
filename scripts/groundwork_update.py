@@ -251,6 +251,13 @@ def _read_current_schedule() -> str:
         return "weekly"
 
 
+def _same_dir(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
 def _find_backup_for_version(version_str: str) -> Optional[Path]:
     want = _semver_tuple(version_str)
     if want is None or not BACKUP_ROOT.is_dir():
@@ -265,7 +272,7 @@ def _find_backup_for_version(version_str: str) -> Optional[Path]:
         except OSError:
             continue
         source = re.search(r"^source=(.+)$", text, re.MULTILINE)
-        if not source or os.path.realpath(source.group(1)) != os.path.realpath(_config_dir_text()):
+        if not source or not _same_dir(source.group(1), _config_dir_text()):
             continue
         m = re.search(r"^groundwork_version_before=(.+)$", text, re.MULTILINE)
         if m and _semver_tuple(m.group(1).strip()) == want:

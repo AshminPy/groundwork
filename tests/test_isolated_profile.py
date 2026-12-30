@@ -254,7 +254,7 @@ def test_linked_profiles_are_refused() -> None:
     print("dedicated profile: a symlinked profile or managed path is refused")
     linked = ("the profile itself", "the profile, pointing at ~/.claude", "hooks", "rules", "groundwork",
               "output-styles", "commands", "settings.json", "hooks/groundwork_tasks.py",
-              "groundwork/bin")
+              "groundwork/bin", "rules/harness", "backups")
     for name in linked:
         with tempfile.TemporaryDirectory() as tmp:
             p = Profile(Path(tmp))
@@ -272,6 +272,12 @@ def test_linked_profiles_are_refused() -> None:
                 else:
                     target.mkdir()
                 entry.symlink_to(target)
+                # pre-Groundwork rule files: install.sh moves these into the profile's backups/
+                if name == "rules/harness":
+                    (target / "evidence-policy.md").write_text("legacy")
+                if name == "backups":
+                    (p.cfg / "rules" / "harness").mkdir(parents=True)
+                    (p.cfg / "rules" / "harness" / "evidence-policy.md").write_text("legacy")
             before = snapshot(p.home)
             for script in (["install.sh"], ["uninstall.sh"], ["setup.sh", "--non-interactive"],
                            ["setup.sh", "--rollback"]):
@@ -311,6 +317,27 @@ def test_links_above_the_profile_are_allowed_and_compare_as_one_directory() -> N
             check(f"{'by version' if by_version else 'newest'}: a backup recorded under the other name is found",
                   r.returncode == 0 and marker.is_file() and marker.read_text() == "newest",
                   r.stdout[-600:] + r.stderr[-600:])
+    finish()
+
+
+def test_a_backup_recorded_in_another_letter_case_is_found() -> None:
+    print("dedicated profile: a backup recorded in another letter case is the same profile's")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.run("install.sh")
+        other = p.home / p.cfg.name.upper()
+        if not other.exists():
+            print("  skipped: this disk is case-sensitive")
+            return
+        root = Path(tmp) / "backups"
+        make_backup(root, p.cfg, "older")
+        make_backup(root, other, "newest", day="02")
+        r = subprocess.run(["bash", str(REPO_ROOT / "setup.sh"), "--rollback"], capture_output=True, text=True,
+                           env={**p.env, "GROUNDWORK_BACKUP_DIR": str(root)}, timeout=300)
+        marker = p.cfg / "marker"
+        check("the newest backup is restored",
+              r.returncode == 0 and marker.is_file() and marker.read_text() == "newest",
+              r.stdout[-600:] + r.stderr[-600:])
     finish()
 
 
@@ -367,7 +394,7 @@ if __name__ == "__main__":
               test_rollback_by_version_uses_the_profiles_backups, test_rollback_in_a_shared_backup_folder,
               test_rollback_with_a_trailing_slash, test_linked_profiles_are_refused,
               test_links_above_the_profile_are_allowed_and_compare_as_one_directory, test_a_users_own_rule_is_left_alone,
-              test_a_backup_that_is_only_a_link_is_refused,
+              test_a_backup_that_is_only_a_link_is_refused, test_a_backup_recorded_in_another_letter_case_is_found,
               test_edited_statusline_from_an_earlier_install):
         try:
             t()

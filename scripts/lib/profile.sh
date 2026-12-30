@@ -11,7 +11,8 @@ gw_real_dir() {  # gw_real_dir DIR: physical path of DIR, or of its parent plus 
 }
 
 gw_same_dir() {  # gw_same_dir A B: two names of one directory
-  [ -n "$1" ] && [ "$(gw_real_dir "$1")" = "$(gw_real_dir "$2")" ]
+  # -ef also matches names that differ only in letter case on a case-insensitive disk.
+  [ -n "$1" ] && { [ "$1" -ef "$2" ] || [ "$(gw_real_dir "$1")" = "$(gw_real_dir "$2")" ]; }
 }
 
 # A link inside an isolated profile can lead into ~/.claude, so such a profile is not supported. Links above the
@@ -21,7 +22,7 @@ gw_refuse_linked_profile() {
   if [ "$CLAUDE_DIR" != "$HOME/.claude" ] && [ -L "$CLAUDE_DIR" ]; then
     found="$CLAUDE_DIR"
   elif [ "$GW_ISOLATED" = 1 ]; then
-    for p in "$CLAUDE_DIR"/{rules,hooks,hooks/__pycache__,groundwork,commands,output-styles} \
+    for p in "$CLAUDE_DIR"/{rules,rules/harness,backups,hooks,hooks/__pycache__,groundwork,commands,output-styles} \
              "$CLAUDE_DIR"/settings.json* "$CLAUDE_DIR"/output-styles/evidence-first.md "$CLAUDE_DIR"/commands/gw-*.md \
              "$CLAUDE_DIR"/hooks/groundwork_*.py "$CLAUDE_DIR"/hooks/{block_protected_push,require_material_review}.py; do
       if [ -L "$p" ]; then found="$p"; break; fi
