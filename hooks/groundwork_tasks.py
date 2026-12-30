@@ -141,15 +141,30 @@ def clip(text, limit: int) -> str:
 # ---------------------------------------------------------------------------------------------- ledger I/O
 
 
+class LedgerBusy(Exception):
+    """The ledger lock was not free within the wait allowed."""
+
+
 @contextlib.contextmanager
-def locked(root: str):
-    """Serialise read-modify-write of one repository's ledger (parallel tool calls fire hooks in parallel)."""
+def locked(root: str, wait: float | None = None):
+    """Serialise read-modify-write of one repository's ledger (parallel tool calls fire hooks in parallel). With
+    `wait`, give up after that many seconds (LedgerBusy) instead of waiting without limit."""
     d = ledger_dir(root)
     d.mkdir(parents=True, exist_ok=True)
     fh = open(d / ".lock", "a")
     try:
-        if fcntl:
+        if fcntl and wait is None:
             fcntl.flock(fh, fcntl.LOCK_EX)
+        elif fcntl:
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise LedgerBusy(str(d))
+                    time.sleep(0.05)
         yield
     finally:
         if fcntl:
@@ -463,7 +478,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if not cls["keys"]:
         # Keyless MATERIAL work in a session already bound to its keyless STANDARD task is that task, escalated.
         mine = bound_task(root, session_id)
-        if mine and mine.get("tier") == STANDARD and not mine.get("workflow") and cls.get("action"):
+        if mine and mine.get("origin") == "first-change" and mine.get("tier") == STANDARD \
+                and not mine.get("workflow") and cls.get("action"):
             return _escalate(root, mine, cls, text)
         # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision).
         active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
@@ -483,7 +499,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             "tier": cls["tier"], "risk": {"level": cls["level"], "categories": cls["categories"],
                                           "signals": cls["signals"]},
             "checklist": cls["checklist"], "repo_root": os.path.abspath(root), "session_id": session_id,
-            "sessions": [session_id] if session_id else [], "branch": current_branch(root), "state": OPEN,
+            "sessions": [] if session_id in UNBOUND_SESSIONS else [session_id], "branch": current_branch(root),
+            "state": OPEN,
             "created_at": now(), "blockers": [],
             "evidence": {"verifications": [], "reviews": [], "operations": [], "last_op_ts": 0},
         }
@@ -783,6 +800,7 @@ MAX_PENDING = 5                # owner prompts kept for a session that has no ta
 MAX_FIELD_TEXT = 600
 MAX_FIELD_ITEMS = 20
 RELOAD_CAP = 1024
+BIND_LOCK_WAIT = 2.0  # seconds PreToolUse waits for the ledger lock before it skips binding (its hook budget is 10 s)
 LIST_FIELDS = ("constraints", "decisions", "rejected", "progress")
 PENDING_KEEP_S = 8 * 86400
 # A link, file:line or `path/with/slash.ext` (the reference shapes groundwork_brief.py and the reply check accept).
@@ -805,12 +823,28 @@ def session_ids(task: dict) -> list[str]:
     return ids
 
 
+UNBOUND_SESSIONS = {"", "cli"}  # the task CLI's intake passes "cli" for every call: never a session to bind
+
+
 def bound_task(root: str, session_id: str) -> dict | None:
     """The open task this session is bound to (the most recently updated one when several are)."""
-    if not session_id:
+    if session_id in UNBOUND_SESSIONS:
         return None
     found = [t for t in open_tasks(root) if session_id in session_ids(t)]
     return max(found, key=lambda t: float(t.get("updated_at") or t.get("created_at") or 0)) if found else None
+
+
+CLOSE_GRACE_S = 30 * 60
+
+
+def recently_closed(root: str, session_id: str, within: float = CLOSE_GRACE_S) -> dict | None:
+    """A task of this session closed in the last `within` seconds: commands right after it (archive, commit, push)
+    are its housekeeping, not new work."""
+    if session_id in UNBOUND_SESSIONS:
+        return None
+    closed = [t for t in load_tasks(root) if not is_open(t) and session_id in session_ids(t)
+              and now() - float(t.get("completed_at") or t.get("updated_at") or 0) <= within]
+    return closed[-1] if closed else None
 
 
 def current_branch(root: str) -> str:
@@ -859,15 +893,18 @@ def record_instruction(cwd: str, session_id: str, text: str) -> str | None:
     if task:
         add_instructions(root, task["key"], [entry])
         return task["key"]
-    pending = [p for p in _read_pending(session_id) if p.get("root") == os.path.abspath(root)]
+    here = os.path.abspath(root)
+    every = _read_pending(session_id)
+    others = [p for p in every if p.get("root") != here]
+    pending = [p for p in every if p.get("root") == here]
     dropped = sum(int(p.get("dropped", 0)) for p in pending[:1])
-    pending.append({**entry, "root": os.path.abspath(root)})
+    pending.append({**entry, "root": here})
     if len(pending) > MAX_PENDING:
         dropped += len(pending) - MAX_PENDING
         pending = pending[-MAX_PENDING:]
     if dropped:
         pending[0]["dropped"] = dropped
-    _write_private(_pending_file(session_id), pending)
+    _write_private(_pending_file(session_id), others + pending)
     folder = _pending_file(session_id).parent
     for old in folder.glob("*.json"):
         with contextlib.suppress(OSError):
@@ -901,9 +938,12 @@ def _workflow_root(root: str) -> bool:
 def ensure_bound(root: str, session_id: str) -> tuple[dict | None, bool]:
     """Bind this session to a task before its first change: the open task it is already bound to, else a new keyless
     GW-n task holding the owner's pending prompts. (None, False) in a workflow worktree (the workflow is the task)."""
-    if not session_id:
+    if session_id in UNBOUND_SESSIONS:
         return None, False
-    with locked(root):
+    task = bound_task(root, session_id)
+    if task:
+        return task, False  # the common case: already bound, no lock taken
+    with locked(root, wait=BIND_LOCK_WAIT):
         task = bound_task(root, session_id)
         if task:
             return task, False
@@ -924,8 +964,13 @@ def ensure_bound(root: str, session_id: str) -> tuple[dict | None, bool]:
         _apply_instructions(task, pending, sum(int(p.get("dropped", 0)) for p in pending[:1]))
         add_history(task, "bound", f"keyless task recorded before the first change of session {session_id[:12]}")
         save_task(root, task)
+    here = os.path.abspath(root)
+    rest = [p for p in _read_pending(session_id) if p.get("root") != here]
     with contextlib.suppress(OSError):
-        _pending_file(session_id).unlink()
+        if rest:
+            _write_private(_pending_file(session_id), rest)
+        else:
+            _pending_file(session_id).unlink()
     return task, True
 
 
@@ -1003,7 +1048,11 @@ def migrate_brief(root: str, key: str, cwd: str) -> bool:
         new = [{"ts": now(), "text": keep_verbatim(d, MAX_FIELD_TEXT), "source": "brief"} for d in decisions
                if keep_verbatim(d, MAX_FIELD_TEXT) not in known]
         if new:
-            t["decisions"] = (t.get("decisions", []) + new)[-MAX_FIELD_ITEMS:]
+            kept = t.get("decisions", []) + new
+            if len(kept) > MAX_FIELD_ITEMS:
+                t.setdefault("dropped", {})["decisions"] = int(t.get("dropped", {}).get("decisions", 0)) + \
+                    len(kept) - MAX_FIELD_ITEMS
+            t["decisions"] = kept[-MAX_FIELD_ITEMS:]
         t["brief_migrated"] = {"path": str(path), "ts": now()}
         add_history(t, "brief-imported", str(path))
     return bool(update_task(root, key, apply))

@@ -1894,14 +1894,20 @@ def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
         root = gt.repo_root(path if os.path.isabs(path) else os.path.join(cwd, path)) if path else None
     elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str) and command_changes_state(ti["command"]):
         root = gt.repo_root(cwd)
+        if root and gt.bound_task(root, session_id) is None and gt.recently_closed(root, session_id):
+            return ""  # commands right after closing a task (archive, commit, push) are its housekeeping
     else:
         return ""
     if not root:
         return ""
-    task, created = gt.ensure_bound(root, session_id)
+    try:
+        task, created = gt.ensure_bound(root, session_id)
+    except gt.LedgerBusy:
+        print("Groundwork task gate: the task ledger is busy; this call was not bound to a task", file=sys.stderr)
+        return ""
     if not created or not task:
         return ""
-    gt.migrate_brief(root, task["key"], cwd)
+    gt.migrate_brief(root, task["key"], root)
     return (f"[Groundwork] recorded {task['key']} for this session's work (no ticket key; bound to this session, "
             f"branch {task.get('branch') or '?'}). It keeps the owner's instructions word for word. Keep its next "
             f"step current: {gt.task_cli()} update {task['key']} --next \"…\" (also --constraint, --decision with "

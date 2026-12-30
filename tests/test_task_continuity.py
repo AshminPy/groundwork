@@ -293,9 +293,62 @@ def test_escalation_keeps_one_task() -> None:
     finish()
 
 
+def test_review_regressions() -> None:
+    print("closing housekeeping, a busy ledger and the CLI session never mis-bind")
+    import fcntl
+    import groundwork_tasks as gt
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.pre(repo, "Bash", {"command": "touch a.txt"})
+        check("complete the bound task", env.cli(repo, "complete", "GW-1").returncode == 0)
+        for cmd in ("openspec archive gw-1-x --yes", "git commit -am done", "git push origin HEAD"):
+            check(f"no stray task for housekeeping: {cmd}", env.pre(repo, "Bash", {"command": cmd}) is None)
+        check("still only GW-1", list(env.tasks(repo)) == ["GW-1"], str(list(env.tasks(repo))))
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        check("a file change after closing is new work", sorted(env.tasks(repo)) == ["GW-1", "GW-2"])
+
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            root = gt.repo_root(str(repo))  # the hook keys the ledger by the resolved top level
+            gt.ledger_dir(root).mkdir(parents=True, exist_ok=True)
+            fh = open(gt.ledger_dir(root) / ".lock", "a")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                import time
+                t0 = time.monotonic()
+                out = env.pre(repo, "Bash", {"command": "rm -rf ~/elsewhere"}, session="busy")
+                took = time.monotonic() - t0
+                decision = ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
+                check("a busy ledger leaves the gate's decision unchanged", decision == "ask", str(out))
+                check("and the wait is bounded", took < 8, f"{took:.1f}s")
+                check("no task recorded while busy", not any("busy" in t.get("sessions", []) for t in env.tasks(repo).values()))
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                fh.close()
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.cli(repo, "intake", "COR-5 fix the typo in README")
+        env.cli(repo, "intake", "deploy the new IAM role binding to production with terraform apply")
+        tasks = env.tasks(repo)
+        check("CLI intake never escalates another CLI task", tasks.get("COR-5", {}).get("tier") == "STANDARD",
+              str({k: v.get("tier") for k, v in tasks.items()}))
+        check("CLI tasks are not bound to a session", tasks.get("COR-5", {}).get("sessions") == [])
+        env.prompt(repo, "COR-7 fix the typo in docs")
+        env.prompt(repo, "deploy the terraform change to the production cluster")
+        tasks = env.tasks(repo)
+        check("a keyed STANDARD task is not escalated by a keyless MATERIAL prompt",
+              tasks.get("COR-7", {}).get("tier") == "STANDARD", str({k: v.get("tier") for k, v in tasks.items()}))
+    finish()
+
+
 if __name__ == "__main__":
     for fn in (test_read_only_work_records_nothing, test_first_change_binds_keyless_task, test_update_cli_and_stop_ask,
-               test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task):
+               test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task, test_review_regressions):
         try:
             fn()
         except AssertionError:

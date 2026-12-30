@@ -40,6 +40,13 @@ TRADEOFFS           The brief hook now imports the ledger (lazily, fail-open).
 VALIDATION METHOD   Stop and SessionStart cases in `tests/test_task_continuity.py`; `tests/test_task_brief.py` unchanged and passing.
 UNCERTAINTY         The hook docs do not say whether `resume` keeps the session id: RUNTIME VALIDATION REQUIRED (retirement criterion 3).
 
+DECISION            Binding never waits long and never mis-binds: the already-bound check runs without the lock; a new binding waits at most 2 s for the ledger lock, then skips (stderr note). Commands within 30 minutes after a session's task closed (archive, commit, push) do not record a new task; a file change does. The task CLI's intake id `cli` is never a bindable session, and only a keyless `first-change` task is escalated by a keyless MATERIAL prompt.
+EVIDENCE            Independent review of 0fa827d (3 MUST FIX): `tests/test_task_lifecycle.py` "the archive command itself does not prompt" failed; `locked()` used a blocking `flock` while PreToolUse has a 10 s budget with failure handling "block" (`scripts/merge_settings.py` TASK_GATE_EVENTS); `groundwork task intake` passes `session_id="cli"` for every call.
+WHY                 A binding is bookkeeping and must never decide or delay a tool call beyond its budget.
+TRADEOFFS           A Bash-only follow-up task started within 30 minutes of closing one is recorded at its first file change, not its first command.
+VALIDATION METHOD   `test_review_regressions` in `tests/test_task_continuity.py`.
+UNCERTAINTY         None.
+
 ## Architecture checks
 
 - Likely to change: caps (module constants in `groundwork_tasks.py`) and the read-only command sets.
