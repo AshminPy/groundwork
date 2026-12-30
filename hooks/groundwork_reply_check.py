@@ -231,7 +231,7 @@ LIMITED = re.compile(r"^(?:partial|not[ \t]+verified|unverified|not[ \t]+tested|
 CODE_TYPES = {"repo", "repository", "code", "tests", "test", "ci", "git", "build", "lint"}
 TEST_TYPES = {"tests", "test", "ci", "build", "lint"}
 LIVE_TYPES = {"live", "cloud", "cluster", "logs", "log", "metrics", "traces", "api", "mcp"}
-RUNTIME_TYPES = {"runtime", "environment"}  # a live system when a Resource / environment target is named, else a local run
+RUNTIME_TYPES = {"runtime", "environment"}  # a local run: a command on the current code, never a live-system claim
 RESOURCE_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\**[ \t]*(?:Resource[ \t]*/[ \t]*environment|Resource|Environment)"
                            r"[ \t]*\**[ \t]*:[ \t]*\**[ \t]*(.+)$", re.MULTILINE | re.IGNORECASE)
 IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{1,120}")
@@ -286,9 +286,9 @@ def evidence_claims(text: str, cwd: str, used_tools: bool) -> dict | None:
     types = {t for t in re.split(r"[\s,+;/()]+", str(meta.get("evidence") or "").lower()) if t}
     names = identities(text)
     runtime = bool(types & RUNTIME_TYPES)
-    tests = bool(types & TEST_TYPES) or (runtime and not names)  # a local run is a command on this code
+    tests = bool(types & TEST_TYPES) or runtime  # runtime is local execution: a command on this code
     return {"verified": verified, "tests": tests, "code": tests or bool(types & CODE_TYPES) or cites_repository(text, cwd),
-            "live": bool(types & LIVE_TYPES) or (runtime and bool(names)), "identities": names}
+            "live": bool(types & LIVE_TYPES), "identities": names}
 
 
 def receipt_problems(text: str, data: dict, used_tools: bool) -> list:

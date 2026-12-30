@@ -53,11 +53,18 @@ TRADEOFFS           Receipts written by Bash still need the owner's approval (pr
 VALIDATION METHOD   `test_review_findings`; the full suite.
 UNCERTAINTY         None.
 
-DECISION            Second review round: on case-insensitive filesystems (macOS, Windows defaults) the gate compares protected paths and config names case-insensitively (`_fold` in `under()`, `check_file` and `_touches_protected`), so `~/.CLAUDE/groundwork/state/RECEIPTS/…` is the receipt store; this also closes the same case gap for the ledger, hooks and settings. `runtime` / `environment` evidence is a live claim only with a named Resource / environment target, else a local run.
+DECISION            Second review round: on case-insensitive filesystems (macOS, Windows defaults) the gate compares protected paths and config names case-insensitively (`_fold` in `under()`, `check_file` and `_touches_protected`), so `~/.CLAUDE/groundwork/state/RECEIPTS/…` is the receipt store; this also closes the same case gap for the ledger, hooks and settings. (The `runtime` rule of this round was replaced by the owner's decision below.)
 EVIDENCE            Security re-review reproduced the case variant on APFS (same inode, write allowed); code re-review reproduced `evidence: repo, tests, runtime · validation: verified` blocked after a local run. Both now covered in `test_review_findings`.
 WHY                 Case folding errs toward asking or denying; a case-sensitive APFS volume only gets stricter. Groundwork's own metadata example lists `runtime` for local checks.
 TRADEOFFS           On a case-sensitive macOS volume, a distinct `.CLAUDE` folder would also be treated as protected.
 VALIDATION METHOD   `tests/test_evidence_receipts.py`, `tests/test_permission_boundaries.py`; the full suite.
+UNCERTAINTY         None.
+
+DECISION            `runtime` / `environment` evidence is local execution: it needs a successful command on the current code, like `tests`, and never makes a live-system claim. Live claims come only from the live kinds (`live`, `cloud`, `cluster`, `logs`, `metrics`, `traces`, `api`, `mcp`), which need a fresh live receipt from this turn or the freshness window, naming each identifier under `Resource / environment` (owner decision, Option A).
+EVIDENCE            Third security review of ff794fc: a `runtime` reply whose Resource line named a local path was blocked as a live claim, because any identifier there turned `runtime` live. Two fixes of that classification had already failed review, so the owner chose the rule.
+WHY                 The metadata example and everyday use list `runtime` for local checks; a live claim should be stated with a live kind so the check is unambiguous.
+TRADEOFFS           A reply that verified a live system but labels it only `runtime` is checked as a local run; it must name a live kind to be checked against live receipts.
+VALIDATION METHOD   `test_review_findings` and `test_live_enforcement` in `tests/test_evidence_receipts.py`: runtime with a project, a local path or an install path passes on a fresh command receipt; runtime after the code changed is blocked; each live kind naming a target without a live receipt is blocked.
 UNCERTAINTY         None.
 
 ## Architecture checks

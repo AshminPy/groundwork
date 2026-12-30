@@ -215,11 +215,11 @@ def test_live_enforcement() -> None:
         base = Path(d)
         env, repo = Env(base), make_repo(base)
         env.turn(repo)
-        live = reply("runtime", "verified", "\n- Resource / environment: project `my-proj-1`, production")
+        live = reply("cloud", "verified", "\n- Resource / environment: project `my-proj-1`, production")
         check("no live receipt: blocked", "live system" in blocked(env.stop(repo, live)))
         env.post(repo, "Bash", {"command": "gcloud compute instances describe vm-1 --project=my-proj-1"})
         check("fresh receipt on the named target: passes", env.stop(repo, live) is None)
-        other = reply("runtime", "verified", "\n- Resource / environment: project other-proj-9")
+        other = reply("cloud", "verified", "\n- Resource / environment: project other-proj-9")
         check("a different target: blocked", "other-proj-9" in blocked(env.stop(repo, other)))
         store = env.cfg / "groundwork" / "state" / "receipts" / "s1.jsonl"
         rows = [json.loads(x) for x in store.read_text().splitlines()]
@@ -338,11 +338,19 @@ def test_review_findings() -> None:
         for ev in ("repo, tests, runtime", "tests, environment", "runtime"):
             out = env.stop(repo, reply(ev, "verified"))
             check(f"a local runtime check, verified, passes: {ev}", out is None, blocked(out))
-        out = env.stop(repo, reply("runtime", "verified", "\n- Resource / environment: project `my-proj-9`"))
-        check("runtime naming a target still needs a live receipt for it", "live system" in blocked(out), blocked(out))
+        for value in ("project `my-proj-9`", "local worktree /private/tmp/x", "~/.claude/hooks (local install)"):
+            out = env.stop(repo, reply("runtime", "verified", f"\n- Resource / environment: {value}"))
+            check(f"runtime is local execution, never a live claim: {value}", out is None, blocked(out))
+        for kind in ("cloud", "cluster", "logs", "api", "mcp"):
+            out = env.stop(repo, reply(kind, "verified", "\n- Resource / environment: project `my-proj-9`"))
+            check(f"a live kind ({kind}) still needs a fresh live receipt for its target", "live system" in blocked(out),
+                  blocked(out))
         for value in ("local worktree /private/tmp/x", "Python 3.12 on macOS 15.2", "~/.claude/hooks (local install)"):
             out = env.stop(repo, reply("repo, tests", "verified", f"\n- Resource / environment: {value}"))
             check(f"a local Resource value is not a live claim: {value}", out is None, blocked(out))
+        (repo / "README.md").write_text("changed after the run\n")
+        out = env.stop(repo, reply("runtime", "verified"))
+        check("runtime with no command on the current code: blocked", blocked(out) != "", str(out))
 
     with tempfile.TemporaryDirectory() as d:
         base = Path(d)
