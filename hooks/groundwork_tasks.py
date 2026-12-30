@@ -229,9 +229,10 @@ def add_history(task: dict, event: str, detail: str = "") -> None:
     task.setdefault("history", []).append({"ts": now(), "event": event, "detail": clip(detail, 300)})
 
 
-def update_task(root: str, key: str, fn):
-    """Locked load -> fn(task) -> save. Returns True, or None when the task does not exist."""
-    with locked(root):
+def update_task(root: str, key: str, fn, wait: float | None = None):
+    """Locked load -> fn(task) -> save. Returns True, or None when the task does not exist. With `wait`, raises
+    LedgerBusy after that many seconds instead of waiting without limit."""
+    with locked(root, wait=wait):
         task = load_task(root, key)
         if task is None:
             return None
@@ -477,12 +478,13 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
     if not cls["keys"]:
         # Keyless MATERIAL work in a session already bound to its keyless STANDARD task is that task, escalated.
+        # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision),
+        # so escalation applies only when no MATERIAL task is open: one piece of work never becomes two.
+        active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
         mine = bound_task(root, session_id)
-        if mine and mine.get("origin") == "first-change" and mine.get("tier") == STANDARD \
+        if not active and mine and mine.get("origin") == "first-change" and mine.get("tier") == STANDARD \
                 and not mine.get("workflow") and cls.get("action"):
             return _escalate(root, mine, cls, text)
-        # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision).
-        active = [t for t in open_tasks(root) if t.get("tier") == MATERIAL]
         if active:
             return {"action": "existing", "tasks": active, "root": root, "suppressed": True}
     with locked(root):
@@ -1022,7 +1024,7 @@ def update_fields(root: str, key: str, goal: str | None = None, next_step: str |
     return True, f"{key}: updated {', '.join(changed)}"
 
 
-def migrate_brief(root: str, key: str, cwd: str) -> bool:
+def migrate_brief(root: str, key: str, cwd: str, wait: float | None = None) -> bool:
     """Import the current branch brief's Goal, Decisions and Next step into the task, once. The brief stays as it
     is (groundwork_brief.py keeps maintaining it); fields the task already has are never overwritten."""
     task = load_task(root, key)
@@ -1055,7 +1057,7 @@ def migrate_brief(root: str, key: str, cwd: str) -> bool:
             t["decisions"] = kept[-MAX_FIELD_ITEMS:]
         t["brief_migrated"] = {"path": str(path), "ts": now()}
         add_history(t, "brief-imported", str(path))
-    return bool(update_task(root, key, apply))
+    return bool(update_task(root, key, apply, wait=wait))
 
 
 def needs_next_step(task: dict) -> bool:

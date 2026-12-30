@@ -472,7 +472,7 @@ def task_reload(data: dict) -> str:
         return ""
     try:
         import groundwork_tasks as gt
-        gt.migrate_brief(root, task["key"], cwd)
+        gt.migrate_brief(root, task["key"], cwd, wait=gt.BIND_LOCK_WAIT)
         task = gt.load_task(root, task["key"]) or task
         return gt.reload_context(root, task, session_id)
     except Exception:

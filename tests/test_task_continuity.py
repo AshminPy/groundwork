@@ -346,9 +346,83 @@ def test_review_regressions() -> None:
     finish()
 
 
+def test_second_review_regressions() -> None:
+    print("the brief import never waits without limit; the task CLI and an open MATERIAL task keep one task")
+    import fcntl
+    import time
+    import groundwork_tasks as gt
+    import groundwork_task_gate as gate
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.pre(repo, "Bash", {"command": "touch a.txt"})
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            import groundwork_brief as gb
+            path = gb.brief_path(str(repo))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("## Goal\nShip it.\n\n## Next step\nTest it.\n")
+            root = gt.repo_root(str(repo))
+            fh = open(gt.ledger_dir(root) / ".lock", "a")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                t0 = time.monotonic()
+                try:
+                    gt.migrate_brief(root, "GW-1", str(repo), wait=0.3)
+                    busy = False
+                except gt.LedgerBusy:
+                    busy = True
+                check("a busy ledger stops the brief import after its wait", busy and time.monotonic() - t0 < 3)
+                task = gt.load_task(root, "GW-1")
+                real = gt.ensure_bound
+                gt.ensure_bound = lambda r, s: (task, True)
+                try:
+                    t0 = time.monotonic()
+                    ctx = gate.bind_before_change("Bash", {"command": "touch b.txt"}, str(repo), "s1")
+                    took = time.monotonic() - t0
+                finally:
+                    gt.ensure_bound = real
+                check("binding with the lock taken right after the task was recorded stays bounded", took < 5,
+                      f"{took:.1f}s")
+                check("and still reports the recorded task", "GW-1" in ctx)
+                check("the import is left for later", not (gt.load_task(root, "GW-1") or {}).get("brief_migrated"))
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                fh.close()
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        work = "deploy the new IAM role binding to production with terraform apply"
+        out = env.pre(repo, "Bash", {"command": f'python3 {TASKS} intake "{work}"'})
+        check("running the task CLI records no task of its own", env.tasks(repo) == {}, str(list(env.tasks(repo))))
+        env.cli(repo, "intake", work)
+        env.prompt(repo, "deploy the terraform change to the production cluster")
+        tasks = env.tasks(repo)
+        material = [k for k, t in tasks.items() if t.get("tier") == "MATERIAL"]
+        check("one MATERIAL task after the CLI intake and a keyless MATERIAL prompt", len(material) == 1,
+              str({k: t.get("tier") for k, t in tasks.items()}))
+
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.pre(repo, "Bash", {"command": "touch a.txt"})
+        env.cli(repo, "intake", "deploy the new IAM role binding to production with terraform apply")
+        env.prompt(repo, "deploy the terraform change to the production cluster")
+        tasks = env.tasks(repo)
+        material = [k for k, t in tasks.items() if t.get("tier") == "MATERIAL"]
+        check("a bound session that records missed MATERIAL work keeps one MATERIAL task", len(material) == 1,
+              str({k: t.get("tier") for k, t in tasks.items()}))
+        check("its own first-change task is not escalated", tasks.get("GW-1", {}).get("tier") == "STANDARD")
+    finish()
+
+
 if __name__ == "__main__":
     for fn in (test_read_only_work_records_nothing, test_first_change_binds_keyless_task, test_update_cli_and_stop_ask,
-               test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task, test_review_regressions):
+               test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task, test_review_regressions,
+               test_second_review_regressions):
         try:
             fn()
         except AssertionError:

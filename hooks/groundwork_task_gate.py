@@ -1847,7 +1847,6 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
 
 GH_READ_VERBS = {"view", "list", "status", "diff", "checks"}
 OPENSPEC_READ = {"list", "show", "status", "validate", "view", "instructions", "--version", "--help"}
-TASK_CLI_READ = {"list", "status", "show", "fingerprint", "--help", "-h"}
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -1864,7 +1863,7 @@ def _segment_reads(argv: list[str]) -> bool:
     if name == "openspec":
         return len(argv) > 1 and argv[1] in OPENSPEC_READ
     if _task_cli(argv):
-        return len(argv) > 2 and argv[2] in TASK_CLI_READ
+        return True  # Groundwork's own task CLI records work through its own checks; it is not the session's change
     return False
 
 
@@ -1907,7 +1906,10 @@ def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
         return ""
     if not created or not task:
         return ""
-    gt.migrate_brief(root, task["key"], root)
+    try:
+        gt.migrate_brief(root, task["key"], root, wait=gt.BIND_LOCK_WAIT)
+    except gt.LedgerBusy:
+        print("Groundwork task gate: the task ledger is busy; the branch brief was not imported yet", file=sys.stderr)
     return (f"[Groundwork] recorded {task['key']} for this session's work (no ticket key; bound to this session, "
             f"branch {task.get('branch') or '?'}). It keeps the owner's instructions word for word. Keep its next "
             f"step current: {gt.task_cli()} update {task['key']} --next \"…\" (also --constraint, --decision with "
