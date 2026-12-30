@@ -38,15 +38,27 @@ At Stop, after a turn that used a real tool, the hook SHALL ask once per task wh
 - **THEN** no next-step question is asked
 
 ### Requirement: Reload after compaction and on resume
-On SessionStart with source `compact` or `resume`, the hook SHALL inject the open task bound to the session, at most 1024 characters, next step first, then the latest owner instructions, then one line naming the other open tasks. It SHALL NOT inject a closed task, nor anything for other sources.
+On SessionStart with source `compact` or `resume`, the hook SHALL inject the session's active task (the one it selected last, never the last-updated one), at most 1024 characters: next step first, then at least an excerpt of the latest owner instruction with a pointer to the full record, then optional fields, then one line naming the other open tasks. It SHALL NOT inject a closed task, nor anything for other sources.
 
 #### Scenario: Compaction
 - **WHEN** a session bound to an open task is compacted
 - **THEN** the next context holds the task's key, next step and latest instructions within 1024 characters
 
+#### Scenario: Two tickets, the first updated later
+- **WHEN** a session starts ticket A, then ticket B, and A is updated afterwards
+- **THEN** the next prompt is added to B and compaction reloads B
+
+#### Scenario: New session continuing an open ticket
+- **WHEN** a new session's prompt names an open ticket and then changes a file
+- **THEN** the session is bound to that ticket and no GW task is recorded
+
 ### Requirement: Brief migration with the brief kept
-When a task is bound, the current branch brief's Goal, Decisions and Next step SHALL be imported once into the task without overwriting fields the task already has, and without changing the brief. The brief hook SHALL keep maintaining and loading the brief.
+On compact or resume, the current branch brief's Goal, Decisions and Next step SHALL be imported once into the session's task when the brief belongs to it (it names this task's key alone, or names no key and was last written by one of the task's sessions), without overwriting fields the task already has, and without changing the brief. A finished workflow's brief SHALL never be imported. The brief hook SHALL keep maintaining and loading the brief.
 
 #### Scenario: Existing brief
-- **WHEN** a session with a branch brief makes its first change
-- **THEN** the new task holds the brief's goal, decisions (marked as from the brief) and next step
+- **WHEN** a session whose branch brief it wrote itself is compacted
+- **THEN** its task holds the brief's goal, decisions (marked as from the brief) and next step
+
+#### Scenario: Finished workflow's brief on a reused branch
+- **WHEN** a new task's session is compacted or resumed on a branch whose brief belongs to a finished workflow
+- **THEN** nothing from that brief enters the new task or its reload

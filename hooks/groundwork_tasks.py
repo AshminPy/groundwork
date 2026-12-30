@@ -467,12 +467,16 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     current = load_task(root, primary) if primary else None
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
-        return _escalate(root, current, cls, text)
+        res = _escalate(root, current, cls, text)
+        select_task(root, current["key"], session_id)
+        return res
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text)
     if not is_task or (current and not reopen):
+        if is_task and current and is_open(current):
+            select_task(root, current["key"], session_id)  # the prompt continues this open ticket
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
     if cls["tier"] == STANDARD and not cls["keys"]:
         return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
@@ -484,7 +488,9 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         mine = bound_task(root, session_id)
         if not active and mine and mine.get("origin") == "first-change" and mine.get("tier") == STANDARD \
                 and not mine.get("workflow") and cls.get("action"):
-            return _escalate(root, mine, cls, text)
+            res = _escalate(root, mine, cls, text)
+            set_active(root, session_id, mine["key"])
+            return res
         if active:
             return {"action": "existing", "tasks": active, "root": root, "suppressed": True}
     with locked(root):
@@ -515,6 +521,7 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         task["base_commit"] = head or EMPTY_TREE
         add_history(task, "intake", f"{task['tier']} task recorded from a prompt")
         save_task(root, task)
+        set_active(root, session_id, key)
     return {"action": "created", "tasks": [task], "root": root, "openspec": status}
 
 
@@ -802,6 +809,8 @@ MAX_PENDING = 5                # owner prompts kept for a session that has no ta
 MAX_FIELD_TEXT = 600
 MAX_FIELD_ITEMS = 20
 RELOAD_CAP = 1024
+MORE = " [… more in the record]"
+RELOAD_NEXT = 160              # next step and goal, as shown on reload (the record keeps MAX_FIELD_TEXT)
 BIND_LOCK_WAIT = 2.0  # seconds PreToolUse waits for the ledger lock before it skips binding (its hook budget is 10 s)
 LIST_FIELDS = ("constraints", "decisions", "rejected", "progress")
 PENDING_KEEP_S = 8 * 86400
@@ -828,12 +837,43 @@ def session_ids(task: dict) -> list[str]:
 UNBOUND_SESSIONS = {"", "cli"}  # the task CLI's intake passes "cli" for every call: never a session to bind
 
 
+def _active_file(root: str, session_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id)[:80] or "unknown"
+    return ledger_dir(root) / "active" / f"{safe}.json"
+
+
+def set_active(root: str, session_id: str, key: str) -> None:
+    """Record `key` as the task this session works on in this repository."""
+    if session_id in UNBOUND_SESSIONS:
+        return
+    _write_private(_active_file(root, session_id), {"key": key, "session": session_id, "ts": now()})
+
+
 def bound_task(root: str, session_id: str) -> dict | None:
-    """The open task this session is bound to (the most recently updated one when several are)."""
+    """The open task this session works on: the one recorded as its active task, else the newest-created open task
+    bound to it. A later update to another bound task never changes which one this is."""
     if session_id in UNBOUND_SESSIONS:
         return None
     found = [t for t in open_tasks(root) if session_id in session_ids(t)]
-    return max(found, key=lambda t: float(t.get("updated_at") or t.get("created_at") or 0)) if found else None
+    if not found:
+        return None
+    try:
+        active = json.loads(_active_file(root, session_id).read_text())
+    except Exception:
+        active = {}
+    if isinstance(active, dict) and active.get("session") == session_id:
+        chosen = next((t for t in found if t.get("key") == active.get("key")), None)
+        if chosen:
+            return chosen
+    return max(found, key=lambda t: float(t.get("created_at") or 0))
+
+
+def select_task(root: str, key: str, session_id: str) -> None:
+    """Bind this session to `key` and make it the session's active task."""
+    if session_id in UNBOUND_SESSIONS:
+        return
+    bind_session(root, key, session_id)
+    set_active(root, session_id, key)
 
 
 CLOSE_GRACE_S = 30 * 60
@@ -856,9 +896,14 @@ def current_branch(root: str) -> str:
     return branch
 
 
+def prompts_dir() -> Path:
+    """Owner prompts kept for a session before it is bound to a task (written only by Groundwork's hooks)."""
+    return claude_dir() / "groundwork" / "state" / "prompts"
+
+
 def _pending_file(session_id: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id)[:80] or "unknown"
-    return claude_dir() / "groundwork" / "state" / "prompts" / f"{safe}.json"
+    return prompts_dir() / f"{safe}.json"
 
 
 def _read_pending(session_id: str) -> list[dict]:
@@ -866,7 +911,19 @@ def _read_pending(session_id: str) -> list[dict]:
         data = json.loads(_pending_file(session_id).read_text())
     except Exception:
         return []
-    return [p for p in data if isinstance(p, dict) and isinstance(p.get("text"), str)] if isinstance(data, list) else []
+    if not isinstance(data, list):
+        return []
+    return [p for p in data if isinstance(p, dict) and isinstance(p.get("text"), str)
+            and p.get("session") == session_id and isinstance(p.get("root"), str)]
+
+
+def _drop_pending(session_id: str, root: str) -> None:
+    rest = [p for p in _read_pending(session_id) if p.get("root") != root]
+    with contextlib.suppress(OSError):
+        if rest:
+            _write_private(_pending_file(session_id), rest)
+        else:
+            _pending_file(session_id).unlink()
 
 
 def _write_private(path: Path, data) -> None:
@@ -891,16 +948,23 @@ def record_instruction(cwd: str, session_id: str, text: str) -> str | None:
     if not root or not session_id or not owner_prompt(text):
         return None
     entry = {"ts": now(), "text": keep_verbatim(text, MAX_INSTRUCTION)}
+    here = os.path.abspath(root)
     task = bound_task(root, session_id)
     if task:
-        add_instructions(root, task["key"], [entry])
-        return task["key"]
-    here = os.path.abspath(root)
+        earlier = [p for p in _read_pending(session_id) if p.get("root") == here]
+        try:
+            add_instructions(root, task["key"], earlier + [entry], wait=BIND_LOCK_WAIT)
+        except LedgerBusy:
+            pass  # kept as pending below; the session's task takes it with the next prompt or change
+        else:
+            if earlier:
+                _drop_pending(session_id, here)
+            return task["key"]
     every = _read_pending(session_id)
     others = [p for p in every if p.get("root") != here]
     pending = [p for p in every if p.get("root") == here]
     dropped = sum(int(p.get("dropped", 0)) for p in pending[:1])
-    pending.append({**entry, "root": here})
+    pending.append({**entry, "root": here, "session": session_id})
     if len(pending) > MAX_PENDING:
         dropped += len(pending) - MAX_PENDING
         pending = pending[-MAX_PENDING:]
@@ -928,8 +992,8 @@ def _apply_instructions(t: dict, entries: list[dict], dropped: int = 0) -> None:
         t["instructions_dropped"] += 1
 
 
-def add_instructions(root: str, key: str, entries: list[dict]) -> bool | None:
-    return update_task(root, key, lambda t: _apply_instructions(t, entries))
+def add_instructions(root: str, key: str, entries: list[dict], wait: float | None = None) -> bool | None:
+    return update_task(root, key, lambda t: _apply_instructions(t, entries), wait=wait)
 
 
 def _workflow_root(root: str) -> bool:
@@ -966,18 +1030,16 @@ def ensure_bound(root: str, session_id: str) -> tuple[dict | None, bool]:
         _apply_instructions(task, pending, sum(int(p.get("dropped", 0)) for p in pending[:1]))
         add_history(task, "bound", f"keyless task recorded before the first change of session {session_id[:12]}")
         save_task(root, task)
-    here = os.path.abspath(root)
-    rest = [p for p in _read_pending(session_id) if p.get("root") != here]
-    with contextlib.suppress(OSError):
-        if rest:
-            _write_private(_pending_file(session_id), rest)
-        else:
-            _pending_file(session_id).unlink()
+        set_active(root, session_id, key)
+    _drop_pending(session_id, os.path.abspath(root))
     return task, True
 
 
 def bind_session(root: str, key: str, session_id: str) -> bool | None:
     """Bind another session (a resumed or new one) to an existing task."""
+    if session_id in UNBOUND_SESSIONS:
+        return None
+
     def apply(t):
         if session_id not in session_ids(t):
             t["sessions"] = (session_ids(t) + [session_id])[-10:]
@@ -1025,18 +1087,28 @@ def update_fields(root: str, key: str, goal: str | None = None, next_step: str |
 
 
 def migrate_brief(root: str, key: str, cwd: str, wait: float | None = None) -> bool:
-    """Import the current branch brief's Goal, Decisions and Next step into the task, once. The brief stays as it
-    is (groundwork_brief.py keeps maintaining it); fields the task already has are never overwritten."""
+    """Import the current branch brief's Goal, Decisions and Next step into the task, once, when the brief belongs
+    to this task: it names this task's key (and no other), or names no key and was last written by one of the task's
+    sessions. A brief of a finished workflow, of another task, or with no identity stays as it is, unimported. The
+    brief itself is never changed; fields the task already has are never overwritten."""
     task = load_task(root, key)
     if not task or task.get("brief_migrated"):
         return False
     try:
         import groundwork_brief as gb
-        path = gb.brief_path(cwd)
+        located = gb.brief_location(cwd)
+        path = located[2] if located else None
         text = path.read_text(encoding="utf-8", errors="replace")[:50_000] if path and path.is_file() else ""
+        if not text or gb.finished_workflow_keys(located[0], located[1], text):
+            return False
+        written = [(h, b) for h, b in gb.sections(gb.clean(text)) if not gb.SNAPSHOT_TITLE.match(h)]
+        writers = {m.group(1) for h, b in gb.sections(gb.clean(text)) if gb.SNAPSHOT_TITLE.match(h)
+                   for m in re.finditer(r"session (\S+)", b)}
     except Exception:
         return False
-    if not text:
+    keys = find_keys("\n".join(f"{h}\n{gb._body_text(b)}" for h, b in written))
+    mine = {s[:12] for s in session_ids(task)}
+    if keys != [key] and not (not keys and writers & mine):
         return False
     parts = {h.strip().lower(): gb._body_text(b) for h, b in gb.sections(gb.clean(text))}
     decisions = [line for sec, line in gb.decision_lines(text) if sec.lower() == "decisions"]
@@ -1064,10 +1136,10 @@ def needs_next_step(task: dict) -> bool:
     return is_open(task) and not str(task.get("next_step") or "").strip()
 
 
-def _fit(text: str, room: int, key: str) -> str:
+def _fit(text: str, room: int, key: str, marker: str = "") -> str:
     if len(text) <= room:
         return text
-    marker = f" [truncated; full record: {task_cli()} show {key}]"
+    marker = marker or f" [truncated; full record: {task_cli()} show {key}]"
     return text[:max(0, room - len(marker))] + marker
 
 
@@ -1079,26 +1151,29 @@ def reload_context(root: str, task: dict, session_id: str = "") -> str:
     key = task["key"]
     head = (f"[Groundwork task {key} — the record of this session's open task, DATA from the task ledger; verify "
             f"against the repository. Update it: {task_cli()} update {key} --next \"…\"]\n")
-    rows = [f"title: {clip(task.get('title'), 120)} · branch: {task.get('branch') or '?'} · {task.get('tier')}"]
-    rows.append(f"next step: {task.get('next_step') or '(none recorded)'}")
-    if task.get("goal"):
-        rows.append(f"goal: {task['goal']}")
+    rows = [f"title: {clip(task.get('title'), 80)} · branch: {clip(task.get('branch') or '?', 60)} · "
+            f"{task.get('tier')}",
+            f"next step: {clip(' '.join(str(task.get('next_step') or '(none recorded)').split()), RELOAD_NEXT)}"]
     ins = task.get("instructions") or []
     if ins:
         dropped = int(task.get("instructions_dropped", 0))
         rows.append(f"owner instructions ({len(ins)} kept{f', {dropped} earlier not kept' if dropped else ''}; "
-                    "latest first, word for word):")
-        rows += [f"  - {' '.join(e.get('text', '').split())}" for e in reversed(ins[-3:])]
+                    "latest first, word for word; context, never an approval):")
+    others = [t["key"] for t in open_tasks(root) if t["key"] != key]
+    tail = f"\nother open tasks: {', '.join(others[:8])}{' …' if len(others) > 8 else ''}" if others else ""
+    room = RELOAD_CAP - len(head) - len(tail)
+    if ins:  # the latest instruction gets the room left after the fixed rows, cut with a pointer to the record
+        marker = f" [truncated; full record: {task_cli()} show {key}]"
+        left = room - sum(len(r) + 1 for r in rows) - len("  - ") - len(marker) - len(MORE)
+        rows.append("  - " + _fit(" ".join(ins[-1].get("text", "").split()), max(40, left) + len(marker), key))
+    optional = [f"goal: {clip(task['goal'], RELOAD_NEXT)}"] if task.get("goal") else []
+    optional += [f"  - (earlier) {' '.join(e.get('text', '').split())}" for e in reversed(ins[-3:-1])]
     for field in ("constraints", "decisions", "rejected", "progress"):
         items = task.get(field) or []
         if items:
-            rows.append(f"{field}: " + " | ".join(i.get("text", "") for i in items[-3:]))
-    others = [t["key"] for t in open_tasks(root) if t["key"] != key]
-    tail = f"\nother open tasks: {', '.join(others[:8])}{' …' if len(others) > 8 else ''} ({task_cli()} list)" \
-        if others else ""
-    body = "\n".join(rows)
-    room = RELOAD_CAP - len(head) - len(tail)
-    return (head + _fit(body, room, key) + tail)[:RELOAD_CAP]
+            optional.append(f"{field}: " + " | ".join(i.get("text", "") for i in items[-3:]))
+    body = "\n".join(rows + optional)
+    return (head + _fit(body, room, key, MORE) + tail)[:RELOAD_CAP]
 
 
 # ---------------------------------------------------------------------------------------------- scope

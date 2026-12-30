@@ -54,6 +54,13 @@ TRADEOFFS           A busy ledger at binding leaves the brief unimported until t
 VALIDATION METHOD   `test_second_review_regressions` in `tests/test_task_continuity.py` (its duplicate-task checks fail on 85e6bf5).
 UNCERTAINTY         None.
 
+DECISION            Each session records one active task per repository (`active/<session>.json` inside the protected ledger directory). It is set when a prompt creates, escalates or continues an open ticket and when the first change records a GW task; the reload and new instructions use it, never the last-written task. Prompts staged before binding carry the session id, are taken by whichever task the session selects, live in a directory file tools may not write, and are shown on reload as context, never as approval. Binding has a 3 s total budget inside PreToolUse (SIGALRM where available), the brief import moved out of PreToolUse to the compact/resume reload, and the prompt hook's instruction write waits at most 2 s, keeping the prompt pending when busy. After a task closes, only commit, push, tag, archive or pull-request commands skip recording a new task. A brief is imported only when it names this task's key alone, or names no key and was last written by one of the task's sessions; a finished workflow's brief is never imported. The reload keeps the next step and an excerpt of the latest instruction, with a pointer to the full record, before any optional field.
+EVIDENCE            ChatGPT independent review of c401ac4 (5 MUST FIX), each reproduced against the code: `bound_task` chose by `updated_at`; `migrate_brief` read the brief by path only; first-change binding ran git and two lock waits before the permission decision; `reload_context` placed 600-character goal and next step before the instructions; `state/prompts/` was outside the file-tool deny.
+WHY                 The task the owner selected must stay selected; a hook that can block every call must leave time for the decision; owner words must come only from the owner's prompt hook.
+TRADEOFFS           A brief with no identity is no longer imported (it still loads as the brief, unchanged). Binding that runs over its budget leaves the call unbound until the next change. Without SIGALRM (Windows) the budget is the per-step bounds only.
+VALIDATION METHOD   `test_chatgpt_review_regressions` in `tests/test_task_continuity.py`, including a fake git that sleeps 6 s on every call with the ledger lock held.
+UNCERTAINTY         Live compact/resume in a real Claude Code session is still RUNTIME VALIDATION REQUIRED.
+
 ## Architecture checks
 
 - Likely to change: caps (module constants in `groundwork_tasks.py`) and the read-only command sets.

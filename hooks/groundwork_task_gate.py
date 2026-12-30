@@ -26,7 +26,9 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1487,6 +1489,8 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         path = os.path.join(cwd, path)
     if tool in FILE_TOOLS and under(path, gt.tasks_root()):
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
+    if tool in FILE_TOOLS and under(path, gt.prompts_dir()):
+        deny("Groundwork: the owner's staged prompts are written only by Groundwork's prompt hook.")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
         ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", path)
@@ -1882,6 +1886,60 @@ def command_changes_state(cmd: str, depth: int = 0) -> bool:
     return any(command_changes_state(sub, depth + 1) for sub in (substitutions(cmd) or []))
 
 
+HOUSEKEEPING_COMMANDS = {"git": {"add", "commit", "push", "tag", "fetch", "status", "log", "diff", "show"},
+                         "openspec": {"archive", "validate", "list", "status", "show"}, "gh": {"pr"}}
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree"}
+
+
+def housekeeping_command(cmd: str) -> bool:
+    """Every part is closing work on a finished task: commit, push, tag, archive or a pull request (cd allowed)."""
+    segs = split_segments(cmd)
+    if not segs:
+        return False
+    for seg in segs:
+        argv = list(seg["argv"])
+        while argv and ASSIGNMENT_RE.match(argv[0]):
+            argv.pop(0)
+        if not argv or argv[0] == "cd":
+            continue
+        subs = HOUSEKEEPING_COMMANDS.get(os.path.basename(argv[0]))
+        rest, first = argv[1:], None
+        while rest:
+            word = rest.pop(0)
+            if word in GIT_VALUE_OPTIONS:
+                rest = rest[1:]
+            elif not word.startswith("-"):
+                first = word
+                break
+        if seg["writes"] or not subs or first not in subs:
+            return False
+    return True
+
+
+BIND_BUDGET_S = 3.0  # binding is bookkeeping: it may use this much of PreToolUse's 10 s; the rest is the decision's
+
+
+class BindBudget(BaseException):
+    """Raised when binding runs over BIND_BUDGET_S (a BaseException, so no `except Exception` swallows it)."""
+
+
+@contextlib.contextmanager
+def time_budget(seconds: float):
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def fire(*_):
+        raise BindBudget()
+    old = signal.signal(signal.SIGALRM, fire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
 def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
     """Before the session's first change in a repository (a file tool on a path in it, or a state-changing
     command run in it), bind the session to a task, recording a keyless GW-n when none is bound. Reads and pure
@@ -1893,8 +1951,9 @@ def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
         root = gt.repo_root(path if os.path.isabs(path) else os.path.join(cwd, path)) if path else None
     elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str) and command_changes_state(ti["command"]):
         root = gt.repo_root(cwd)
-        if root and gt.bound_task(root, session_id) is None and gt.recently_closed(root, session_id):
-            return ""  # commands right after closing a task (archive, commit, push) are its housekeeping
+        if root and housekeeping_command(ti["command"]) and gt.bound_task(root, session_id) is None \
+                and gt.recently_closed(root, session_id):
+            return ""  # archive, commit or push right after closing a task is its housekeeping
     else:
         return ""
     if not root:
@@ -1906,10 +1965,6 @@ def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
         return ""
     if not created or not task:
         return ""
-    try:
-        gt.migrate_brief(root, task["key"], root, wait=gt.BIND_LOCK_WAIT)
-    except gt.LedgerBusy:
-        print("Groundwork task gate: the task ledger is busy; the branch brief was not imported yet", file=sys.stderr)
     return (f"[Groundwork] recorded {task['key']} for this session's work (no ticket key; bound to this session, "
             f"branch {task.get('branch') or '?'}). It keeps the owner's instructions word for word. Keep its next "
             f"step current: {gt.task_cli()} update {task['key']} --next \"…\" (also --constraint, --decision with "
@@ -1922,7 +1977,10 @@ def on_pre(data: dict) -> None:
     cwd = data.get("cwd") or os.getcwd()
     bound = ""
     try:
-        bound = bind_before_change(tool, ti, cwd, str(data.get("session_id") or ""))
+        with time_budget(BIND_BUDGET_S):
+            bound = bind_before_change(tool, ti, cwd, str(data.get("session_id") or ""))
+    except BindBudget:
+        print("Groundwork task gate: task binding ran over its time budget; this call was not bound", file=sys.stderr)
     except Exception as exc:  # binding is bookkeeping: it never decides a call
         print(f"Groundwork task gate: task binding failed ({type(exc).__name__})", file=sys.stderr)
     try:

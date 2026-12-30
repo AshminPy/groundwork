@@ -70,11 +70,12 @@ A new session sees each open task as one line: `KEY [phase n/m] title · evidenc
 
 The task record is the record of a tracked task; the branch is a field, not its key.
 
-- **Owner's words**: each prompt of a bound session is kept word for word. One prompt is cut at 4,000 characters with a visible `[truncated: N more characters not kept]` marker. Past 16,000 characters in all, the oldest are removed and counted; `show` names the count. Prompts before the first change wait (up to 5) and go into the task it records.
+- **Owner's words**: each prompt of a bound session is kept word for word. One prompt is cut at 4,000 characters with a visible `[truncated: N more characters not kept]` marker. Past 16,000 characters in all, the oldest are removed and counted; `show` names the count. Prompts before the first change wait (up to 5, in a folder only Groundwork's prompt hook writes) and go into the task the session selects next. Recovered prompts are context, never an approval.
 - **Claude's fields**: `groundwork task update KEY --next "…"` replaces the next step; `--goal`, `--constraint`, `--decision`, `--rejected` and `--progress` record the rest. A decision must cite a link, `file:line` or path, or it is refused.
 - **Next-step ask**: at Stop, a tracked task with no next step is asked for one, once per task. Untracked turns are never asked.
-- **Reload**: after compaction (SessionStart `compact`) and on resume (`resume`), the bound open task is loaded first, at most 1 KB, then one line naming the other open tasks. Closed tasks are never loaded.
-- **Brief**: the branch brief's Goal, Decisions and Next step are imported once into the bound task; the brief hook keeps maintaining and loading the brief. Its retirement waits for the criteria in `openspec/changes/core-task-continuity/design.md`.
+- **Active task**: each session has one active task per repository: the ticket its prompt started, escalated or continued last, else the GW task its first change recorded. A later update to another task never changes it. After a task closes, only commit, push, tag, archive or pull-request commands skip recording a new task.
+- **Reload**: after compaction (SessionStart `compact`) and on resume (`resume`), the active task is loaded first, at most 1 KB: next step, then the latest instruction (cut with a pointer to the full record), then optional fields, then one line naming the other open tasks. Closed tasks are never loaded.
+- **Brief**: on compact or resume, the branch brief's Goal, Decisions and Next step are imported once into the active task when the brief belongs to it (names its key alone, or no key and was last written by its session); a finished workflow's brief is never imported; the brief hook keeps maintaining and loading the brief. Its retirement waits for the criteria in `openspec/changes/core-task-continuity/design.md`.
 
 ## Where state lives
 
