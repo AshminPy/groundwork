@@ -1416,8 +1416,16 @@ def add_context(event: str, text: str) -> None:
     emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
 
+# macOS and Windows volumes are case-insensitive by default: `~/.CLAUDE/hooks` is `~/.claude/hooks`.
+CASE_INSENSITIVE_FS = sys.platform in ("darwin", "win32")
+
+
+def _fold(path: str) -> str:
+    return path.casefold() if CASE_INSENSITIVE_FS else path
+
+
 def under(path: str, base: Path) -> bool:
-    real, b = os.path.realpath(path), os.path.realpath(str(base))
+    real, b = _fold(os.path.realpath(path)), _fold(os.path.realpath(str(base)))
     return real == b or real.startswith(b + os.sep)
 
 
@@ -1493,8 +1501,9 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         deny("Groundwork: the owner's staged prompts are written only by Groundwork's prompt hook.")
     if tool in FILE_TOOLS and under(path, gt.receipts_dir()):
         deny("Groundwork: tool receipts are written only by Groundwork (they are the evidence behind replies and PRs).")
-    if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
-                               or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
+    if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks")
+                               or _fold(os.path.realpath(path)) in {_fold(c) for c in config_paths()}
+                               or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", _fold(path))):
         ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", path)
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
         ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).", path)
@@ -1793,7 +1802,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
 
     def matches(name: str, part: str) -> bool:
         # bash's `*` and `?` never match a leading dot (independent review: `cd packages/*` is not `.claude`)
-        return (part.startswith(".") or not name.startswith(".")) and fnmatch.fnmatchcase(name, part)
+        return (part.startswith(".") or not name.startswith(".")) and fnmatch.fnmatchcase(_fold(name), _fold(part))
 
     def names_config(word: str) -> bool:
         if "$" in word or "`" in word:
@@ -1820,7 +1829,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                 p = os.path.normpath(os.path.join(d, w))
                 real = os.path.realpath(p)
                 # the config directory itself (`rm -rf .claude`, `mv .claude x`), or a protected path inside it
-                if real == os.path.realpath(cdir) or real in config_paths() or any(under(p, Path(b)) for b in protected):
+                if _fold(real) == _fold(os.path.realpath(cdir)) or _fold(real) in {_fold(c) for c in config_paths()} or any(under(p, Path(b)) for b in protected):
                     return True
                 # a glob whose folder is the config directory or a protected one (`rm -rf ../*` from plugins/)
                 if any(ch in w for ch in "*?[") and resolves_folder(os.path.dirname(p)):
@@ -1829,7 +1838,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
 
     def resolves_folder(folder: str) -> bool:
         real = os.path.realpath(folder)
-        return real == os.path.realpath(cdir) or any(under(folder, Path(b)) for b in protected)
+        return _fold(real) == _fold(os.path.realpath(cdir)) or any(under(folder, Path(b)) for b in protected)
 
     bodies = heredoc_bodies(cmd)
     assigns = _literal_assignments(segs)
@@ -1842,7 +1851,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     for s in segs:
         argv = unwrap_run(s["argv"]) or s["argv"]
         text = os.path.expandvars(" ".join(s["argv"] + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
-        named = inside or any(m in text for m in markers)
+        named = inside or any(_fold(m) in _fold(text) for m in markers)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])
             raw = words[0] if words else "~"
@@ -1874,7 +1883,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
             if inner:
                 inner_segs = split_segments(inner)
                 if inner_segs is None:
-                    if config_name in inner or any(m in inner for m in markers):
+                    if _fold(config_name) in _fold(inner) or any(_fold(m) in _fold(inner) for m in markers):
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True

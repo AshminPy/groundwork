@@ -25,7 +25,7 @@ TRADEOFFS           A content change that keeps a file's size and mtime is not s
 VALIDATION METHOD   "revision changes with the content" and stale-code cases in `tests/test_evidence_receipts.py`.
 UNCERTAINTY         None material.
 
-DECISION            Claims are read structurally from the reply contract (`output-contract.md`): metadata `validation:` and `evidence:` fields, the `Evidence & references` section, the Technical details `Resource / environment` field. Whether a claim is about a live system comes from the metadata evidence kinds alone; the `Resource / environment` field only names the target a live claim must match, using identifier-shaped tokens (containing a digit, `-`, `_`, `.` or `/`; bare version numbers are skipped). A local value there (a path, a tool version) is never a live claim.
+DECISION            Claims are read structurally from the reply contract (`output-contract.md`): metadata `validation:` and `evidence:` fields, the `Evidence & references` section, the Technical details `Resource / environment` field. Whether a claim is about a live system comes from the metadata evidence kinds alone; the `Resource / environment` field only names the target a live claim must match, using identifier-shaped tokens (containing a digit, `-`, `_`, `.` or `/`; bare version numbers are skipped). A local value there (a path, a tool version) is never a live claim. `runtime` / `environment` are live only when a target is named there; otherwise they claim a local run and need a successful command on the current code.
 EVIDENCE            `parse_metadata` in `hooks/groundwork_telemetry.py`; `EVID_HEAD`, `TECH_HEAD`, `SECTION_END`, `CITATION` in `hooks/groundwork_reply_check.py`.
 WHY                 The contract already asks for these fields, so no new reply format exists. Rejected: matching words such as "verified" or "works" in prose (lexical, easy to miss or trip).
 TRADEOFFS           A reply that claims evidence only in prose, outside the contract fields, is not checked.
@@ -51,6 +51,13 @@ EVIDENCE            Review findings reproduced in `tests/test_evidence_receipts.
 WHY                 Matching receipt command text again would duplicate `verification_match` in the gate and miss `cd repo && cmd`; linking the verification to its own receipt reuses it.
 TRADEOFFS           Receipts written by Bash still need the owner's approval (protected path), not a hard deny, as for the ledger.
 VALIDATION METHOD   `test_review_findings`; the full suite.
+UNCERTAINTY         None.
+
+DECISION            Second review round: on case-insensitive filesystems (macOS, Windows defaults) the gate compares protected paths and config names case-insensitively (`_fold` in `under()`, `check_file` and `_touches_protected`), so `~/.CLAUDE/groundwork/state/RECEIPTS/…` is the receipt store; this also closes the same case gap for the ledger, hooks and settings. `runtime` / `environment` evidence is a live claim only with a named Resource / environment target, else a local run.
+EVIDENCE            Security re-review reproduced the case variant on APFS (same inode, write allowed); code re-review reproduced `evidence: repo, tests, runtime · validation: verified` blocked after a local run. Both now covered in `test_review_findings`.
+WHY                 Case folding errs toward asking or denying; a case-sensitive APFS volume only gets stricter. Groundwork's own metadata example lists `runtime` for local checks.
+TRADEOFFS           On a case-sensitive macOS volume, a distinct `.CLAUDE` folder would also be treated as protected.
+VALIDATION METHOD   `tests/test_evidence_receipts.py`, `tests/test_permission_boundaries.py`; the full suite.
 UNCERTAINTY         None.
 
 ## Architecture checks

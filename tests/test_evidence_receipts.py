@@ -296,6 +296,15 @@ def test_review_findings() -> None:
             out = env.pre(repo, tool, ti)
             check(f"{tool} into the receipt store is denied",
                   ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny", str(out))
+        if gate.CASE_INSENSITIVE_FS:
+            upper = Path(str(env.cfg).replace("claude", "CLAUDE")) / "groundwork" / "state" / "RECEIPTS" / "s1.jsonl"
+            out = env.pre(repo, "Write", {"file_path": str(upper), "content": "{}"})
+            check("a case variant of the receipt store path is denied too",
+                  ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny", str(out))
+            for cmd in (f"echo x >> {upper}", f"rm {upper}"):
+                out = env.pre(repo, "Bash", {"command": cmd})
+                check(f"a case variant in a command asks the owner: {cmd.split()[0]}",
+                      ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") in ("ask", "deny"), str(out))
 
         other = base / "other"
         (other / "src").mkdir(parents=True)
@@ -318,6 +327,11 @@ def test_review_findings() -> None:
 
         env.turn(repo)
         env.post(repo, "Bash", {"command": "python3 -m pytest -q"})
+        for ev in ("repo, tests, runtime", "tests, environment", "runtime"):
+            out = env.stop(repo, reply(ev, "verified"))
+            check(f"a local runtime check, verified, passes: {ev}", out is None, blocked(out))
+        out = env.stop(repo, reply("runtime", "verified", "\n- Resource / environment: project `my-proj-9`"))
+        check("runtime naming a target still needs a live receipt for it", "live system" in blocked(out), blocked(out))
         for value in ("local worktree /private/tmp/x", "Python 3.12 on macOS 15.2", "~/.claude/hooks (local install)"):
             out = env.stop(repo, reply("repo, tests", "verified", f"\n- Resource / environment: {value}"))
             check(f"a local Resource value is not a live claim: {value}", out is None, blocked(out))
