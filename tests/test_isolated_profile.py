@@ -162,9 +162,53 @@ def test_own_statusline_is_kept() -> None:
     finish()
 
 
+def test_installed_rules_point_into_the_profile() -> None:
+    print("dedicated profile: installed rules name the profile's own files")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.run("install.sh")
+        rules = {f.name: f.read_text() for f in (p.cfg / "rules" / "groundwork").glob("*.md")}
+        stray = sorted(n for n, text in rules.items() if "~/.claude" in text)
+        check("no installed rule names ~/.claude", rules != {} and stray == [], stray)
+        check("the router names the profile's playbooks",
+              f"{p.cfg}/groundwork/playbooks/<category>.md" in rules.get("task-routing.md", ""))
+        del p.env["CLAUDE_CONFIG_DIR"]
+        p.run("install.sh")
+        check("the default profile's rules are copied unchanged",
+              (p.default / "rules" / "groundwork" / "task-routing.md").read_bytes()
+              == (REPO_ROOT / "rules" / "task-routing.md").read_bytes())
+    finish()
+
+
+def make_backup(root: Path, source: Path, marker: str) -> None:
+    """A backup as setup.sh writes it, taken before version 1.0.0 was installed."""
+    backup = root / "groundwork-20260101-000000"
+    (backup / "claude").mkdir(parents=True)
+    (backup / "claude" / "marker").write_text(marker)
+    (backup / "BACKUP-INFO.txt").write_text(f"source={source}\nexisted=yes\ngroundwork_version_before=1.0.0\n")
+
+
+def test_rollback_by_version_uses_the_profiles_backups() -> None:
+    print("dedicated profile: rollback --version restores this profile's backup")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.run("install.sh")
+        make_backup(p.home / ".claude-backups", p.default, "default")
+        make_backup(Path(f"{p.cfg}-backups"), p.cfg, "profile")
+        default_before = sorted(str(f) for f in p.default.rglob("*"))
+        r = subprocess.run([sys.executable, str(p.cfg / "groundwork" / "bin" / "groundwork_update.py"),
+                            "rollback", "--version", "1.0.0"], capture_output=True, text=True, env=p.env, timeout=300)
+        check("rollback exits 0", r.returncode == 0, r.stdout[-800:] + r.stderr[-800:])
+        marker = p.cfg / "marker"
+        check("the profile's own backup is restored", marker.is_file() and marker.read_text() == "profile")
+        check("the default profile is untouched", sorted(str(f) for f in p.default.rglob("*")) == default_before)
+    finish()
+
+
 if __name__ == "__main__":
     for t in (test_dedicated_profile_runs_only_its_own_files, test_statusline_from_an_earlier_install,
-              test_own_statusline_is_kept):
+              test_own_statusline_is_kept, test_installed_rules_point_into_the_profile,
+              test_rollback_by_version_uses_the_profiles_backups):
         try:
             t()
         except AssertionError:

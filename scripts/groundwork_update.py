@@ -74,7 +74,19 @@ VERSION_PATH = CLAUDE_DIR / "groundwork" / "VERSION"
 INSTALLED_SETUP_SH = CLAUDE_DIR / "groundwork" / "bin" / "setup.sh"
 SETTINGS_JSON = CLAUDE_DIR / "settings.json"
 REPORT_JSON = CLAUDE_DIR / "groundwork" / "report.json"
-BACKUP_ROOT = Path(os.environ.get("GROUNDWORK_BACKUP_DIR") or (Path.home() / ".claude-backups"))
+
+
+def _backup_root() -> Path:
+    """Where setup.sh writes backups: another config directory keeps its own beside itself."""
+    explicit = os.environ.get("GROUNDWORK_BACKUP_DIR")
+    if explicit:
+        return Path(explicit)
+    if os.path.realpath(CLAUDE_DIR) != os.path.realpath(Path.home() / ".claude"):
+        return Path(f"{os.environ['CLAUDE_CONFIG_DIR']}-backups")
+    return Path.home() / ".claude-backups"
+
+
+BACKUP_ROOT = _backup_root()
 
 
 def _read_version() -> Optional[str]:

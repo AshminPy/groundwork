@@ -111,6 +111,16 @@ echo "-- Installing Groundwork rules and hooks --"
 python3 "$HERE/scripts/migrate_legacy_rules.py" "$CLAUDE_DIR"
 mkdir -p "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/groundwork/playbooks"
 cp "$HERE"/rules/*.md "$CLAUDE_DIR/rules/groundwork/"
+# The rules name their files under ~/.claude/; another config directory's copies name its own.
+if [ "$GW_ISOLATED" = 1 ]; then
+  python3 - "$CLAUDE_DIR" <<'PYEOF'
+import os, sys
+from pathlib import Path
+cfg = os.path.abspath(sys.argv[1])
+for rule in Path(cfg, "rules", "groundwork").glob("*.md"):
+    rule.write_text(rule.read_text(encoding="utf-8").replace("~/.claude/", cfg + "/"), encoding="utf-8")
+PYEOF
+fi
 cp "$HERE"/hooks/*.py "$CLAUDE_DIR/hooks/"
 # Task playbooks are read on demand by rules/task-routing.md; they live outside rules/ so
 # Claude Code never auto-loads them (see docs/ARCHITECTURE.md "Task routing").
@@ -151,9 +161,9 @@ cp "$HERE/scripts/groundwork_report.py" "$CLAUDE_DIR/groundwork/bin/groundwork_r
 chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_report.py"
 SCHED=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('schedule','weekly'))" "$CLAUDE_DIR/groundwork/report.json" 2>/dev/null || echo weekly)
 if [ "$(uname -s)" = "Darwin" ]; then
-  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED via launchd (change: python3 ~/.claude/groundwork/bin/groundwork_report.py schedule <disabled|daily|weekly|monthly|yearly>)"
+  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED via launchd (change: python3 $CLAUDE_DIR/groundwork/bin/groundwork_report.py schedule <disabled|daily|weekly|monthly|yearly>)"
 else
-  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED recorded, but automatic runs need macOS launchd — on this OS run 'python3 ~/.claude/groundwork/bin/groundwork_report.py generate --snapshot' manually or from cron"
+  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED recorded, but automatic runs need macOS launchd — on this OS run 'python3 $CLAUDE_DIR/groundwork/bin/groundwork_report.py generate --snapshot' manually or from cron"
 fi
 # Capability configuration and Routines (Groundwork 2.1) — installed unconditionally, dormant
 # until a config.json exists (setup.sh's optional capability-selection flow writes one; without
