@@ -81,6 +81,13 @@ TRADEOFFS           A live-shaped command run in a repository (e.g. `curl` in a 
 VALIDATION METHOD   `terraform validate` and `helm lint` keep the revision and complete a MATERIAL verification (`tests/test_evidence_receipts.py`).
 UNCERTAINTY         Which subcommands reach a remote system is not modelled; live targets stay program-based.
 
+DECISION            Outside a repository, a verified code claim still needs a fresh successful tool result this turn or within the live window (a command for `tests`/`runtime`), since there is no revision to compare.
+EVIDENCE            Security review of b79adc1 (1 MUST FIX): with the session cwd not a repository, `tests` / `repo` claims passed with a failed run or an empty store.
+WHY                 Design decision (3) judges every verified claim; a session started in a folder of clones is common.
+TRADEOFFS           Such a claim is backed by any fresh command, not one tied to code it cannot identify.
+VALIDATION METHOD   The three "outside a repository" checks in `tests/test_evidence_receipts.py`.
+UNCERTAINTY         None beyond the documented local-run trade-off.
+
 ## Architecture checks
 
 - Likely to change: the live-command and identity-flag sets, the evidence-type words (module constants).

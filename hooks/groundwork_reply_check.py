@@ -332,6 +332,12 @@ def receipt_problems(text: str, data: dict, used_tools: bool) -> list:
             if unmatched:
                 problems.append("it names " + ", ".join(f"`{n}`" for n in unmatched) + " under Resource / environment, "
                                 "but no fresh successful tool result acted on that target")
+    if claims["code"] and not root:  # outside a repository: no revision to compare, but something must have run
+        needed = [r for r in ok if fresh(r) and (not claims["tests"] or r.get("tool") in ("Bash", "Monitor"))]
+        if not needed:
+            what = "command (test, build or check)" if claims["tests"] else "tool result"
+            problems.append(f"it states verified conclusions about code, but no successful {what} ran this turn or in "
+                            f"the last {window // 60} minutes")
     if not claims["code"] and not claims["live"] and not any(fresh(r) for r in ok):
         problems.append("it claims verified evidence, but no successful tool result backs it this turn or in the last "
                         f"{window // 60} minutes")

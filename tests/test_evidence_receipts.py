@@ -254,6 +254,18 @@ def test_live_enforcement() -> None:
             check(f"file tools are denied on {target.parent.name}/", decision(out) == "deny", str(out))
         out = env.pre(repo, "Write", {"file_path": str(env.cfg / "groundwork" / "config.json"), "content": "{}"})
         check("file tools ask before changing Groundwork's config", decision(out) == "ask", str(out))
+        plain = base / "plain"
+        plain.mkdir()
+        env.turn(plain, session="s9")
+        check("outside a repository, verified tests with nothing run are blocked",
+              blocked(env.stop(plain, reply("repo, tests", "verified"), session="s9")) != "")
+        env.post(plain, "Bash", {"command": "python3 -m pytest -q"}, session="s9", failed=True)
+        check("outside a repository, a failed test run does not back verified tests",
+              blocked(env.stop(plain, reply("tests", "verified"), session="s9")) != "")
+        env.post(plain, "Bash", {"command": "python3 -m pytest -q"}, session="s9")
+        check("outside a repository, a successful test run backs verified tests",
+              env.stop(plain, reply("tests", "verified"), session="s9") is None,
+              blocked(env.stop(plain, reply("tests", "verified"), session="s9")))
         for cmd in ("terraform validate", "helm lint charts/x", "docker build -t x .", "cd . && terraform fmt -check"):
             built = gate.build_receipt({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(repo),
                                         "hook_event_name": "PostToolUse", "session_id": "s1"})
