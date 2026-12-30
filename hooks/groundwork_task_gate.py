@@ -1940,6 +1940,28 @@ def time_budget(seconds: float):
         signal.signal(signal.SIGALRM, old)
 
 
+def selected_key(cmd: str) -> str | None:
+    """The key of a `groundwork task select KEY` command (the task CLI's own form too), else None."""
+    segs = split_segments(cmd)
+    if not segs or len(segs) != 1:
+        return None
+    argv = list(segs[0]["argv"])
+    if not _task_cli(argv):
+        return None
+    rest = argv[2:]
+    return rest[1] if len(rest) == 2 and rest[0] == "select" and gt.KEY_SAFE.match(rest[1]) else None
+
+
+def select_for_session(cmd: str, cwd: str, session_id: str) -> str:
+    key = selected_key(cmd)
+    root = gt.repo_root(cwd) if key and session_id else None
+    task = gt.load_task(root, key) if root else None
+    if not task or not gt.is_open(task):
+        return ""
+    gt.select_task(root, key, session_id)
+    return f"[Groundwork] {key} is now this session's active task; new instructions and the reload follow it."
+
+
 def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
     """Before the session's first change in a repository (a file tool on a path in it, or a state-changing
     command run in it), bind the session to a task, recording a keyless GW-n when none is bound. Reads and pure
@@ -1978,7 +2000,11 @@ def on_pre(data: dict) -> None:
     bound = ""
     try:
         with time_budget(BIND_BUDGET_S):
-            bound = bind_before_change(tool, ti, cwd, str(data.get("session_id") or ""))
+            sid = str(data.get("session_id") or "")
+            if tool in COMMAND_TOOLS and isinstance(ti.get("command"), str) and selected_key(ti["command"]):
+                bound = select_for_session(ti["command"], cwd, sid)
+            else:
+                bound = bind_before_change(tool, ti, cwd, sid)
     except BindBudget:
         print("Groundwork task gate: task binding ran over its time budget; this call was not bound", file=sys.stderr)
     except Exception as exc:  # binding is bookkeeping: it never decides a call

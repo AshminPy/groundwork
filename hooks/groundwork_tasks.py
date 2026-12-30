@@ -465,23 +465,28 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
         primary = next((k for k in new if work_key(text, k)), None) or next(iter(opened), None) or \
             next((k for k in closed if work_key(text, k)), None) or next(iter(new), None) or cls["keys"][0]
     current = load_task(root, primary) if primary else None
+    # An open ticket the prompt only mentions ("the same way as in COR-5") is not the work: the prompt is routed as
+    # keyless work, so it neither selects nor escalates that ticket.
+    mention = bool(is_task and current and is_open(current) and not names_work(text, current["key"]))
+    if mention:
+        primary, current = None, None
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         res = _escalate(root, current, cls, text)
-        if continues(root, text, current["key"], session_id):
-            select_task(root, current["key"], session_id)
+        select_task(root, current["key"], session_id)
         return res
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text)
     if not is_task or (current and not reopen):
-        if is_task and current and is_open(current) and continues(root, text, current["key"], session_id):
-            select_task(root, current["key"], session_id)
+        if is_task and current and is_open(current):
+            select_task(root, current["key"], session_id)  # the prompt names this open ticket as the work
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
-    if cls["tier"] == STANDARD and not cls["keys"]:
-        return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
-    if not cls["keys"]:
+    if cls["tier"] == STANDARD and (mention or not cls["keys"]):
+        # untracked STANDARD work stays lightweight; a ticket key that names the work is what asks for tracking
+        return {"action": "existing", "tasks": existing, "root": root} if existing else None
+    if mention or not cls["keys"]:
         # Keyless MATERIAL work in a session already bound to its keyless STANDARD task is that task, escalated.
         # A keyless prompt while a MATERIAL task is open is almost always more of that task (an answer, a revision),
         # so escalation applies only when no MATERIAL task is open: one piece of work never becomes two.
@@ -869,10 +874,15 @@ def bound_task(root: str, session_id: str) -> dict | None:
     return max(found, key=lambda t: float(t.get("created_at") or 0))
 
 
-def continues(root: str, text: str, key: str, session_id: str) -> bool:
-    """The prompt continues open ticket `key` for this session: the key names the work, or the session has no task
-    yet. A mention elsewhere ("the same way as in COR-5") never moves a session off its task."""
-    return work_key(text, key) or bound_task(root, session_id) is None
+CONTINUE_RE = r"\b(?:continue(?:\s+(?:with|on))?|resume|back\s+to|switch(?:\s+back)?\s+to|work(?:ing)?\s+on)\s+" \
+              r"(?:(?:the\s+)?(?:ticket|task|issue)\s+)?"
+
+
+def names_work(text: str, key: str) -> bool:
+    """Explicit work intent for open ticket `key`: the key starts the prompt or heads a clause, or follows continue,
+    resume, back to, switch to or work on. Anywhere else it is a mention, which never selects or escalates it."""
+    return work_key(text, key) or bool(re.search(CONTINUE_RE + re.escape(key) + r"(?![A-Za-z0-9_-])", text or "",
+                                                 re.IGNORECASE))
 
 
 def select_task(root: str, key: str, session_id: str) -> None:
@@ -1525,6 +1535,9 @@ def main(argv=None) -> int:
     for flag, dest in (("--constraint", "constraints"), ("--decision", "decisions"), ("--rejected", "rejected"),
                        ("--progress", "progress")):
         s.add_argument(flag, dest=dest, action="append", default=[], metavar="TEXT", help="add one (repeatable)")
+    s = sub.add_parser("select", help="make an open task this session's active task (recorded by the PreToolUse "
+                                      "hook, which knows the session)")
+    s.add_argument("key")
     s = sub.add_parser("fingerprint", help="the content fingerprint and HEAD commit a reviewer reports as 'Reviewed:'")
     s.add_argument("--commit", metavar="REV", help="the fingerprint of a commit's content instead of the working tree")
     a = p.parse_args(argv)
@@ -1595,6 +1608,11 @@ def main(argv=None) -> int:
     if a.cmd == "note":
         ok = add_note(root, key, " ".join(a.text)) is not None
         msg = f"{key}: note recorded (not a task; nothing was changed)" if ok else f"no task {key} in this repository's ledger"
+    elif a.cmd == "select":
+        t = load_task(root, key)
+        ok = bool(t and is_open(t))
+        msg = (f"{key}: this session's active task when run in Claude Code (its PreToolUse hook records the "
+               f"selection); outside a session nothing changes") if ok else f"no open task {key} in this repository's ledger"
     elif a.cmd == "update":
         ok, msg = update_fields(root, key, goal=a.goal, next_step=a.next_step,
                                 **{f: getattr(a, f) for f in LIST_FIELDS})

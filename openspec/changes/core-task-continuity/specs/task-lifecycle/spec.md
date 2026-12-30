@@ -50,7 +50,11 @@ On SessionStart with source `compact` or `resume`, the hook SHALL inject the ses
 
 #### Scenario: A mention of another ticket
 - **WHEN** a bound session's prompt mentions another open ticket without naming it as the work
-- **THEN** the session stays on its own task and is not bound to the other ticket
+- **THEN** the session stays on its own task, is not bound to the other ticket, and the other ticket is not escalated
+
+#### Scenario: Explicit switch
+- **WHEN** a session working on COR-2 says "continue COR-1", or runs `groundwork task select COR-1`
+- **THEN** COR-1 becomes its active task: new instructions and the reload follow it
 
 #### Scenario: New session continuing an open ticket
 - **WHEN** a new session's prompt names an open ticket and then changes a file

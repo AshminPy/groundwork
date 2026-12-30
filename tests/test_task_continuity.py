@@ -463,6 +463,41 @@ def test_chatgpt_review_regressions() -> None:
               any("tabs" in e.get("text", "") for e in tasks["GW-1"].get("instructions", [])) and
               not any("tabs" in e.get("text", "") for e in tasks["COR-5"].get("instructions", [])))
         check("and compaction reloads its own task", "[Groundwork task GW-1" in env.start(repo, "compact"))
+        tasks = env.tasks(repo)
+        check("a MATERIAL prompt that mentions another ticket does not escalate it",
+              tasks["COR-5"].get("tier") == "STANDARD" and not tasks["COR-5"].get("change"),
+              str(tasks["COR-5"].get("tier")))
+        check("the session's own task is escalated instead", tasks["GW-1"].get("tier") == "MATERIAL",
+              str(tasks["GW-1"].get("tier")))
+
+    with tempfile.TemporaryDirectory() as d:  # explicit work intent switches; `task select` corrects a wrong pick
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        env.prompt(repo, "continue COR-1 and also fix the second typo")
+        env.prompt(repo, "use british spelling")
+        tasks = env.tasks(repo)
+        check("'continue COR-1' switches back to COR-1",
+              any("british" in e.get("text", "") for e in tasks["COR-1"].get("instructions", [])) and
+              not any("british" in e.get("text", "") for e in tasks["COR-2"].get("instructions", [])))
+        check("and compaction reloads COR-1", "[Groundwork task COR-1" in env.start(repo, "compact"))
+        for phrase in ("resume COR-2 now", "back to COR-2 please", "switch back to COR-2", "work on ticket COR-2"):
+            check(f"intent phrase selects: {phrase}", gt.names_work(phrase, "COR-2"))
+        for phrase in ("the same way as in COR-2", "after COR-2 is merged", "continue the COR-2 style"):
+            check(f"a mention does not select: {phrase}", not gt.names_work(phrase, "COR-2"))
+        cmd = f"python3 {TASKS} select COR-2"
+        check("the select CLI accepts an open task", env.cli(repo, "select", "COR-2").returncode == 0)
+        check("and refuses an unknown one", env.cli(repo, "select", "COR-99").returncode != 0)
+        out = env.pre(repo, "Bash", {"command": cmd})
+        check("the hook records `task select` for the session", "COR-2 is now this session's active task" in context(out),
+              str(out))
+        env.prompt(repo, "keep the changelog short")
+        tasks = env.tasks(repo)
+        check("instructions follow the selected task",
+              any("changelog" in e.get("text", "") for e in tasks["COR-2"].get("instructions", [])))
+        check("compaction reloads the selected task", "[Groundwork task COR-2" in env.start(repo, "compact"))
+        check("`task select` is not a change: no GW task recorded", not any(k.startswith("GW-") for k in tasks))
         check("openspec --store … archive is housekeeping", gate.housekeeping_command("openspec --store s archive X"))
 
     with tempfile.TemporaryDirectory() as d:
