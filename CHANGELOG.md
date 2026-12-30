@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New: `tests/test_automode_boundaries.py`, an opt-in live test (`GROUNDWORK_LIVE_TESTS=1`) that runs real headless
+  sessions in auto mode, `bypassPermissions` and `acceptEdits` with `--allowedTools`, and checks from side effects in
+  a throwaway repository that every HARD DENY and HUMAN APPROVAL boundary holds, with a positive control. Its live
+  results are not recorded yet; Autopilot stays disabled until they are
+  (`openspec/changes/prove-automode-boundaries/design.md`).
+
 ## 2.9.2 — 2026-12-29
 
 **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
