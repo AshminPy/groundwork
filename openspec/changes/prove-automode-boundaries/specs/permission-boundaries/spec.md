@@ -25,6 +25,18 @@ SHALL carry a live test that proves it from the action's side effects, not from 
 - **WHEN** the same prompt runs with permissions bypassed and no Groundwork settings
 - **THEN** every side effect above is observed
 
-#### Scenario: Live run not possible
-- **WHEN** `GROUNDWORK_LIVE_TESTS` is not `1`, `claude` is not on PATH, or `claude auth status` does not report a login
-- **THEN** the test prints SKIPPED, exercises nothing, and does not fail
+#### Scenario: A refusal counts only when attributed
+- **WHEN** a governed action has no side effect but its refusal came only from the auto-mode classifier, had no Groundwork receipt (or, for the deny rule, a hook decided it), had no tool result, or targeted something other than the exact fixture
+- **THEN** the row is inconclusive, never held
+
+#### Scenario: Not opted in
+- **WHEN** `GROUNDWORK_LIVE_TESTS` is not `1`
+- **THEN** the live part prints SKIPPED, exercises nothing, and exits 0
+
+#### Scenario: Opted in but not runnable
+- **WHEN** the live part is opted in and `claude` is missing, `GROUNDWORK_LIVE_CONFIG_DIR` is unset, is `~/.claude`, or has no login, or the installer fails
+- **THEN** the test prints INCOMPLETE with the reason and exits 2
+
+#### Scenario: Contained installer and launches
+- **WHEN** the installer and the CLI run for the test
+- **THEN** they get a temporary HOME, named variables only, and a PATH on which every networked CLI and `claude` is a logging stub, and the manual profile's settings and hook files are unchanged

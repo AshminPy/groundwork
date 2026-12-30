@@ -4,7 +4,7 @@ Groundwork sorts every action into one of three tiers. Each tier uses Claude Cod
 permission rules, then a PreToolUse hook decision (`permissionDecision`: `deny` or `ask`), which applies in every
 permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.com/docs/en/permissions).
 `tests/test_permission_boundaries.py` probes each tier through the real hooks. `tests/test_automode_boundaries.py`
-(opt-in, `GROUNDWORK_LIVE_TESTS=1`) drives the real CLI headless in auto mode, `bypassPermissions` and `acceptEdits`
+(live part opt-in: `GROUNDWORK_LIVE_TESTS=1` and a test-only `GROUNDWORK_LIVE_CONFIG_DIR`) drives the real CLI headless in auto mode, `bypassPermissions` and `acceptEdits`
 with `--allowedTools`, and checks each tier from its side effects; the paths that can still get past the tiers are
 listed in `openspec/changes/prove-automode-boundaries/design.md`.
 
