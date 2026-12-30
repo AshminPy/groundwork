@@ -25,7 +25,7 @@ TRADEOFFS           A content change that keeps a file's size and mtime is not s
 VALIDATION METHOD   "revision changes with the content" and stale-code cases in `tests/test_evidence_receipts.py`.
 UNCERTAINTY         None material.
 
-DECISION            Claims are read structurally from the reply contract (`output-contract.md`): metadata `validation:` and `evidence:` fields, the `Evidence & references` section, the Technical details `Resource / environment` field. Identity matching uses only identifier-shaped tokens (containing a digit, `-`, `_`, `.` or `/`).
+DECISION            Claims are read structurally from the reply contract (`output-contract.md`): metadata `validation:` and `evidence:` fields, the `Evidence & references` section, the Technical details `Resource / environment` field. Whether a claim is about a live system comes from the metadata evidence kinds alone; the `Resource / environment` field only names the target a live claim must match, using identifier-shaped tokens (containing a digit, `-`, `_`, `.` or `/`; bare version numbers are skipped). A local value there (a path, a tool version) is never a live claim.
 EVIDENCE            `parse_metadata` in `hooks/groundwork_telemetry.py`; `EVID_HEAD`, `TECH_HEAD`, `SECTION_END`, `CITATION` in `hooks/groundwork_reply_check.py`.
 WHY                 The contract already asks for these fields, so no new reply format exists. Rejected: matching words such as "verified" or "works" in prose (lexical, easy to miss or trip).
 TRADEOFFS           A reply that claims evidence only in prose, outside the contract fields, is not checked.
@@ -46,12 +46,19 @@ TRADEOFFS           Deleting the session's receipt file skips the PR rule; the G
 VALIDATION METHOD   Protected-transition cases in `tests/test_evidence_receipts.py`.
 UNCERTAINTY         None.
 
+DECISION            Review fixes (independent code and security review of the first version): (1) file tools may not write the receipt store (`check_file`), as for the ledger; (2) a command's receipt belongs to the directory a literal `cd DIR` / `pushd DIR` prefix moves it to; (3) a session with no receipt store while tools ran is not judged at Stop (receipts off or unreadable), but a verified claim with no tools at all is; (4) each recorded verification carries the receipt of the tool call it was read from, and MATERIAL completion needs that receipt to be successful on the current code, so the gate's existing command matcher decides which run counts and no cap evicts it; the task keeps command receipts only.
+EVIDENCE            Review findings reproduced in `tests/test_evidence_receipts.py` `test_review_findings` (12 of its checks fail on the first version, all pass now).
+WHY                 Matching receipt command text again would duplicate `verification_match` in the gate and miss `cd repo && cmd`; linking the verification to its own receipt reuses it.
+TRADEOFFS           Receipts written by Bash still need the owner's approval (protected path), not a hard deny, as for the ledger.
+VALIDATION METHOD   `test_review_findings`; the full suite.
+UNCERTAINTY         None.
+
 ## Architecture checks
 
 - Likely to change: the live-command and identity-flag sets, the evidence-type words (module constants).
-- Dependency failure: unreadable receipts or git → the Stop check and the PR rule fail open; completion still applies the existing evidence rules.
+- Dependency failure: unreadable receipts or git → the Stop check (when tools ran) and the PR rule fail open; completion still applies the existing evidence rules.
 - Operator view: the session store `$CLAUDE_CONFIG_DIR/groundwork/state/receipts/<session>.jsonl`; receipts on the task in `groundwork task show`'s record.
-- Security boundary: receipts hold the command line (clipped to 300 characters) and target identity, never tool output; the store is owner-only (0600 in a 0700 directory). Receipts are written only by the hook.
+- Security boundary: receipts hold the command line (clipped to 300 characters) and target identity, never tool output; the store is owner-only (0600 in a 0700 directory). Receipts are written only by the hook: file tools are denied the store, and a Bash write there asks the owner.
 - Rollback: revert the commit; receipts files are ignored by older code.
 - Scale and cost: one append per tool call; the fingerprint is cached; the store rotates at about 300 receipts and expires after 8 days.
 

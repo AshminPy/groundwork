@@ -12,7 +12,7 @@ The PostToolUse hook SHALL save a receipt for every tool result except bookkeepi
 - **THEN** its receipt is a live target whose identity names `project=my-proj-1`
 
 ### Requirement: Verified replies are backed by receipts
-At Stop, when the final reply declares `validation: verified`, or (in a turn that used tools) cites evidence in an `Evidence & references` section, the hook SHALL check the claims against the session's receipts and block once with the reason when one is not backed. Code claims (metadata evidence `repo`, `code`, `tests`, … or a cited repository file) SHALL need a successful receipt at the current content fingerprint, and a command receipt when tests are claimed. Live claims (metadata evidence `runtime`, `cloud`, `cluster`, `logs`, … or a `Resource / environment` field) SHALL need a successful live receipt from this turn or within the configured freshness window, naming each identifier listed. A reply with `validation: partial` or `not verified` SHALL pass. A reply with no tools and no `validation: verified` SHALL pass untouched. No keyword in the reply prose is matched.
+At Stop, when the final reply declares `validation: verified`, or (in a turn that used tools) cites evidence in an `Evidence & references` section, the hook SHALL check the claims against the session's receipts and block once with the reason when one is not backed. Code claims (metadata evidence `repo`, `code`, `tests`, … or a cited repository file) SHALL need a successful receipt at the current content fingerprint, and a command receipt when tests are claimed. Live claims (metadata evidence `runtime`, `cloud`, `cluster`, `logs`, … ; a `Resource / environment` field names the target and never makes a claim live by itself) SHALL need a successful live receipt from this turn or within the configured freshness window, naming each identifier listed. A reply with `validation: partial` or `not verified` SHALL pass. A reply with no tools and no `validation: verified` SHALL pass untouched. No keyword in the reply prose is matched.
 
 #### Scenario: Stale code evidence
 - **WHEN** the tests passed, a file then changed, and the reply declares `validation: verified` with evidence `tests`
@@ -27,7 +27,7 @@ At Stop, when the final reply declares `validation: verified`, or (in a turn tha
 - **THEN** nothing is checked and Claude is never asked to call tools
 
 ### Requirement: Protected transitions need receipts
-`groundwork task complete` SHALL refuse a task recorded with receipts unless each declared verification (MATERIAL) or at least one command (STANDARD) succeeded at the current fingerprint. A non-draft `gh pr create`, or `gh pr edit` of the description, after its review gate, and `gh pr ready` SHALL be denied when the session has receipts but none from a successful command at the published commit's fingerprint.
+`groundwork task complete` SHALL refuse a task recorded with receipts unless each declared verification (MATERIAL), through the receipt of the tool call it was recorded from, or at least one command (STANDARD) succeeded at the current fingerprint. A non-draft `gh pr create`, or `gh pr edit` of the description, after its review gate, and `gh pr ready` SHALL be denied when the session has receipts but none from a successful command at the published commit's fingerprint.
 
 #### Scenario: File write only
 - **WHEN** a STANDARD task's only receipt is a file write

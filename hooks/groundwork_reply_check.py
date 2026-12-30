@@ -251,7 +251,8 @@ def identities(text: str) -> list:
     for m in RESOURCE_LINE.finditer(_section(text, TECH_HEAD)):
         for tok in IDENTITY.findall(m.group(1).strip("`*")):
             tok = tok.strip(".:,;`")
-            if re.search(r"[\d_./-]", tok) and tok.lower() not in ("n/a", "n.a.") and tok not in found:
+            if re.search(r"[\d_./-]", tok) and not re.fullmatch(r"v?\d+(?:\.\d+)*", tok) \
+                    and tok.lower() not in ("n/a", "n.a.") and tok not in found:
                 found.append(tok)
     return found[:10]
 
@@ -285,7 +286,7 @@ def evidence_claims(text: str, cwd: str, used_tools: bool) -> dict | None:
     names = identities(text)
     tests = bool(types & TEST_TYPES)
     return {"verified": verified, "tests": tests, "code": tests or bool(types & CODE_TYPES) or cites_repository(text, cwd),
-            "live": bool(types & LIVE_TYPES) or bool(names), "identities": names}
+            "live": bool(types & LIVE_TYPES), "identities": names}
 
 
 def receipt_problems(text: str, data: dict, used_tools: bool) -> list:
@@ -297,7 +298,11 @@ def receipt_problems(text: str, data: dict, used_tools: bool) -> list:
     if not claims:
         return []
     session = str(data.get("session_id") or "")
-    receipts = (gt.load_receipts(session) or []) if session else []
+    receipts = gt.load_receipts(session) if session else None
+    if receipts is None:
+        if used_tools:
+            return []  # tools ran but nothing was recorded (receipts switched off or unreadable): not judged
+        receipts = []
     turn, window, now = gt.turn_started(session), gt.live_fresh_seconds(), gt.now()
 
     def fresh(r: dict) -> bool:

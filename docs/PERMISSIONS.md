@@ -22,7 +22,8 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
   `gh pr new` is the same command, and `gh pr edit` that sets the description (`-b`, `--body`, `-F`, `--body-file`)
   is checked the same way, because the description carries the recorded review. Each of these, and `gh pr ready`,
   is also denied when the session has tool receipts but none from a command that succeeded on the published
-  commit's content (`pr_receipt_problem`). A draft PR may open before the
+  commit's content (`pr_receipt_problem`); for a description edit that commit is HEAD. File tools may
+  not write the receipt store (`~/.claude/groundwork/state/receipts/`), as for the task ledger. A draft PR may open before the
   review, and `gh pr ready` has no local review check; the GitHub `review-check` workflow checks every PR update,
   including `ready_for_review`.
 

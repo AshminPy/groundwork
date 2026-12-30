@@ -99,7 +99,15 @@ class Env:
         p = self.cfg / "groundwork" / "state" / "receipts" / f"{session}.jsonl"
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
 
+    def store(self, session: str = "s1") -> Path:
+        """An existing (empty) receipt store: receipts are being recorded for this session."""
+        p = self.cfg / "groundwork" / "state" / "receipts" / f"{session}.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.touch(mode=0o600)
+        return p
+
     def turn(self, repo: Path, session: str = "s1"):
+        self.store(session)
         self.run(REPLY, {"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": session,
                          "prompt": "check it"})
 
@@ -276,8 +284,108 @@ def test_protected_transitions() -> None:
     finish()
 
 
+def test_review_findings() -> None:
+    print("receipts are Groundwork's own, follow `cd`, back verifications; local Resource values are not live")
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        store = env.store()
+        for tool, ti in (("Write", {"file_path": str(store), "content": "{}"}),
+                         ("Edit", {"file_path": str(store), "old_string": "", "new_string": "{}"}),
+                         ("Write", {"file_path": str(store.parent / "fp-x.json"), "content": "{}"})):
+            out = env.pre(repo, tool, ti)
+            check(f"{tool} into the receipt store is denied",
+                  ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny", str(out))
+
+        other = base / "other"
+        (other / "src").mkdir(parents=True)
+        git(other, "init", "-q", "-b", "main")
+        (other / "src" / "o.py").write_text("o = 1\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "o")
+        env.post(repo, "Bash", {"command": f"cd {other} && python3 -c pass"})
+        r = env.receipts()[-1]
+        check("a `cd DIR &&` command's receipt belongs to DIR", os.path.realpath(r["target"]["id"]) ==
+              os.path.realpath(str(other)), str(r["target"]))
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            gate._SESSION_ID = "s1"
+            check("so a pull request from DIR is backed", gate.pr_receipt_problem(str(other), "HEAD") is None)
+            check("and the session's own repository is not", gate.pr_receipt_problem(str(repo), "HEAD") is not None)
+        finally:
+            gate._SESSION_ID = ""
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+        env.turn(repo)
+        env.post(repo, "Bash", {"command": "python3 -m pytest -q"})
+        for value in ("local worktree /private/tmp/x", "Python 3.12 on macOS 15.2", "~/.claude/hooks (local install)"):
+            out = env.stop(repo, reply("repo, tests", "verified", f"\n- Resource / environment: {value}"))
+            check(f"a local Resource value is not a live claim: {value}", out is None, blocked(out))
+
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.run(REPLY, {"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": "s1", "prompt": "x"})
+        check("no receipt store while tools ran: not judged",
+              env.stop(repo, reply("repo, tests", "verified")) is None)
+        check("no receipt store and no tools, yet verified: blocked",
+              "no successful command" in blocked(env.stop(repo, reply("repo, tests", "verified"), tools=())))
+
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.pre(repo, "Bash", {"command": "touch b.txt"})
+        (repo / "b.txt").write_text("")
+        env.post(repo, "Bash", {"command": "python3 -m pytest -q"})
+        for _ in range(3):
+            env.post(repo, "Read", {"file_path": str(repo / "src" / "app.py")})
+        records = list((env.cfg / "groundwork" / "tasks").glob("*/GW-1.json"))
+        on_task = json.loads(records[0].read_text())["evidence"].get("receipts", [])
+        check("the task keeps command receipts only, so reads never push them out",
+              [r["tool"] for r in on_task] == ["Bash"], str([r["tool"] for r in on_task]))
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            root = gt.repo_root(str(repo))
+            task = gt.load_task(root, "GW-1")
+            fp = gt.fingerprint(root, task)
+            cmd = "python3 -m pytest -q"
+            task.update({"tier": gt.MATERIAL, "change": "x"})
+            plan = {"verify": [cmd]}
+
+            def runs(*vs):
+                task["evidence"]["verifications"] = list(vs)
+                return gt.receipt_completion_problems(root, task, plan)
+            check("a passed verification carrying its successful receipt on this code is backed",
+                  runs({"cmd": cmd, "ok": True, "fp": fp, "receipt": {"status": "ok", "fp": fp}}) == [])
+            check("a passed verification without a receipt is not",
+                  runs({"cmd": cmd, "ok": True, "fp": fp}) != [])
+            check("nor one whose receipt is for other code",
+                  runs({"cmd": cmd, "ok": True, "fp": fp, "receipt": {"status": "ok", "fp": "other"}}) != [])
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            root = gt.repo_root(str(repo))
+            gt.save_task(root, {"key": "COR-1", "tier": gt.MATERIAL, "state": gt.OPEN, "evidence": {}})
+            data = {"hook_event_name": "PostToolUse", "cwd": str(repo), "session_id": "s1", "tool_name": "Bash",
+                    "tool_input": {"command": f"cd {repo} && python3 -m pytest -q"}, "tool_response": {"stdout": ""}}
+            receipt = gate.record_receipt(data)
+            gt.record_verification(root, "COR-1", "python3 -m pytest -q", True, receipt=receipt)
+            v = gt.load_task(root, "COR-1")["evidence"]["verifications"][-1]
+            check("a verification recorded from a chained command carries that call's receipt",
+                  v.get("receipt", {}).get("status") == "ok" and v["receipt"]["fp"] == v["fp"], str(v))
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+    finish()
+
+
 if __name__ == "__main__":
-    for fn in (test_receipts_recorded, test_stop_enforcement, test_live_enforcement, test_protected_transitions):
+    for fn in (test_receipts_recorded, test_stop_enforcement, test_live_enforcement, test_protected_transitions,
+               test_review_findings):
         try:
             fn()
         except AssertionError:

@@ -756,11 +756,13 @@ def commit_fingerprint(root: str, rev: str = "HEAD") -> str | None:
     return tree[:16] or None
 
 
-def record_verification(root: str, key: str, cmd: str, ok: bool, detail: str = "") -> None:
+def record_verification(root: str, key: str, cmd: str, ok: bool, detail: str = "", receipt: dict | None = None) -> None:
     def apply(t):
         ev = t.setdefault("evidence", {})
-        ev["verifications"] = (ev.get("verifications", []) + [
-            {"cmd": cmd, "ok": bool(ok), "ts": now(), "fp": fingerprint(root, t), "detail": clip(detail, 200)}])[-MAX_EVIDENCE:]
+        entry = {"cmd": cmd, "ok": bool(ok), "ts": now(), "fp": fingerprint(root, t), "detail": clip(detail, 200)}
+        if receipt:  # the tool result this verification was read from
+            entry["receipt"] = {"status": receipt.get("status"), "fp": (receipt.get("revision") or {}).get("fp")}
+        ev["verifications"] = (ev.get("verifications", []) + [entry])[-MAX_EVIDENCE:]
         add_history(t, "verification", f"{'passed' if ok else 'FAILED'}: {cmd}")
     update_task(root, key, apply)
 
@@ -1210,9 +1212,13 @@ TASK_RECEIPTS = 30
 LIVE_FRESH_DEFAULT_MIN = 30
 
 
+def receipts_dir() -> Path:
+    return claude_dir() / "groundwork" / "state" / "receipts"
+
+
 def receipts_file(session_id: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id)[:80] or "unknown"
-    return claude_dir() / "groundwork" / "state" / "receipts" / f"{safe}.jsonl"
+    return receipts_dir() / f"{safe}.jsonl"
 
 
 def turn_started(session_id: str) -> str:
@@ -1238,7 +1244,7 @@ def live_fresh_seconds() -> int:
 
 
 def _fp_cache(root: str) -> Path:
-    return claude_dir() / "groundwork" / "state" / "receipts" / f"fp-{repo_key(root)}.json"
+    return receipts_dir() / f"fp-{repo_key(root)}.json"
 
 
 def revision(root: str) -> dict:
@@ -1298,7 +1304,10 @@ def record_receipt(session_id: str, receipt: dict, root: str | None = None) -> N
         if task:
             def apply(t):
                 ev = t.setdefault("evidence", {})
-                ev["receipts"] = (ev.get("receipts", []) + [receipt])[-TASK_RECEIPTS:]
+                kept = ev.get("receipts", [])
+                if receipt.get("tool") in ("Bash", "Monitor"):  # the task keeps the commands that ran on its code
+                    kept = kept + [receipt]
+                ev["receipts"] = kept[-TASK_RECEIPTS:]
             update_task(root, task["key"], apply)
 
 
@@ -1317,7 +1326,7 @@ def load_receipts(session_id: str) -> list[dict] | None:
     return out
 
 
-def code_receipt(receipts: list[dict], root: str, fp: str, command: bool = False, cmd: str | None = None) -> dict | None:
+def code_receipt(receipts: list[dict], root: str, fp: str, command: bool = False) -> dict | None:
     """The latest successful receipt on this repository at content fingerprint `fp` (a command's, when asked)."""
     for r in reversed(receipts or []):
         tgt = r.get("target") or {}
@@ -1326,8 +1335,6 @@ def code_receipt(receipts: list[dict], root: str, fp: str, command: bool = False
         if os.path.realpath(str(tgt.get("id") or os.sep)) != os.path.realpath(root):
             continue
         if command and r.get("tool") not in ("Bash", "Monitor"):
-            continue
-        if cmd is not None and r.get("cmd") != cmd:
             continue
         return r
     return None
@@ -1342,8 +1349,14 @@ def receipt_completion_problems(root: str, task: dict, plan: dict | None = None)
     fp = fingerprint(root, task)
     if task.get("tier") == MATERIAL and task.get("change"):
         plan = plan or read_plan(root, task)
+        runs = (task.get("evidence") or {}).get("verifications", [])
+
+        def backed(cmd: str) -> bool:
+            return any(v.get("cmd") == cmd and v.get("ok") and v.get("fp") == fp and
+                       (v.get("receipt") or {}).get("status") == "ok" and (v.get("receipt") or {}).get("fp") == fp
+                       for v in runs)
         return [f"verification `{cmd}` has no successful tool receipt on the current code" for cmd in plan["verify"]
-                if not code_receipt(receipts, root, fp, command=True, cmd=cmd)]
+                if not backed(cmd)]
     if not code_receipt(receipts, root, fp, command=True):
         return ["no command ran successfully on the current code (run the tests or the check that proves the change)"]
     return []

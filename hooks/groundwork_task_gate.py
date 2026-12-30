@@ -1491,6 +1491,8 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
     if tool in FILE_TOOLS and under(path, gt.prompts_dir()):
         deny("Groundwork: the owner's staged prompts are written only by Groundwork's prompt hook.")
+    if tool in FILE_TOOLS and under(path, gt.receipts_dir()):
+        deny("Groundwork: tool receipts are written only by Groundwork (they are the evidence behind replies and PRs).")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
         ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", path)
@@ -2118,6 +2120,19 @@ def _path_target(path: str, cwd: str) -> tuple[dict, str | None]:
     return {"kind": "repo", "id": root, "path": gt.clip(rel, 200)}, root
 
 
+def command_dir(cmd: str, cwd: str) -> str:
+    """The directory a command's work runs in: the last literal `cd DIR` / `pushd DIR` before its first other part,
+    else the session's directory."""
+    where = cwd
+    for seg in split_segments(cmd) or []:
+        target = _cd_target(list(seg["argv"]))
+        if target is None:
+            break
+        if target:
+            where = os.path.normpath(os.path.join(where, target))
+    return where
+
+
 def build_receipt(data: dict) -> tuple[dict, str | None] | None:
     """(receipt, repository root or None) for one tool result, or None for bookkeeping tools."""
     tool = str(data.get("tool_name") or "")
@@ -2143,8 +2158,9 @@ def build_receipt(data: dict) -> tuple[dict, str | None] | None:
         if live:
             receipt["target"] = live
         else:
-            root = gt.repo_root(cwd)
-            receipt["target"] = {"kind": "repo", "id": root} if root else {"kind": "local", "id": gt.clip(cwd, 300)}
+            where = command_dir(ti["command"], cwd)
+            root = gt.repo_root(where)
+            receipt["target"] = {"kind": "repo", "id": root} if root else {"kind": "local", "id": gt.clip(where, 300)}
     elif tool.startswith("mcp__"):
         server = tool.split("__")[1] if tool.count("__") >= 2 else tool
         ident = [f"{k}={gt.clip(ti[k], 80)}" for k in MCP_IDENTITY_KEYS if isinstance(ti.get(k), (str, int))]
@@ -2161,17 +2177,20 @@ def build_receipt(data: dict) -> tuple[dict, str | None] | None:
     return receipt, root
 
 
-def record_receipt(data: dict) -> None:
+def record_receipt(data: dict) -> dict | None:
     built = build_receipt(data)
     if built:
         gt.record_receipt(str(data.get("session_id") or ""), built[0], built[1])
+        return built[0]
+    return None
 
 
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
+    receipt = None
     try:
-        record_receipt(data)
+        receipt = record_receipt(data)
     except Exception as exc:  # a receipt is evidence bookkeeping: never fails the tool result
         print(f"Groundwork task gate: receipt not recorded ({type(exc).__name__})", file=sys.stderr)
     if tool not in COMMAND_TOOLS and tool not in ("Agent", "Task"):
@@ -2214,7 +2233,7 @@ def on_post(data: dict) -> None:
         ops = 0
         for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
             if t is not None:
-                gt.record_verification(root, t["key"], what, ok, detail)
+                gt.record_verification(root, t["key"], what, ok, detail, receipt=receipt)
                 notes.append(f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}.")
                 continue
             for task in tasks:  # every operation is recorded; only the first three are reported
