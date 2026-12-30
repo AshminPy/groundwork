@@ -20,8 +20,10 @@ permission mode, auto mode included (code.claude.com/docs/en/hooks, code.claude.
 - A non-draft `gh pr create` unless the most recent reviewer subagent in the session reported `Must-fix: 0` on
   exactly the commit being published (`require_material_review.py` `pr_review_problem`, called by the task gate).
   `gh pr new` is the same command, and `gh pr edit` that sets the description (`-b`, `--body`, `-F`, `--body-file`)
-  is checked the same way, because the description carries the recorded review. A draft PR may open before the
-  review, and `gh pr ready` is not checked locally; the GitHub `review-check` workflow checks every PR update,
+  is checked the same way, because the description carries the recorded review. Each of these, and `gh pr ready`,
+  is also denied when the session has tool receipts but none from a command that succeeded on the published
+  commit's content (`pr_receipt_problem`). A draft PR may open before the
+  review, and `gh pr ready` has no local review check; the GitHub `review-check` workflow checks every PR update,
   including `ready_for_review`.
 
 ## HUMAN APPROVAL

@@ -1198,6 +1198,157 @@ def reload_context(root: str, task: dict, session_id: str = "") -> str:
     return (head + _fit(body, room, key, MORE) + tail)[:RELOAD_CAP]
 
 
+# ---------------------------------------------------------------------------------------------- receipts
+# A receipt is a compact record of one tool result: tool, target (repository, or the cloud project, cluster or
+# resource a command acts on), status, code revision (HEAD plus the content fingerprint) and time. Receipts are kept
+# per session (with the turn they belong to) and on the bound task. They are what a verified reply, a task completion
+# and a pull request must be backed by: a tool call alone is never proof, its status and revision must match.
+
+RECEIPTS_KEEP = 300
+RECEIPT_KEEP_S = 8 * 86400
+TASK_RECEIPTS = 30
+LIVE_FRESH_DEFAULT_MIN = 30
+
+
+def receipts_file(session_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id)[:80] or "unknown"
+    return claude_dir() / "groundwork" / "state" / "receipts" / f"{safe}.jsonl"
+
+
+def turn_started(session_id: str) -> str:
+    """The current turn's start (the reply check's turn marker, UTC), or "" when unknown."""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id)[:80] or "unknown"
+    try:
+        return str(json.loads((claude_dir() / "groundwork" / "state" / "turns" / f"{safe}.json").read_text()).get("ts") or "")
+    except Exception:
+        return ""
+
+
+def live_fresh_seconds() -> int:
+    """How long live-system evidence stays fresh: `evidence.live_fresh_minutes` in groundwork/config.json (a positive
+    number), else 30 minutes."""
+    try:
+        data = json.loads((claude_dir() / "groundwork" / "config.json").read_text())
+        value = (data.get("evidence") or {}).get("live_fresh_minutes") if isinstance(data, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 7 * 24 * 60:
+            return int(value * 60)
+    except Exception:
+        pass
+    return LIVE_FRESH_DEFAULT_MIN * 60
+
+
+def _fp_cache(root: str) -> Path:
+    return claude_dir() / "groundwork" / "state" / "receipts" / f"fp-{repo_key(root)}.json"
+
+
+def revision(root: str) -> dict:
+    """HEAD and the content fingerprint of the working tree. The fingerprint is reused while HEAD, `git status` and
+    the size and mtime of every changed file are unchanged, so a run of reads does not hash the tree each time."""
+    head = (git(root, "rev-parse", "HEAD") or "").strip()
+    status = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if status is None:
+        return {"head": head, "fp": fingerprint(root, {})}
+    stats = []
+    for entry in status.split("\0"):
+        rel = entry[3:] if len(entry) > 3 else ""
+        if rel:
+            try:
+                st = os.lstat(os.path.join(root, rel))
+                stats.append(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}")
+            except OSError:
+                stats.append(f"{rel}\0gone")
+    sig = hashlib.sha256("\n".join([head, status, *stats]).encode("utf-8", "replace")).hexdigest()
+    cache = _fp_cache(root)
+    try:
+        cached = json.loads(cache.read_text())
+        if cached.get("sig") == sig and str(cached.get("fp") or "") and not cached["fp"].startswith("unavailable-"):
+            return {"head": head, "fp": cached["fp"]}
+    except Exception:
+        pass
+    fp = fingerprint(root, {})
+    if not fp.startswith("unavailable-"):
+        with contextlib.suppress(Exception):
+            _write_private(cache, {"sig": sig, "fp": fp})
+    return {"head": head, "fp": fp}
+
+
+def record_receipt(session_id: str, receipt: dict, root: str | None = None) -> None:
+    """Append a receipt to the session's store (and to the task bound to this session in `root`)."""
+    if not session_id:
+        return
+    receipt = {**receipt, "ts": now(), "turn": turn_started(session_id)}
+    path = receipts_file(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(receipt, sort_keys=True) + "\n")
+    with contextlib.suppress(OSError):
+        if path.stat().st_size > RECEIPTS_KEEP * 1200:  # rotate: keep the newest receipts
+            lines = path.read_text(errors="replace").splitlines()[-RECEIPTS_KEEP:]
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            tmp.write_text("\n".join(lines) + "\n")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+    for old in path.parent.glob("*.jsonl"):
+        with contextlib.suppress(OSError):
+            if now() - old.stat().st_mtime > RECEIPT_KEEP_S:
+                old.unlink()
+    if root:
+        task = bound_task(root, session_id)
+        if task:
+            def apply(t):
+                ev = t.setdefault("evidence", {})
+                ev["receipts"] = (ev.get("receipts", []) + [receipt])[-TASK_RECEIPTS:]
+            update_task(root, task["key"], apply)
+
+
+def load_receipts(session_id: str) -> list[dict] | None:
+    """The session's receipts, oldest first; None when the session has no receipt store at all."""
+    try:
+        raw = receipts_file(session_id).read_text(errors="replace")
+    except OSError:
+        return None
+    out = []
+    for line in raw.splitlines():
+        with contextlib.suppress(ValueError):
+            r = json.loads(line)
+            if isinstance(r, dict):
+                out.append(r)
+    return out
+
+
+def code_receipt(receipts: list[dict], root: str, fp: str, command: bool = False, cmd: str | None = None) -> dict | None:
+    """The latest successful receipt on this repository at content fingerprint `fp` (a command's, when asked)."""
+    for r in reversed(receipts or []):
+        tgt = r.get("target") or {}
+        if r.get("status") != "ok" or tgt.get("kind") != "repo" or (r.get("revision") or {}).get("fp") != fp:
+            continue
+        if os.path.realpath(str(tgt.get("id") or os.sep)) != os.path.realpath(root):
+            continue
+        if command and r.get("tool") not in ("Bash", "Monitor"):
+            continue
+        if cmd is not None and r.get("cmd") != cmd:
+            continue
+        return r
+    return None
+
+
+def receipt_completion_problems(root: str, task: dict, plan: dict | None = None) -> list[str]:
+    """Completion needs receipts on the final code: each declared verification (MATERIAL) or at least one command
+    (STANDARD) ran successfully at the current fingerprint. Tasks recorded before receipts existed are not judged."""
+    receipts = (task.get("evidence") or {}).get("receipts")
+    if receipts is None:
+        return []
+    fp = fingerprint(root, task)
+    if task.get("tier") == MATERIAL and task.get("change"):
+        plan = plan or read_plan(root, task)
+        return [f"verification `{cmd}` has no successful tool receipt on the current code" for cmd in plan["verify"]
+                if not code_receipt(receipts, root, fp, command=True, cmd=cmd)]
+    if not code_receipt(receipts, root, fp, command=True):
+        return ["no command ran successfully on the current code (run the tests or the check that proves the change)"]
+    return []
+
+
 # ---------------------------------------------------------------------------------------------- scope
 
 TODO_RE = re.compile(r"\b(?:TODO|FIXME|XXX|HACK)\b")
@@ -1330,6 +1481,7 @@ def complete(root: str, key: str, workflow: bool = False) -> tuple[bool, str]:
     if task.get("workflow") and not workflow:
         return False, f"{key} is a workflow task: finish it with `groundwork workflow finish {key}`"
     problems = completion_problems(root, task)
+    problems += receipt_completion_problems(root, task)
     if problems:
         update_task(root, key, lambda t: add_history(t, "completion-refused", f"{len(problems)} unmet condition(s)"))
         return False, f"{key} is not complete yet:\n" + "\n".join(f"  - {p}" for p in problems)

@@ -1536,6 +1536,32 @@ def _pr_create(argv: list[str]) -> str | None:
     return head or "HEAD"
 
 
+_SESSION_ID = ""  # the calling session while on_pre runs
+
+
+def _pr_ready(argv: list[str]) -> bool:
+    """`gh pr ready …` that marks a pull request ready (not `--undo`)."""
+    i = next((n for n, w in enumerate(argv) if os.path.basename(w) == "gh"), None)
+    if i is None:
+        return False
+    words = [w for w in argv[i + 1:] if not w.startswith("-")]
+    return words[:2] == ["pr", "ready"] and "--undo" not in argv[i + 1:]
+
+
+def pr_receipt_problem(root: str, rev: str) -> str | None:
+    """A pull request publishes code: some command must have run successfully in this session on exactly that code
+    (a receipt with status ok at the commit's content fingerprint). A session without any receipt store (receipts
+    switched off, or an older install) is not judged here."""
+    receipts = gt.load_receipts(_SESSION_ID) if _SESSION_ID else None
+    if receipts is None:
+        return None
+    fp = gt.commit_fingerprint(root, rev)
+    if not fp or gt.code_receipt(receipts, root, fp, command=True):
+        return None
+    return (f"no command ran successfully in this session on the code it publishes ({rev}, fingerprint {fp}). "
+            "Run the tests on this commit first; a tool call counts only when its result succeeded on this code.")
+
+
 def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
     """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
     exactly the commit it publishes."""
@@ -1549,9 +1575,15 @@ def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
                     continue
                 if rev != "HEAD" and not (gt.git(root, "rev-parse", "--verify", "-q", rev) or "").strip():
                     rev = "HEAD"  # a remote-only --head branch: the local HEAD is the best available evidence
-                problem = pr_review_problem(transcript_path, root, rev)
+                problem = pr_review_problem(transcript_path, root, rev) or pr_receipt_problem(root, rev)
                 if problem:
                     deny(f"Groundwork review check: this opens or describes a pull request, but {problem}")
+        if _pr_ready(s["argv"]):
+            for d in dirs:
+                root = gt.repo_root(d)
+                problem = pr_receipt_problem(root, "HEAD") if root else None
+                if problem:
+                    deny(f"Groundwork evidence check: this marks a pull request ready for review, but {problem}")
         target = _cd_target(s["argv"])
         if target:
             dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[:32]
@@ -1999,6 +2031,8 @@ def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    global _SESSION_ID
+    _SESSION_ID = str(data.get("session_id") or "")
     bound = ""
     try:
         with time_budget(BIND_BUDGET_S):
@@ -2037,9 +2071,109 @@ def _credential_read(label: str) -> bool:
     return bool(m and m.group(1) in CREDENTIAL_FILE_READERS)
 
 
+RECEIPT_SKIP = {"ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}
+LIVE_COMMANDS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "oc", "spacectl", "flux",
+                 "vault", "ansible", "ansible-playbook", "docker", "podman", "ssh", "curl", "wget", "psql", "mysql",
+                 "redis-cli", "mongosh", "sqlcmd", "cqlsh"}
+IDENTITY_FLAGS = {"--project", "--project_id", "--project-id", "--context", "--kube-context", "--cluster", "-n",
+                  "--namespace", "--profile", "--region", "--zone", "--location", "--subscription", "--resource-group",
+                  "-g", "-chdir", "--host", "--account", "--stack", "--workspace"}
+MCP_IDENTITY_KEYS = ("project", "projectId", "project_id", "cluster", "namespace", "location", "region", "zone",
+                     "instance", "database", "resource", "name", "owner", "repo", "stack")
+EXIT_RE = re.compile(r"[Ee]xit code (\d+)")
+
+
+def command_target(cmd: str) -> dict | None:
+    """The live system a command acts on: each cloud, cluster, database or remote command with its identity flags
+    (project, context, namespace, region, …) and first positional words (the resource). None for local commands."""
+    found = []
+    for seg in split_segments(cmd) or []:
+        argv = list(seg["argv"])
+        while argv and ASSIGNMENT_RE.match(argv[0]):
+            argv.pop(0)
+        argv = unwrap_run(argv) if argv else argv
+        if not argv or os.path.basename(argv[0]) not in LIVE_COMMANDS:
+            continue
+        ident, words, i = [], [], 1
+        while i < len(argv):
+            flag, eq, value = argv[i].partition("=")
+            if flag in IDENTITY_FLAGS:
+                if not eq:
+                    value = argv[i + 1] if i + 1 < len(argv) else ""
+                    i += 1
+                ident.append(f"{flag.lstrip('-')}={value}")
+            elif not argv[i].startswith("-"):
+                words.append(argv[i])
+            i += 1
+        found.append(" ".join([os.path.basename(argv[0])] + ident + words[:6]))
+    return {"kind": "live", "id": gt.clip(" ; ".join(found), 300)} if found else None
+
+
+def _path_target(path: str, cwd: str) -> tuple[dict, str | None]:
+    path = path if os.path.isabs(path) else os.path.join(cwd, path)
+    root = gt.repo_root(path)
+    if not root:
+        return {"kind": "file", "id": gt.clip(path, 300)}, None
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+    return {"kind": "repo", "id": root, "path": gt.clip(rel, 200)}, root
+
+
+def build_receipt(data: dict) -> tuple[dict, str | None] | None:
+    """(receipt, repository root or None) for one tool result, or None for bookkeeping tools."""
+    tool = str(data.get("tool_name") or "")
+    if not tool or tool in RECEIPT_SKIP or tool.startswith("mcp__ccd_turn__"):
+        return None
+    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    resp = data.get("tool_response")
+    cwd = data.get("cwd") or os.getcwd()
+    receipt = {"tool": tool, "status": "ok"}
+    if str(data.get("hook_event_name") or "") == "PostToolUseFailure":
+        receipt["status"] = "error"
+        m = EXIT_RE.search(str(data.get("error") or ""))
+        if m:
+            receipt["exit"] = int(m.group(1))
+    elif isinstance(resp, dict) and (resp.get("interrupted") or resp.get("is_error") or resp.get("isError")):
+        receipt["status"] = "interrupted" if resp.get("interrupted") else "error"
+    root = None
+    if tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
+        receipt["cmd"] = gt.clip(ti["command"], 300)
+        if ti.get("run_in_background") or tool == "Monitor":
+            receipt["status"] = "started" if receipt["status"] == "ok" else receipt["status"]
+        live = command_target(ti["command"])
+        if live:
+            receipt["target"] = live
+        else:
+            root = gt.repo_root(cwd)
+            receipt["target"] = {"kind": "repo", "id": root} if root else {"kind": "local", "id": gt.clip(cwd, 300)}
+    elif tool.startswith("mcp__"):
+        server = tool.split("__")[1] if tool.count("__") >= 2 else tool
+        ident = [f"{k}={gt.clip(ti[k], 80)}" for k in MCP_IDENTITY_KEYS if isinstance(ti.get(k), (str, int))]
+        receipt["target"] = {"kind": "live", "id": gt.clip(" ".join([f"mcp:{server}", tool.split("__")[-1]] + ident), 300)}
+    elif tool in ("WebFetch", "WebSearch"):
+        receipt["target"] = {"kind": "source", "id": gt.clip(ti.get("url") or ti.get("query") or "", 300)}
+    elif tool in ("Agent", "Task"):
+        receipt["target"] = {"kind": "agent", "id": gt.clip(ti.get("subagent_type") or ti.get("name") or "agent", 80)}
+    else:
+        path = str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or "")
+        receipt["target"], root = _path_target(path or cwd, cwd)
+    if root:
+        receipt["revision"] = gt.revision(root)
+    return receipt, root
+
+
+def record_receipt(data: dict) -> None:
+    built = build_receipt(data)
+    if built:
+        gt.record_receipt(str(data.get("session_id") or ""), built[0], built[1])
+
+
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
+    try:
+        record_receipt(data)
+    except Exception as exc:  # a receipt is evidence bookkeeping: never fails the tool result
+        print(f"Groundwork task gate: receipt not recorded ({type(exc).__name__})", file=sys.stderr)
     if tool not in COMMAND_TOOLS and tool not in ("Agent", "Task"):
         return
     cwd = data.get("cwd") or os.getcwd()

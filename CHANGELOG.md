@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Evidence receipts: every tool result leaves a receipt (tool, target, status, code revision, time). A reply that declares `validation: verified` or cites evidence is blocked once when no receipt backs it: code claims need a successful result on the current code, live-system claims a fresh one on the named target (`evidence.live_fresh_minutes`, default 30). `partial` or `not verified` passes; conceptual answers are never checked. `groundwork task complete`, `gh pr create` and `gh pr ready` also need receipts on the code.
 - Continuity: a session's first change (an edit, or a command that is not read-only) binds it to a task; with none open, a keyless `GW-n` task is recorded. The task keeps the owner's instructions word for word (capped, with a visible marker) and the next step, constraints, decisions and rejected options Claude records with `groundwork task update`. After compaction and on resume the bound task is reloaded (about 1 KB). The branch brief is imported once and keeps working alongside.
 
 ## 2.9.2 — 2026-12-29
