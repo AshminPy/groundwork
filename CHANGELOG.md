@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- New: `hooks/groundwork_usage.py` (Stop) records token usage per request in
+  `~/.claude/groundwork/telemetry/turn_usage.jsonl`: main thread and subagents, each request once, tagged with the
+  repository and, where exactly one task is bound to the session, the task (a session association, not proof that the
+  request worked on it). Totals are a lower bound: not every model call is in the transcript. `GROUNDWORK_TELEMETRY=off` disables it.
+
 ## 2.9.2 — 2026-12-29
 
 **Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
