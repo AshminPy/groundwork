@@ -64,6 +64,22 @@ def test_absent_issue():
     check("complete read marks it absent", present[d.jira_id(SITE, 1002)] is False, present)
 
 
+def test_error_with_success_flags():
+    path = Path(tempfile.mkdtemp()) / "discovery" / "projection.json"
+    d.refresh([j.read(result(issue(), issue(2)))], path)
+    out = j.read(result(issue(), error="sign-in expired"))
+    check("an upstream error makes the read partial and keeps its reason",
+          out["ok"] and not out["complete"] and "sign-in expired" in out["error"] and len(out["records"]) == 1, out)
+    d.refresh([out], path)
+    present = {k: r["present"] for k, r in d.load(path)["records"].items()}
+    check("a tracked issue is not marked absent", present[d.jira_id(SITE, 1002)] is True, present)
+    out = j.read(result(error={"status": 401}))
+    check("a non-text error is partial too", not out["complete"] and out["error"], out)
+    out = j.read(result(site=None, error="sign-in expired"))
+    check("the reason is kept when the result is unusable",
+          out["ok"] is False and out["error"] == "sign-in expired", out)
+
+
 def test_failed_and_malformed():
     for name, payload in (("not ok", {"ok": False, "error": "sign-in expired"}), ("bad json", "nope"),
                           ("list", []), ("no site", {"ok": True, "issues": []}),

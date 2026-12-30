@@ -10,8 +10,8 @@ No network and no connector. Whatever reads Jira writes this shape (parsed, or i
    "issues": [{"id": "1001", "key": "DEMO-1", "summary": "", "status": "", "updated": "", "url": ""}],
    "tracked": [ ...issues read directly because they are tracked, not because the filter matched... ]}
 
-The read is complete only when "complete" is true, no page token remains and "issues" holds at least
-"total" entries; only then is an issue that is not listed marked absent. A writer that could not
+The read is complete only when "error" is empty, "complete" is true, no page token remains and
+"issues" holds at least "total" entries; only then is an issue that is not listed marked absent. A writer that could not
 re-read a tracked issue reports "complete": false. Never raises on malformed input. Standard library
 only.
 """
@@ -59,15 +59,16 @@ def read(payload) -> dict:
         return _failed("Jira result is not valid JSON")
     if not isinstance(payload, dict):
         return _failed("Jira result is missing or not recognised")
+    error = payload.get("error")
+    reported = "" if error in (None, "") else error if isinstance(error, str) else "Jira reported an error"
     if payload.get("ok") is not True:
-        error = payload.get("error")
-        return _failed(error if isinstance(error, str) and error else "Jira read failed")
+        return _failed(reported or "Jira read failed")
     site, listed = payload.get("site"), payload.get("issues")
     tracked = payload.get("tracked")
     tracked = [] if tracked is None else tracked
     if not (isinstance(site, str) and SITE.fullmatch(site) and isinstance(listed, list)
             and isinstance(tracked, list)):
-        return _failed("Jira result has no usable site or issue list")
+        return _failed(reported or "Jira result has no usable site or issue list")
 
     records, matched, skipped = {}, set(), 0
     for rows, in_filter in ((listed, True), (tracked, False)):
@@ -80,7 +81,9 @@ def read(payload) -> dict:
             if in_filter:
                 matched.add(record["id"])
 
-    notes = [f"{skipped} malformed issue(s) skipped"] if skipped else []
+    notes = [reported] if reported else []
+    if skipped:
+        notes.append(f"{skipped} malformed issue(s) skipped")
     total = payload.get("total")
     short = total is not None and (type(total) is not int or len(matched) < total)
     if payload.get("complete") is not True or payload.get("next_page_token") or short:
