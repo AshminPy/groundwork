@@ -243,19 +243,97 @@ def test_rollback_with_a_trailing_slash() -> None:
     finish()
 
 
-def test_shared_and_personal_rule_files_are_left_alone() -> None:
-    print("dedicated profile: rules linked to the default profile, and a user's own rule")
+def snapshot(root: Path) -> dict:
+    """Every entry under root: a link's target, a file's bytes, or None for a directory."""
+    return {str(f.relative_to(root)): os.readlink(f) if f.is_symlink() else f.read_bytes() if f.is_file() else None
+            for f in sorted(root.rglob("*"))}
+
+
+def test_linked_profiles_are_refused() -> None:
+    """Every script that writes refuses an isolated profile holding a link, before changing anything."""
+    print("dedicated profile: a symlinked profile or managed path is refused")
+    linked = ("the profile itself", "the profile, pointing at ~/.claude", "hooks", "rules", "groundwork",
+              "output-styles", "commands", "settings.json", "hooks/groundwork_tasks.py",
+              "groundwork/bin")
+    for name in linked:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Profile(Path(tmp))
+            target = p.home / "elsewhere"
+            if name == "the profile itself":
+                target.mkdir()
+                p.cfg.symlink_to(target)
+            elif name.startswith("the profile,"):
+                p.cfg.symlink_to(p.default)
+            else:
+                entry = p.cfg / name
+                entry.parent.mkdir(parents=True)
+                if name.endswith((".json", ".py")):
+                    target.write_text("{}")
+                else:
+                    target.mkdir()
+                entry.symlink_to(target)
+            before = snapshot(p.home)
+            for script in (["install.sh"], ["uninstall.sh"], ["setup.sh", "--non-interactive"],
+                           ["setup.sh", "--rollback"]):
+                r = subprocess.run(["bash", str(REPO_ROOT / script[0]), *script[1:]], capture_output=True,
+                                   text=True, env=p.env, timeout=300)
+                check(f"linked {name}: {' '.join(script)} refuses",
+                      r.returncode != 0 and "symlink" in r.stderr and snapshot(p.home) == before,
+                      (r.returncode, r.stderr[-300:], sorted(set(snapshot(p.home)) ^ set(before))[:5]))
+    finish()
+
+
+def test_links_above_the_profile_are_allowed_and_compare_as_one_directory() -> None:
+    print("dedicated profile reached through a linked parent: rollback compares real paths")
     with tempfile.TemporaryDirectory() as tmp:
         p = Profile(Path(tmp))
-        (p.default / "rules").mkdir()
-        p.cfg.mkdir()
-        (p.cfg / "rules").symlink_to(p.default / "rules")
+        alias = Path(tmp) / "alias"
+        alias.symlink_to(p.home)
+        through_alias = alias / p.cfg.name
+        p.env["CLAUDE_CONFIG_DIR"] = str(through_alias)
         p.run("install.sh")
-        shared = p.default / "rules" / "groundwork"
-        check("the default profile's rules are not rewritten",
-              (shared / "task-routing.md").read_bytes() == (REPO_ROOT / "rules" / "task-routing.md").read_bytes())
-        p.run("uninstall.sh")
-        check("uninstall keeps the default profile's rules", (shared / "task-routing.md").is_file())
+        for by_version in (False, True):
+            root = Path(tmp) / f"backups-{by_version}"
+            make_backup(root, p.cfg, "older")
+            make_backup(root, through_alias, "newest", day="02")
+            p.env["CLAUDE_CONFIG_DIR"] = str(through_alias)
+            command = ([sys.executable, str(REPO_ROOT / "scripts" / "groundwork_update.py"), "rollback",
+                        "--version", "1.0.0"] if by_version else ["bash", str(REPO_ROOT / "setup.sh"), "--rollback"])
+            env = {**p.env, "GROUNDWORK_BACKUP_DIR": str(root)}
+            if by_version:
+                (p.cfg / "groundwork" / "bin").mkdir(parents=True, exist_ok=True)
+                (p.cfg / "groundwork" / "bin" / "setup.sh").write_text((REPO_ROOT / "setup.sh").read_text())
+                (p.cfg / "groundwork" / "bin" / "scripts" / "lib").mkdir(parents=True, exist_ok=True)
+                (p.cfg / "groundwork" / "bin" / "scripts" / "lib" / "profile.sh").write_text(
+                    (REPO_ROOT / "scripts" / "lib" / "profile.sh").read_text())
+            r = subprocess.run(command, capture_output=True, text=True, env=env, timeout=300)
+            marker = p.cfg / "marker"
+            check(f"{'by version' if by_version else 'newest'}: a backup recorded under the other name is found",
+                  r.returncode == 0 and marker.is_file() and marker.read_text() == "newest",
+                  r.stdout[-600:] + r.stderr[-600:])
+    finish()
+
+
+def test_a_backup_that_is_only_a_link_is_refused() -> None:
+    """An earlier release backed a linked profile up as the link itself: restoring it restores nothing."""
+    print("dedicated profile: rollback refuses a backup that holds a link instead of a copy")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.run("install.sh")
+        backup = Path(f"{p.cfg}-backups") / "groundwork-20260101-000000"
+        backup.mkdir(parents=True)
+        (backup / "claude").symlink_to(p.cfg)
+        (backup / "BACKUP-INFO.txt").write_text(f"source={p.cfg}\nexisted=yes\n")
+        before = snapshot(p.home)
+        r = subprocess.run(["bash", str(REPO_ROOT / "setup.sh"), "--rollback"], capture_output=True, text=True,
+                           env=p.env, timeout=300)
+        check("refused with nothing changed",
+              r.returncode != 0 and "symlink" in r.stderr and snapshot(p.home) == before, r.stderr[-400:])
+    finish()
+
+
+def test_a_users_own_rule_is_left_alone() -> None:
+    print("dedicated profile: a user's own rule")
     with tempfile.TemporaryDirectory() as tmp:
         p = Profile(Path(tmp))
         own = p.cfg / "rules" / "groundwork" / "own.md"
@@ -287,7 +365,9 @@ if __name__ == "__main__":
     for t in (test_dedicated_profile_runs_only_its_own_files, test_statusline_from_an_earlier_install,
               test_own_statusline_is_kept, test_installed_rules_point_into_the_profile,
               test_rollback_by_version_uses_the_profiles_backups, test_rollback_in_a_shared_backup_folder,
-              test_rollback_with_a_trailing_slash, test_shared_and_personal_rule_files_are_left_alone,
+              test_rollback_with_a_trailing_slash, test_linked_profiles_are_refused,
+              test_links_above_the_profile_are_allowed_and_compare_as_one_directory, test_a_users_own_rule_is_left_alone,
+              test_a_backup_that_is_only_a_link_is_refused,
               test_edited_statusline_from_an_earlier_install):
         try:
             t()

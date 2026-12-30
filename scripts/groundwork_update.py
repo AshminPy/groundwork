@@ -264,7 +264,8 @@ def _find_backup_for_version(version_str: str) -> Optional[Path]:
             text = info.read_text()
         except OSError:
             continue
-        if f"source={_config_dir_text()}" not in text.splitlines():
+        source = re.search(r"^source=(.+)$", text, re.MULTILINE)
+        if not source or os.path.realpath(source.group(1)) != os.path.realpath(_config_dir_text()):
             continue
         m = re.search(r"^groundwork_version_before=(.+)$", text, re.MULTILINE)
         if m and _semver_tuple(m.group(1).strip()) == want:

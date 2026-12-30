@@ -28,6 +28,7 @@ CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 # shellcheck source=scripts/lib/profile.sh
 source "$HERE/scripts/lib/profile.sh"
 gw_profile_scope
+gw_refuse_linked_profile || exit 1
 MERGE_ARGS=()
 for arg in "$@"; do
   case "$arg" in
@@ -119,9 +120,6 @@ from pathlib import Path
 cfg = os.path.abspath(sys.argv[1])
 for source in Path(sys.argv[2]).glob("*.md"):
     rule = Path(cfg, "rules", "groundwork", source.name)
-    if Path(os.path.realpath(cfg)) not in Path(os.path.realpath(rule)).parents:
-        print(f"warning: {rule} links out of this profile and still names ~/.claude/", file=sys.stderr)
-        continue
     rule.write_text(rule.read_text(encoding="utf-8").replace("~/.claude/", cfg + "/"), encoding="utf-8")
 PYEOF
 fi

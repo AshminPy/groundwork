@@ -26,8 +26,6 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-# A trailing slash would put "$CLAUDE_DIR-backups" inside the directory that rollback moves aside.
-while [ "$CLAUDE_DIR" != / ] && [ "${CLAUDE_DIR%/}" != "$CLAUDE_DIR" ]; do CLAUDE_DIR="${CLAUDE_DIR%/}"; done
 # shellcheck source=scripts/lib/profile.sh
 source "$HERE/scripts/lib/profile.sh"
 gw_profile_scope
@@ -82,6 +80,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+case "$MODE" in verify|doctor) ;; *) gw_refuse_linked_profile || exit 1 ;; esac
 
 # ---------------------------------------------------------------- prerequisites
 # OS-aware: macOS installs via Homebrew, Linux via apt / dnf / apk, always with the official
@@ -861,7 +860,9 @@ latest_backup() {  # prints the newest unambiguous backup dir, or fails
   [ -d "$BACKUP_ROOT" ] || die "no backups directory at $BACKUP_ROOT — nothing to roll back to"
   while IFS= read -r d; do
     # a shared GROUNDWORK_BACKUP_DIR also holds other config directories' backups
-    if [ -f "$d/BACKUP-INFO.txt" ] && ! grep -qxF "source=$CLAUDE_DIR" "$d/BACKUP-INFO.txt"; then continue; fi
+    if [ -f "$d/BACKUP-INFO.txt" ] && ! gw_same_dir "$(sed -n 's/^source=//p' "$d/BACKUP-INFO.txt")" "$CLAUDE_DIR"; then
+      continue
+    fi
     dirs+=("$d")
   done < <(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'groundwork-*' | sort)
   [ ${#dirs[@]} -gt 0 ] || die "no setup.sh backups under $BACKUP_ROOT for $CLAUDE_DIR — nothing to roll back to"
@@ -885,7 +886,8 @@ run_rollback() {
   local src existed
   src="$(sed -n 's/^source=//p' "$b/BACKUP-INFO.txt")"
   existed="$(sed -n 's/^existed=//p' "$b/BACKUP-INFO.txt")"
-  [ "$src" = "$CLAUDE_DIR" ] || die "backup $b was taken from $src, not $CLAUDE_DIR — refusing to guess"
+  gw_same_dir "$src" "$CLAUDE_DIR" || die "backup $b was taken from $src, not $CLAUDE_DIR — refusing to guess"
+  if [ "$GW_ISOLATED" = 1 ] && [ -L "$b/claude" ]; then die "$b/claude is a symlink, not a copy — nothing to restore from it"; fi
   if [ -f "$REPORT" ]; then python3 "$REPORT" schedule disabled >/dev/null 2>&1 || true; fi   # no orphaned launchd job
   local disabled="$DISABLED_PREFIX-$(ts)" n=1
   while [ -e "$disabled" ]; do disabled="$DISABLED_PREFIX-$(ts)-$n"; n=$((n + 1)); done
