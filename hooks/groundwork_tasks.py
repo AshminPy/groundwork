@@ -1330,9 +1330,10 @@ def code_receipt(receipts: list[dict], root: str, fp: str, command: bool = False
     """The latest successful receipt on this repository at content fingerprint `fp` (a command's, when asked)."""
     for r in reversed(receipts or []):
         tgt = r.get("target") or {}
-        if r.get("status") != "ok" or tgt.get("kind") != "repo" or (r.get("revision") or {}).get("fp") != fp:
+        repo = tgt.get("id") if tgt.get("kind") == "repo" else r.get("repo")
+        if r.get("status") != "ok" or not repo or (r.get("revision") or {}).get("fp") != fp:
             continue
-        if os.path.realpath(str(tgt.get("id") or os.sep)) != os.path.realpath(root):
+        if os.path.realpath(str(repo)) != os.path.realpath(root):
             continue
         if command and r.get("tool") not in ("Bash", "Monitor"):
             continue

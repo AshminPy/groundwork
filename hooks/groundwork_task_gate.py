@@ -2180,11 +2180,13 @@ def build_receipt(data: dict) -> tuple[dict, str | None] | None:
         if ti.get("run_in_background") or tool == "Monitor":
             receipt["status"] = "started" if receipt["status"] == "ok" else receipt["status"]
         live = command_target(ti["command"])
+        where = command_dir(ti["command"], cwd)
+        root = gt.repo_root(where)
         if live:
             receipt["target"] = live
+            if root:
+                receipt["repo"] = root  # `terraform validate` in a repository also checks that code
         else:
-            where = command_dir(ti["command"], cwd)
-            root = gt.repo_root(where)
             receipt["target"] = {"kind": "repo", "id": root} if root else {"kind": "local", "id": gt.clip(where, 300)}
     elif tool.startswith("mcp__"):
         server = tool.split("__")[1] if tool.count("__") >= 2 else tool

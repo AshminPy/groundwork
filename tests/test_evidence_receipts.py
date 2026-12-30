@@ -254,6 +254,11 @@ def test_live_enforcement() -> None:
             check(f"file tools are denied on {target.parent.name}/", decision(out) == "deny", str(out))
         out = env.pre(repo, "Write", {"file_path": str(env.cfg / "groundwork" / "config.json"), "content": "{}"})
         check("file tools ask before changing Groundwork's config", decision(out) == "ask", str(out))
+        for cmd in ("terraform validate", "helm lint charts/x", "docker build -t x .", "cd . && terraform fmt -check"):
+            built = gate.build_receipt({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(repo),
+                                        "hook_event_name": "PostToolUse", "session_id": "s1"})
+            check(f"a live-shaped command in the repository keeps the code revision: {cmd}",
+                  built and (built[0].get("revision") or {}).get("fp") and built[0].get("repo"), str(built))
         for cmd in ("gh -R o/r pr ready 7", "gh --repo o/r pr ready 7", "gh --repo=o/r pr ready 7"):
             check(f"pr ready behind a repo flag is still checked: {cmd}", gate._pr_ready(cmd.split()))
         check("pr ready --undo is not", not gate._pr_ready("gh -R o/r pr ready 7 --undo".split()))
@@ -433,6 +438,14 @@ def test_review_findings() -> None:
             v = gt.load_task(root, "COR-1")["evidence"]["verifications"][-1]
             check("a verification recorded from a chained command carries that call's receipt",
                   v.get("receipt", {}).get("status") == "ok" and v["receipt"]["fp"] == v["fp"], str(v))
+            for cmd in ("terraform validate", "helm lint charts/x"):
+                data = {"hook_event_name": "PostToolUse", "cwd": str(repo), "session_id": "s1", "tool_name": "Bash",
+                        "tool_input": {"command": cmd}, "tool_response": {"stdout": ""}}
+                receipt = gate.record_receipt(data)
+                gt.record_verification(root, "COR-1", cmd, True, receipt=receipt)
+                t = gt.load_task(root, "COR-1")
+                problems = gt.receipt_completion_problems(root, t, {"verify": [cmd]})
+                check(f"a MATERIAL verification `{cmd}` in the repository can complete", problems == [], str(problems))
         finally:
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
     finish()

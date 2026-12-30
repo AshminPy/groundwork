@@ -74,6 +74,13 @@ TRADEOFFS           Editing Groundwork's config with a file tool now asks.
 VALIDATION METHOD   The "security review 4" block in `test_live_enforcement` (`tests/test_evidence_receipts.py`).
 UNCERTAINTY         A Bash interpreter that builds a protected path from pieces is not detected (text matching, documented same-user limit).
 
+DECISION            A command run inside a repository records that repository and its revision even when its target is a live system (`terraform validate`, `helm lint`, `docker build`), so it can back code checks and MATERIAL verification; its live target is unchanged.
+EVIDENCE            Code review of 9e82f53 (1 MUST FIX): `build_receipt` gave such commands no revision, so `receipt_completion_problems` refused every MATERIAL task verified with them.
+WHY                 These are the normal local checks of IaC and container repositories; the code they ran on is known.
+TRADEOFFS           A live-shaped command run in a repository (e.g. `curl` in a test chain) also counts as a command on that code, as any local command does.
+VALIDATION METHOD   `terraform validate` and `helm lint` keep the revision and complete a MATERIAL verification (`tests/test_evidence_receipts.py`).
+UNCERTAINTY         Which subcommands reach a remote system is not modelled; live targets stay program-based.
+
 ## Architecture checks
 
 - Likely to change: the live-command and identity-flag sets, the evidence-type words (module constants).
