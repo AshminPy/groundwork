@@ -325,8 +325,10 @@ def receipt_problems(text: str, data: dict, used_tools: bool) -> list:
             problems.append(f"it states conclusions about a live system, but no successful live-system tool result "
                             f"ran this turn or in the last {window // 60} minutes")
         else:
-            ids = " ".join(str((r.get("target") or {}).get("id") or "") for r in live).lower()
-            unmatched = [n for n in claims["identities"] if n.lower() not in ids]
+            tokens = [t for r in live for t in re.split(r"[\s=;,'\"`]+", str((r.get("target") or {}).get("id") or "").lower()) if t]
+            # a whole token, or a whole `/`, `_`, `:` or `@` segment of one: `my-proj-10` never backs `my-proj-1`
+            unmatched = [n for n in claims["identities"] if not any(
+                re.search(r"(?:^|[/_:@])" + re.escape(n.lower()) + r"(?:$|[/_:@])", t) for t in tokens)]
             if unmatched:
                 problems.append("it names " + ", ".join(f"`{n}`" for n in unmatched) + " under Resource / environment, "
                                 "but no fresh successful tool result acted on that target")

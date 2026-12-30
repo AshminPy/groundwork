@@ -1499,6 +1499,10 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
     if tool in FILE_TOOLS and under(path, gt.prompts_dir()):
         deny("Groundwork: the owner's staged prompts are written only by Groundwork's prompt hook.")
+    if tool in FILE_TOOLS and under(path, gt.claude_dir() / "groundwork" / "state"):
+        deny("Groundwork: its session state (receipts, turn markers, staged prompts) is written only by its hooks.")
+    if tool in FILE_TOOLS and _fold(os.path.realpath(path)) == _fold(os.path.realpath(str(gt.claude_dir() / "groundwork" / "config.json"))):
+        ask("this edits Groundwork's configuration (it sets how evidence is checked).", path)
     if tool in FILE_TOOLS and under(path, gt.receipts_dir()):
         deny("Groundwork: tool receipts are written only by Groundwork (they are the evidence behind replies and PRs).")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks")
@@ -1555,8 +1559,16 @@ def _pr_ready(argv: list[str]) -> bool:
     i = next((n for n, w in enumerate(argv) if os.path.basename(w) == "gh"), None)
     if i is None:
         return False
-    words = [w for w in argv[i + 1:] if not w.startswith("-")]
-    return words[:2] == ["pr", "ready"] and "--undo" not in argv[i + 1:]
+    rest, words, n = argv[i + 1:], [], 0
+    while n < len(rest):
+        flag, _, inline = rest[n].partition("=")
+        if flag in GH_VALUE_FLAGS:
+            n += 1 if inline else 2  # `-R owner/repo`: the value is not a subcommand word
+            continue
+        if not rest[n].startswith("-"):
+            words.append(rest[n])
+        n += 1
+    return words[:2] == ["pr", "ready"] and "--undo" not in rest
 
 
 def pr_receipt_problem(root: str, rev: str) -> str | None:

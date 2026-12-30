@@ -127,6 +127,10 @@ class Env:
                               timeout=60, env=self.env)
 
 
+def decision(out) -> str | None:
+    return ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
+
+
 def blocked(out) -> str:
     return (out or {}).get("reason", "") if (out or {}).get("decision") == "block" else ""
 
@@ -232,6 +236,27 @@ def test_live_enforcement() -> None:
         check("the freshness window comes from config", env.stop(repo, live) is None)
         (env.cfg / "groundwork" / "config.json").write_text(json.dumps({"evidence": {"live_fresh_minutes": "x"}}))
         check("an invalid window falls back to 30 minutes", "30 minutes" in blocked(env.stop(repo, live)))
+
+    with tempfile.TemporaryDirectory() as d:  # security review 4: whole-token targets, protected freshness inputs
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.turn(repo)
+        env.post(repo, "Bash", {"command": "gcloud config list --project=my-proj-10"})
+        near = reply("cloud", "verified", "\n- Resource / environment: `my-proj-1`")
+        check("a receipt for my-proj-10 does not back my-proj-1", "my-proj-1" in blocked(env.stop(repo, near)),
+              blocked(env.stop(repo, near)))
+        env.post(repo, "Bash", {"command": "kubectl get pods --context gke_proj_cluster-1"})
+        seg = reply("cluster", "verified", "\n- Resource / environment: `cluster-1`")
+        check("a whole segment of the target matches", env.stop(repo, seg) is None, blocked(env.stop(repo, seg)))
+        for target in (env.cfg / "groundwork" / "state" / "turns" / "s1.json",
+                       env.cfg / "groundwork" / "state" / "receipts" / "s1.jsonl"):
+            out = env.pre(repo, "Write", {"file_path": str(target), "content": "{}"})
+            check(f"file tools are denied on {target.parent.name}/", decision(out) == "deny", str(out))
+        out = env.pre(repo, "Write", {"file_path": str(env.cfg / "groundwork" / "config.json"), "content": "{}"})
+        check("file tools ask before changing Groundwork's config", decision(out) == "ask", str(out))
+        for cmd in ("gh -R o/r pr ready 7", "gh --repo o/r pr ready 7", "gh --repo=o/r pr ready 7"):
+            check(f"pr ready behind a repo flag is still checked: {cmd}", gate._pr_ready(cmd.split()))
+        check("pr ready --undo is not", not gate._pr_ready("gh -R o/r pr ready 7 --undo".split()))
     finish()
 
 

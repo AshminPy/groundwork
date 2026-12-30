@@ -67,6 +67,13 @@ TRADEOFFS           A reply that verified a live system but labels it only `runt
 VALIDATION METHOD   `test_review_findings` and `test_live_enforcement` in `tests/test_evidence_receipts.py`: runtime with a project, a local path or an install path passes on a fresh command receipt; runtime after the code changed is blocked; each live kind naming a target without a live receipt is blocked.
 UNCERTAINTY         None.
 
+DECISION            Fourth security review: file tools are denied under all of `groundwork/state/` (receipts, turn markers, staged prompts) and ask before changing `groundwork/config.json`, since both decide freshness; `gh -R/--repo … pr ready` is parsed with the same value-flag skipping as `gh pr create`; a live target matches only a whole token or a whole `/`, `_`, `:` or `@` segment of a receipt's target.
+EVIDENCE            Security review of ec26eef (3 MUST FIX), each reproduced: `gh -R o/r pr ready 7` passed with no receipt; Write to `state/turns/s1.json` and `config.json` needed no decision; a receipt for `my-proj-10` backed a claim on `my-proj-1`.
+WHY                 Freshness inputs are evidence too; the same command must be checked however its flags are ordered; a near-miss project id is a different system.
+TRADEOFFS           Editing Groundwork's config with a file tool now asks.
+VALIDATION METHOD   The "security review 4" block in `test_live_enforcement` (`tests/test_evidence_receipts.py`).
+UNCERTAINTY         A Bash interpreter that builds a protected path from pieces is not detected (text matching, documented same-user limit).
+
 ## Architecture checks
 
 - Likely to change: the live-command and identity-flag sets, the evidence-type words (module constants).
