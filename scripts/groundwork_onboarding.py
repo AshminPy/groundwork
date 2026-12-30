@@ -10,23 +10,28 @@ lock). A file that is unreadable or has an unknown schema version is refused and
 
   start(path, ticket, steps)                 steps in merge order: {"repo", "stack", "resources": [types]}
   record_pr(path, step, pr)                  pr: `gh pr view --json number,url,state,headRefOid,mergeCommit`
-  observe(path, stack, run_list, changes)    one stack's run list, and the change list of each run by run id
+  observe(path, stack, run_list, changes)    `spacectl stack run list -o json` of one stack, and the output of
+                                             `spacectl stack changes` for each run, by run id
   record_runtime(path, step, run, healthy)   read-only runtime check of one applied run
   claim / confirm / release(path, action)    "create-pr:<step>", "teams:<step>", "jira", "note"
   status(path)
 
-A step is done only when a tracked run of its stack, for its merge commit, finished with a known and
-acceptable change list and its runtime check passed. A tracked run of the merge commit seen without a
-change list keeps the step pending until that list is read. Missing or unrecognised data gives pending or
-blocked. A change blocks when it is not a plain create or update, its resource type looks like IAM or
-networking, or its type is not in the step's approved `resources`. The IAM and network test reads type
-names only. Such a finding stays recorded for its commit.
+A step is done only when a run of its stack, for its merge commit, finished with no resource change and
+its runtime check passed. A tracked run of the merge commit seen without a change list keeps the step
+pending until that list is read. Missing or unrecognised data gives pending or blocked.
+
+Every resource change blocks: `spacectl stack changes` gives no action, so a create or update cannot be
+told from a replacement. The reasons also name a delete count, a resource type that looks like IAM or
+networking (by type name only) and a type outside the step's approved `resources`. Findings stay
+recorded for their commit. The PR plan is not read: the run list holds no proposed runs.
 
 claim() returns True once. A claimed action that was never confirmed may or may not have happened: it is
 listed under "reconcile" and is not claimable again until release() records that it did not happen.
 
-The spacectl JSON shape is NOT verified against real output; parse_spacectl() is the only place that
-reads it. Standard library only.
+Output shapes are those of spacectl v1.10.0 source (internal/cmd/stack/run_list.go, run_changes.go),
+not yet seen from a real account; parse_spacectl() is the only place that reads them. A run has no type
+field. Spacelift's later spacectl describes the same `runs` query as tracked runs only, so run_list must
+come from that command and nothing else. Standard library only.
 """
 from __future__ import annotations
 
@@ -49,7 +54,6 @@ except ImportError:  # non-POSIX: no lock, atomic replace still holds
 SCHEMA = 1
 
 SHA = re.compile(r"[0-9a-f]{40}")
-SAFE_ACTIONS = {"add", "create", "change", "update", "read", "no-op", "noop", "refresh"}
 IAM_OR_NETWORK = re.compile(
     r"(?:^|_)(?:iam|role|rolebinding|service_account|acl|access|identity|network|subnet|subnetwork|firewall|"
     r"router|route|vpc|peering|nat|security_group)(?:_|$)"
@@ -71,14 +75,36 @@ def _word(value) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _rows(listed) -> list | None:
+    """(type, address) of every changed resource, or None when the change list cannot be read."""
+    if not isinstance(listed, list):
+        return None
+    rows = []
+    for change in listed:
+        resources = _lower(change).get("resources")
+        if not isinstance(resources, list):
+            return None
+        for resource in resources:
+            item = _lower(resource)
+            rows.append((_word(_lower(item.get("metadata")).get("type")).lower(), _word(item.get("address"))))
+    return rows
+
+
+def _counts(delta) -> tuple | None:
+    item = _lower(delta)
+    counts = tuple(item.get(k) for k in ("addcount", "changecount", "deletecount"))
+    return counts if all(type(n) is int and n >= 0 for n in counts) else None
+
+
 def parse_spacectl(run_list, changes) -> list | None:
-    """Normalise spacectl JSON. ASSUMED shape, unverified; keys are matched without regard to case:
+    """Normalise spacectl v1.10.0 JSON; keys are matched without regard to case:
 
-    run_list  [{"id", "type": "TRACKED"|"PROPOSED"|..., "state", "createdAt": int, "commit": {"hash"}}]
-    changes   {run id: [{"action", "entity": {"type", "address"}}]}; a missing run id means unknown
+    run_list  [{"id", "state", "createdAt": int, "commit": {"hash"},
+                "delta": {"addCount", "changeCount", "deleteCount"} | null, ...}]
+    changes   {run id: [{"Resources": [{"Address", "Metadata": {"Type"}}]}]}; a missing run id is unknown
 
-    Returns [{"id", "type", "state", "created", "commit", "changes": [(action, type, address)] | None}],
-    or None when any run cannot be read. An unreadable change list is None for that run.
+    Returns [{"id", "state", "created", "commit", "delta": (add, change, delete) | None,
+    "changes": [(type, address)] | None}], or None when any run cannot be read.
     """
     if not isinstance(run_list, list):
         return None
@@ -88,34 +114,30 @@ def parse_spacectl(run_list, changes) -> list | None:
         item = _lower(raw)
         run = {
             "id": _word(item.get("id")),
-            "type": _word(item.get("type")).upper(),
             "state": _word(item.get("state")).upper(),
             "commit": _word(_lower(item.get("commit")).get("hash")).lower(),
             "created": item.get("createdat") if type(item.get("createdat")) is int else None,
-            "changes": None,
+            "delta": _counts(item.get("delta")),
         }
-        if not (run["id"] and run["type"] and run["state"] and SHA.fullmatch(run["commit"])):
+        if not (run["id"] and run["state"] and SHA.fullmatch(run["commit"])):
             return None
-        listed = changes.get(run["id"])
-        if isinstance(listed, list):
-            rows = []
-            for change in listed:
-                entity = _lower(_lower(change).get("entity"))
-                rows.append((_word(_lower(change).get("action")).lower(), _word(entity.get("type")).lower(),
-                             _word(entity.get("address"))))
-            run["changes"] = rows
+        run["changes"] = _rows(changes.get(run["id"]))
         runs.append(run)
     return runs if len({r["id"] for r in runs}) == len(runs) else None
 
 
-def _findings(rows: list, approved: list) -> set:
+def _findings(run: dict, approved: list) -> set:
     found = set()
-    for action, kind, address in rows:
+    delta, rows = run["delta"], run["changes"]
+    if delta and delta[2]:
+        found.add("the run deletes or replaces resources")
+    if delta and any(delta) and rows == []:
+        found.add("the run counts changes but its change list is empty")
+    for kind, address in rows or []:
         label = gd._text(address or kind or "unnamed resource")
-        if not (action and kind):
-            found.add(f"change with unknown action or type: {label}")
-        elif action not in SAFE_ACTIONS:
-            found.add(f"{gd._text(action)} is not a create or update: {label}")
+        found.add(f"cannot tell a create or update from a replacement: {label}")
+        if not kind:
+            found.add(f"change with unknown type: {label}")
         elif IAM_OR_NETWORK.search(kind):
             found.add(f"IAM or network change: {label}")
         elif kind not in approved:
@@ -153,7 +175,7 @@ def _well_formed(data) -> bool:
                 return False
             if not (isinstance(step["unknown"], list) and all(isinstance(r, str) for r in step["unknown"])):
                 return False
-            if not (isinstance(step["planned"], str) and isinstance(step["conflict"], bool)):
+            if not isinstance(step["conflict"], bool):
                 return False
     except (KeyError, TypeError, AttributeError):
         return False
@@ -220,7 +242,7 @@ def start(path: Path, ticket: str, steps: list) -> bool:
                                             for s in data["steps"]] != plan:
                 raise StateError("a different plan is already recorded for this ticket; it needs a new approval")
             return False
-        empty = {"number": None, "head": "", "merge": "", "conflict": False, "planned": "", "findings": {},
+        empty = {"number": None, "head": "", "merge": "", "conflict": False, "findings": {},
                  "deploy": None, "runtime": None, "unknown": []}
         gd._write(path, {"schema": SCHEMA, "ticket": ticket, "actions": {},
                          "steps": [dict(s, **json.loads(json.dumps(empty))) for s in plan]})
@@ -256,7 +278,7 @@ def record_pr(path: Path, index: int, pr) -> bool:
 
 
 def observe(path: Path, stack: str, run_list, changes) -> None:
-    """Apply one stack's run list. Only TRACKED runs for a step's merge commit can count as a deploy."""
+    """Apply one stack's run list. Only a run for a step's merge commit can count as its deploy."""
     runs = parse_spacectl(run_list, changes)
     with _update(path) as data:
         matching = [s for s in data["steps"] if s["stack"] == stack]
@@ -267,16 +289,12 @@ def observe(path: Path, stack: str, run_list, changes) -> None:
                 mine = [r for r in runs or [] if commit and r["commit"] == commit]
                 found = set()
                 for run in mine:
-                    found |= _findings(run["changes"] or [], step["resources"])
+                    found |= _findings(run, step["resources"])
                 if found:
                     step["findings"][commit] = sorted(found | set(step["findings"].get(commit, [])))
-            head_runs = [r for r in runs or [] if r["commit"] == step["head"]]
-            checked = bool(head_runs) and all(r["changes"] is not None and r["state"] == "FINISHED"
-                                              for r in head_runs)
-            step["planned"] = step["head"] if checked else ""
             unknown = set(step["unknown"])
             for run in runs or []:
-                if run["type"] == "TRACKED" and step["merge"] and run["commit"] == step["merge"]:
+                if step["merge"] and run["commit"] == step["merge"]:
                     if run["changes"] is None:
                         unknown.add(run["id"])
                     else:
@@ -293,10 +311,9 @@ def _deploy(runs: list | None, merge: str, unknown: set) -> dict:
         return result("pending", "run list unreadable")
     if not merge:
         return result("pending", "not merged")
-    mine = [r for r in runs if r["commit"] == merge]
-    tracked = [r for r in mine if r["type"] == "TRACKED"]
+    tracked = [r for r in runs if r["commit"] == merge]
     if not tracked:
-        return result("pending", "only a plan exists, no tracked run" if mine else "no tracked run for the merge commit")
+        return result("pending", "no tracked run for the merge commit")
     if len(tracked) > 1:
         stamps = [r["created"] for r in tracked]
         if None in stamps or stamps.count(max(stamps)) > 1:
@@ -309,6 +326,8 @@ def _deploy(runs: list | None, merge: str, unknown: set) -> dict:
         return result("pending", f"tracked run {gd._text(run['state'])}", name)
     if unknown:
         return result("pending", "change list of a tracked run is unavailable", name)
+    if run["delta"] is None:
+        return result("pending", "change counts of the tracked run are unavailable", name)
     return result("applied", "", name)
 
 
@@ -375,9 +394,7 @@ def _step_state(step: dict, earlier_done: bool) -> tuple:
             return "pending", "waiting for an earlier PR"
         if step["number"] is None:
             return "pending", "no verified PR"
-        if step["planned"] != step["head"]:
-            return "pending", "plan of the PR head not checked"
-        return "pending", "awaiting merge authorization"
+        return "pending", "awaiting merge authorization; the PR plan is not read here, check it in Spacelift"
     if not earlier_done:
         return "blocked", "merged before an earlier PR was verified"
     deploy = step["deploy"] or {"state": "pending", "reason": "tracked run not read", "run": ""}

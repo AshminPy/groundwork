@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic checks for scripts/groundwork_onboarding.py: run matching by merge commit and stack,
-plans never counting as deploys, blocking changes, PR order, once-only external writes and restart.
-Synthetic fixtures; the spacectl shape is assumed. Every state file lives in a temporary directory.
+blocking changes, PR order, once-only external writes and restart.
+Synthetic fixtures with the field sets of spacectl v1.10.0 source. Every state file lives in a temporary directory.
 
 Run: python3 tests/test_onboarding.py   (or: python3 -m pytest tests -q)
 """
@@ -69,12 +69,20 @@ def pr(index=0, head=HEAD, merge=None, number=7):
             "state": "MERGED" if merge else "OPEN", "mergeCommit": {"oid": merge} if merge else None}
 
 
-def run(rid, commit=MERGE, kind="TRACKED", state="FINISHED", created=1):
-    return {"id": rid, "type": kind, "state": state, "createdAt": created, "commit": {"hash": commit}}
+def run(rid, commit=MERGE, state="FINISHED", created=1, add=0, changed=0, delete=0):
+    """One entry of `spacectl stack run list -o json` (runsJSONQuery)."""
+    return {"id": rid, "branch": "main", "canRetry": False, "comments": [],
+            "commit": {"authorLogin": "dev", "authorName": "Dev", "hash": commit}, "createdAt": created,
+            "delta": {"addCount": add, "changeCount": changed, "deleteCount": delete, "resources": 0},
+            "driftDetection": False, "expired": False, "isMostRecent": True, "needsApproval": False,
+            "state": state, "title": "change", "triggeredBy": ""}
 
 
-def change(action="ADD", kind="google_storage_bucket", address="x.y"):
-    return {"action": action, "entity": {"type": kind, "address": address}}
+def changes(*kinds, address="x.y"):
+    """`spacectl stack changes` (runChangesData); no kinds means a run that changed nothing."""
+    if not kinds:
+        return []
+    return [{"Resources": [{"Address": address, "PreviousAddress": "", "Metadata": {"Type": k}} for k in kinds]}]
 
 
 def step(path, index=0):
@@ -86,9 +94,8 @@ def merged(path, index=0, merge=MERGE) -> None:
 
 
 def deployed(path, index=0, merge=MERGE, rid="r1") -> None:
-    kind = STEPS[index]["resources"][0]
     merged(path, index, merge)
-    o.observe(path, STEPS[index]["stack"], [run(rid, merge)], {rid: [change(kind=kind)]})
+    o.observe(path, STEPS[index]["stack"], [run(rid, merge)], {rid: changes()})
     o.record_runtime(path, index, rid, True)
 
 
@@ -96,12 +103,11 @@ def test_done_only_with_all_evidence() -> None:
     path = fresh()
     check("nothing recorded is pending", o.status(path)["technical"] == "pending")
     o.record_pr(path, 0, pr())
-    check("plan not read yet", step(path)["reason"] == "plan of the PR head not checked", step(path))
-    o.observe(path, "infra-dev", [run("p1", HEAD, "PROPOSED")], {"p1": [change()]})
-    check("checked plan waits for merge", step(path)["reason"] == "awaiting merge authorization", step(path))
+    check("unmerged waits and says the plan is not read",
+          step(path)["state"] == "pending" and "plan is not read" in step(path)["reason"], step(path))
     merged(path)
     check("merged without a run is pending", step(path)["state"] == "pending", step(path))
-    o.observe(path, "infra-dev", [run("r1")], {"r1": [change()]})
+    o.observe(path, "infra-dev", [run("r1")], {"r1": changes()})
     check("applied without runtime check is pending", step(path)["reason"] == "runtime check not recorded")
     o.record_runtime(path, 0, "r1", True)
     check("step done", step(path)["state"] == "done", step(path))
@@ -111,22 +117,12 @@ def test_done_only_with_all_evidence() -> None:
     finish()
 
 
-def test_plan_is_never_a_deploy() -> None:
-    path = fresh()
-    merged(path)
-    o.observe(path, "infra-dev", [run("p1", kind="PROPOSED")], {"p1": [change()]})
-    check("finished plan on the merge commit is pending",
-          step(path)["state"] == "pending" and "only a plan" in step(path)["reason"], step(path))
-    check("runtime cannot be recorded for a plan", refused(lambda: o.record_runtime(path, 0, "p1", True)))
-    finish()
-
-
 def test_match_by_commit_and_stack() -> None:
     path = fresh()
     merged(path)
-    o.observe(path, "infra-dev", [run("r1", OTHER)], {"r1": [change()]})
+    o.observe(path, "infra-dev", [run("r1", OTHER)], {"r1": changes()})
     check("other commit does not match", step(path)["state"] == "pending")
-    o.observe(path, "apps-dev", [run("r1")], {"r1": [change()]})
+    o.observe(path, "apps-dev", [run("r1")], {"r1": changes()})
     check("run of another stack does not match",
           step(path)["reason"] == "no tracked run for the merge commit", step(path))
     check("unknown stack refused", refused(lambda: o.observe(path, "nope", [], {})))
@@ -139,16 +135,17 @@ def test_run_states() -> None:
     path = fresh()
     merged(path)
     for state in ("QUEUED", "UNCONFIRMED", "APPLYING", "SOMETHING_NEW"):
-        o.observe(path, "infra-dev", [run("r1", state=state)], {"r1": [change()]})
+        o.observe(path, "infra-dev", [run("r1", state=state)], {"r1": changes()})
         check(f"{state} is pending", step(path)["state"] == "pending", step(path))
     for state in sorted(o.FAILED_STATES):
-        o.observe(path, "infra-dev", [run("r1", state=state)], {"r1": [change()]})
+        o.observe(path, "infra-dev", [run("r1", state=state)], {"r1": changes()})
         check(f"{state} is blocked", step(path)["state"] == "blocked", step(path))
-    o.observe(path, "infra-dev", [run("r1", state="FAILED"), run("r2", created=2)], {"r1": [], "r2": [change()]})
+    both = {"r1": changes(), "r2": changes()}
+    o.observe(path, "infra-dev", [run("r1", state="FAILED"), run("r2", created=2)], both)
     check("a later successful retry counts", step(path)["reason"] == "runtime check not recorded", step(path))
-    o.observe(path, "infra-dev", [run("r2"), run("r3", state="FAILED", created=2)], {"r2": [change()]})
+    o.observe(path, "infra-dev", [run("r2"), run("r3", state="FAILED", created=2)], {"r2": changes()})
     check("a later failed run wins", step(path)["state"] == "blocked", step(path))
-    o.observe(path, "infra-dev", [run("r1"), run("r2")], {"r1": [change()], "r2": [change()]})
+    o.observe(path, "infra-dev", [run("r1"), run("r2")], both)
     check("latest run cannot be told", step(path)["state"] == "blocked", step(path))
     finish()
 
@@ -159,83 +156,67 @@ def test_unknown_data_never_passes() -> None:
     bad = {
         "no run list": None,
         "error object": {"error": "not signed in"},
-        "missing state": [{"id": "r1", "type": "TRACKED", "commit": {"hash": MERGE}}],
-        "missing commit": [{"id": "r1", "type": "TRACKED", "state": "FINISHED"}],
+        "missing state": [{k: v for k, v in run("r1").items() if k != "state"}],
+        "missing commit": [{k: v for k, v in run("r1").items() if k != "commit"}],
         "one bad entry": [run("r1"), {}],
         "duplicate run id": [run("r1"), run("r1")],
     }
     for label, runs in bad.items():
-        o.observe(path, "infra-dev", runs, {"r1": [change()]})
+        o.observe(path, "infra-dev", runs, {"r1": changes()})
         check(f"{label} is pending", step(path)["reason"] == "run list unreadable", step(path))
-    for label, listed in (("no change list", {}), ("change list not a list", {"r1": "1 to add"}), ("none", None)):
+    for label, listed in (("no change list", {}), ("change list not a list", {"r1": "1 to add"}),
+                          ("null output", {"r1": None}), ("no Resources", {"r1": [{}]}),
+                          ("null Resources", {"r1": [{"Resources": None}]}), ("none", None)):
         o.observe(path, "infra-dev", [run("r1")], listed)
         check(f"{label} is pending", step(path)["state"] == "pending", step(path))
+    for label, delta in (("null delta", None), ("delta without deleteCount", {"addCount": 0, "changeCount": 0})):
+        o.observe(path, "infra-dev", [dict(run("r1"), delta=delta)], {"r1": changes()})
+        check(f"{label} is pending", "change counts" in step(path)["reason"], step(path))
     for label, pr_out in (("not a dict", None), ("other repo", pr(1)), ("no head", dict(pr(), headRefOid=""))):
         check(f"PR output refused: {label}", o.record_pr(path, 0, pr_out) is False)
     other = fresh()
     o.record_pr(other, 0, dict(pr(), state="MERGED", mergeCommit=None))
     check("merged without a merge commit is not merged", step(other)["state"] == "pending")
-    o.observe(path, "infra-dev", [run("r1")], {"r1": []})
+    o.observe(path, "infra-dev", [run("r1")], {"r1": [{"Resources": []}]})
     check("an explicit empty change list is a no-op apply", step(path)["reason"] == "runtime check not recorded")
     finish()
 
 
-def test_upper_case_keys() -> None:
-    path = fresh()
-    merged(path)
-    runs = [{"ID": "r1", "Type": "TRACKED", "State": "FINISHED", "CreatedAt": 1, "Commit": {"Hash": MERGE}}]
-    o.observe(path, "infra-dev", runs, {"r1": [{"Action": "DELETE", "Entity": {"Type": "google_storage_bucket"}}]})
-    check("delete found whatever the key case", step(path)["state"] == "blocked", step(path))
-    finish()
-
-
 def test_blocking_changes() -> None:
+    bucket = "google_storage_bucket"
     cases = {
-        "delete": change("DELETE"),
-        "replace": change("REPLACE"),
-        "destroy before add": change("DESTROY_BEFORE_ADD"),
-        "add before destroy": change("ADD_BEFORE_DESTROY"),
-        "forget": change("FORGET"),
-        "unknown action": change("MYSTERY"),
-        "no action": change(""),
-        "no type": change(kind=""),
-        "not an object": "1 to add",
-        "iam member": change(kind="google_project_iam_member"),
-        "bucket iam": change(kind="google_storage_bucket_iam_binding"),
-        "service account": change(kind="google_service_account"),
-        "cluster role": change(kind="kubernetes_cluster_role_binding"),
-        "firewall": change(kind="google_compute_firewall"),
-        "network": change(kind="google_compute_network"),
-        "unapproved type": change(kind="google_sql_database_instance"),
+        "delete count": (run("r1", delete=1), changes(bucket), "deletes or replaces"),
+        "delete count without a list": (run("r1", delete=1), None, "deletes or replaces"),
+        "counted but not listed": (run("r1", add=1), changes(), "change list is empty"),
+        "approved create": (run("r1", add=1), changes(bucket), "cannot tell"),
+        "approved update": (run("r1", changed=1), changes(bucket), "cannot tell"),
+        "listed but not counted": (run("r1"), changes(bucket), "cannot tell"),
+        "no type": (run("r1", add=1), changes(""), "unknown type"),
+        "iam member": (run("r1", add=1), changes("google_project_iam_member"), "IAM or network"),
+        "bucket iam": (run("r1", add=1), changes("google_storage_bucket_iam_binding"), "IAM or network"),
+        "service account": (run("r1", add=1), changes("google_service_account"), "IAM or network"),
+        "cluster role": (run("r1", add=1), changes("kubernetes_cluster_role_binding"), "IAM or network"),
+        "firewall": (run("r1", add=1), changes("google_compute_firewall"), "IAM or network"),
+        "unapproved type": (run("r1", add=1), changes("google_sql_database_instance"), "outside the approved"),
     }
-    for label, bad in cases.items():
+    for label, (entry, listed, reason) in cases.items():
         for state in ("UNCONFIRMED", "FINISHED"):
             path = fresh()
             merged(path)
-            o.observe(path, "infra-dev", [run("r1", state=state)], {"r1": [change(), bad]})
-            check(f"{label} blocks ({state})", step(path)["state"] == "blocked", step(path))
-    iam = fresh([dict(STEPS[0], resources=["google_project_iam_member"])])
-    merged(iam)
-    o.observe(iam, "infra-dev", [run("r1")], {"r1": [change(kind="google_project_iam_member")]})
-    check("IAM blocks even when listed as approved", step(iam)["state"] == "blocked")
+            o.observe(path, "infra-dev", [dict(entry, state=state)], {"r1": listed})
+            check(f"{label} blocks ({state})",
+                  step(path)["state"] == "blocked" and reason in step(path)["reason"], step(path))
     finish()
 
 
 def test_finding_stays_for_its_commit() -> None:
     path = fresh()
-    o.record_pr(path, 0, pr())
-    o.observe(path, "infra-dev", [run("p1", HEAD, "PROPOSED")], {"p1": [change("DELETE")]})
-    check("a delete in the PR plan blocks before merge", step(path)["state"] == "blocked", step(path))
+    merged(path)
+    o.observe(path, "infra-dev", [run("r1", delete=1)], {"r1": changes("google_storage_bucket")})
+    o.observe(path, "infra-dev", [run("r1")], {"r1": changes()})
+    check("a finding on the merge commit stays", step(path)["state"] == "blocked")
     o.observe(path, "infra-dev", None, None)
     check("unreadable data does not clear it", step(path)["state"] == "blocked")
-    o.record_pr(path, 0, pr(head=HEAD2))
-    check("a new head needs its own plan check", step(path)["reason"] == "plan of the PR head not checked")
-    o.observe(path, "infra-dev", [run("p2", HEAD2, "PROPOSED")], {"p2": [change()]})
-    check("clean new plan clears it", step(path)["reason"] == "awaiting merge authorization", step(path))
-    merged(path)
-    o.observe(path, "infra-dev", [run("r1")], {"r1": [change("DELETE")]})
-    o.observe(path, "infra-dev", [run("r1")], {"r1": [change()]})
-    check("a finding on the merge commit stays", step(path)["state"] == "blocked")
     finish()
 
 
@@ -244,13 +225,13 @@ def test_earlier_run_with_unknown_changes() -> None:
         path = fresh()
         merged(path)
         runs = [run("r1", state=state), run("r2", created=2)]
-        o.observe(path, "infra-dev", runs, {"r2": [change()]})
+        o.observe(path, "infra-dev", runs, {"r2": changes()})
         check(f"earlier {state} run without changes keeps it pending",
               step(path)["state"] == "pending" and "change list" in step(path)["reason"], step(path))
-        o.observe(path, "infra-dev", [run("r2", created=2)], {"r2": [change()]})
+        o.observe(path, "infra-dev", [run("r2", created=2)], {"r2": changes()})
         check(f"dropping the {state} run from the list does not clear it",
               step(path)["state"] == "pending", step(path))
-        o.observe(path, "infra-dev", runs, {"r1": [], "r2": [change()]})
+        o.observe(path, "infra-dev", runs, {"r1": changes(), "r2": changes()})
         check(f"reading the {state} run's changes clears it",
               step(path)["reason"] == "runtime check not recorded", step(path))
     finish()
@@ -269,11 +250,11 @@ def test_one_pr_per_step() -> None:
 def test_runtime_and_new_run() -> None:
     path = fresh()
     merged(path)
-    o.observe(path, "infra-dev", [run("r1")], {"r1": [change()]})
+    o.observe(path, "infra-dev", [run("r1")], {"r1": changes()})
     o.record_runtime(path, 0, "r1", "yes")
     check("only True is healthy", step(path)["reason"] == "runtime check failed", step(path))
     o.record_runtime(path, 0, "r1", True)
-    o.observe(path, "infra-dev", [run("r1"), run("r2", created=2)], {"r1": [change()], "r2": [change()]})
+    o.observe(path, "infra-dev", [run("r1"), run("r2", created=2)], {"r1": changes(), "r2": changes()})
     check("a newer run needs its own runtime check", step(path)["reason"] == "runtime check not recorded")
     check("stale run id refused", refused(lambda: o.record_runtime(path, 0, "r1", True)))
     finish()
