@@ -76,3 +76,4 @@ UNCERTAINTY         None.
 - `python3 tests/test_task_lifecycle.py`
 - `python3 tests/test_permission_boundaries.py`
 - `openspec validate core-evidence-receipts --strict`
+- `python3 scripts/check_test_isolation.py --only test_evidence`
