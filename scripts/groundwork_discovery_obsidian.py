@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Obsidian source reader for the discovery projection.
 
-Reads only the folders it is given (from configuration), never a vault root. A note is a pending task
+Reads only the folders it is given (from configuration), never a vault root or a vault inside them. A note is a pending task
 when its frontmatter has a `status` that is not a finished one. Frontmatter `task_id` shaped like a
 Jira key links the note to that issue; GitHub pull request URLs in the body are mentions.
 
@@ -26,7 +26,7 @@ MAX_FILES = 500
 MAX_BYTES = 256 * 1024
 JIRA_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d{1,7}")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,9})\b")
-UNCHECKED = re.compile(r"^\s*[-*] \[ \] +(\S.*)$", re.MULTILINE)
+UNCHECKED = re.compile(r"^[ \t]*[-*] \[ \] +(\S.*)$", re.MULTILINE)
 
 
 class _Malformed(Exception):
@@ -100,6 +100,10 @@ def read(folders, jira_site: str = "") -> dict:
             continue
         read_folders += 1
         for base, dirs, files in os.walk(root, onerror=unreadable, followlinks=False):
+            if ".obsidian" in dirs or ".obsidian" in files:  # the root was checked above
+                problems.append(f"folder is a whole vault, not read: {base}")
+                dirs[:] = []
+                continue
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
             counts["entries"] += len(dirs) + len(files)
             if counts["entries"] > MAX_ENTRIES:

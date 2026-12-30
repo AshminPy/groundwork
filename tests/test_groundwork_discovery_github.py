@@ -70,6 +70,13 @@ def test_failed_and_stale():
         check(f"{name} is a failed read", out["ok"] is False and out["records"] == [] and out["error"], out)
 
 
+def test_future_read_time():
+    out = read(live([row()], at=int(NOW * 1000) + 3_600_000))
+    check("future read time is a failed read", out["ok"] is False and out["records"] == [], out)
+    out = read(live([row()], at=int(NOW * 1000) + 5_000))
+    check("small clock difference accepted", out["ok"], out)
+
+
 def test_partial():
     out = read(live([row()], more=True))
     check("cut list is partial", out["ok"] and not out["complete"], out)

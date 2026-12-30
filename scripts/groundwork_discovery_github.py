@@ -11,7 +11,8 @@ calls no provider. Fields used:
            review, checks, runs: [{"url"}], unread
   reviews  pull requests awaiting the owner's review: repo, number, title, url, draft, updated
 
-A payload with a problem, without a successful read, or older than max_age is a failed read, so known
+A payload with a problem, without a successful read, older than max_age or dated in the future is a
+failed read, so known
 pull requests are kept. A Spacelift check run URL on a pull request becomes an exact link to that
 run; a run shown on more than one pull request is only a mention. Jira keys found in a title or
 branch are mentions. Never raises on malformed input. Standard library only.
@@ -30,6 +31,7 @@ import groundwork_discovery as gd  # noqa: E402
 
 HOST = "github.com"
 MAX_AGE = 1800  # seconds; twice the collector's slowest pace
+CLOCK_SKEW = 60  # seconds a read time may lie in the future
 RUN_URL = re.compile(r"https://[\w.-]+/stack/([\w-]+)/run/(\w+)")
 JIRA_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b")
 REPO = re.compile(r"[\w.-]+/[\w.-]+")
@@ -91,6 +93,8 @@ def read(payload, jira_site: str = "", max_age: int = MAX_AGE, now: float | None
     if type(at) is not int or not 0 < at < 10 ** 15:
         return _failed("collector has no successful read")
     age = (time.time() if now is None else now) - at / 1000
+    if age < -CLOCK_SKEW:
+        return _failed("collector read time is in the future")
     if age > max_age:
         return _failed(f"collector data is stale: last read {int(age // 60)} minutes ago")
     mine, reviews = payload.get("prs"), payload.get("reviews")

@@ -8,6 +8,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -101,6 +102,27 @@ def test_bounds_and_malformed():
         check("entry limit", not out["complete"] and "limit" in out["error"], out)
     finally:
         o.MAX_FILES, o.MAX_ENTRIES = saved
+
+
+def test_blank_lines_read_in_bounded_time():
+    folder = tmp()
+    note(folder, "a.md", body="\n" * 40_000 + "end")
+    start = time.monotonic()
+    out = o.read([str(folder)])
+    took = time.monotonic() - start
+    check("under two seconds", took < 2, f"{took:.1f}s")
+    check("read", len(out["records"]) == 1 and out["records"][0]["next_action"] == "", out)
+
+
+def test_nested_vault_not_entered():
+    folder = tmp()
+    note(folder, "a.md")
+    (folder / "inner" / ".obsidian").mkdir(parents=True)
+    note(folder, "inner/b.md")
+    note(folder, "inner/deeper/c.md")
+    out = o.read([str(folder)])
+    check("only the outer note", [r["title"] for r in out["records"]] == ["a"], out)
+    check("reported as partial", not out["complete"] and "vault" in out["error"], out)
 
 
 def test_projection_accepts_records():

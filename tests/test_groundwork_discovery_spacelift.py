@@ -30,7 +30,11 @@ def check(name, condition, detail=""):
 
 
 def run(identity="R1", commit=SHA):
-    return {"id": identity, "type": "PROPOSED", "state": "FINISHED", "createdAt": 1, "commit": {"hash": commit}}
+    """The fields spacectl v1.10.0 prints (internal/cmd/stack/run_list.go, runsJSONQuery)."""
+    return {"id": identity, "branch": "feat/x", "canRetry": False, "comments": None,
+            "commit": {"authorLogin": "dev", "authorName": "Dev", "hash": commit}, "createdAt": 1,
+            "delta": None, "driftDetection": False, "expired": False, "isMostRecent": True,
+            "needsApproval": False, "state": "FINISHED", "title": "Rotate", "triggeredBy": ""}
 
 
 def test_commit_join():
@@ -62,9 +66,43 @@ def test_partial_and_failed():
 
 def test_malformed():
     bad = [None, {}, run(commit="abc"), run(identity="a/b"), {**run(), "commit": "x"}]
-    out = s.read({"st": [run()] + bad}, prs=PRS + [None, {"id": 3}], wanted=None)
+    out = s.read({"st": [run()] + bad}, prs=PRS)
     check("malformed skipped and counted",
           len(out["records"]) == 1 and not out["complete"] and "5 malformed" in out["error"], out)
+
+
+def test_empty_list_is_null():
+    for text in ("null", "null\n", b"null", "[]"):
+        out = s.read({"st": text}, prs=PRS)
+        check(f"{text!r} is an empty list", out["ok"] and out["complete"] and out["records"] == [], out)
+
+
+def test_incomplete_inputs():
+    one = {"st": [run()]}
+    wanted = d.run_id("st", "R9")
+    for name, extra in (("pull requests unavailable", {"prs": None}),
+                        ("pull requests not a list", {"prs": "x"}),
+                        ("malformed pull request", {"prs": PRS + [None]}),
+                        ("pull request without commits", {"prs": PRS + [{"id": PR2}]}),
+                        ("malformed commit", {"prs": [{"id": PR, "commits": [SHA, "abc"]}]}),
+                        ("wanted run missing", {"prs": PRS, "wanted": [wanted]}),
+                        ("wanted unavailable", {"prs": PRS, "wanted": None}),
+                        ("malformed wanted", {"prs": PRS, "wanted": [3]}),
+                        ("expected stack missing", {"prs": PRS, "stacks": ["st", "other"]}),
+                        ("expected stacks unreadable", {"prs": PRS, "stacks": "st"})):
+        out = s.read(one, **extra)
+        check(f"{name} is partial", out["ok"] and not out["complete"] and out["error"], out)
+    out = s.read(one, prs=PRS, wanted=[d.run_id("st", "R1")], stacks=["st"])
+    check("everything present is complete", out["complete"], out)
+
+
+def test_pull_request_outage_keeps_the_run():
+    path = Path(tempfile.mkdtemp()) / "discovery" / "projection.json"
+    d.refresh([s.read({"st": [run()]}, prs=PRS)], path)
+    d.refresh([s.read({"st": [run()]}, prs=None)], path)
+    record = d.load(path)["records"][d.run_id("st", "R1")]
+    check("run not marked absent", record["present"] is True, record)
+    check("source is partial", d.view(path)["sources"]["spacelift"]["state"] == "partial")
 
 
 def test_merges_with_pr():
