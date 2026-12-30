@@ -1795,8 +1795,12 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     be in (`cd ~ && rm .claude/hooks/x`, a session started in the config directory, `env -C`), and `sh -c` / `eval`
     strings are checked the same way (independent review)."""
     cdir = str(gt.claude_dir())
-    markers = PROTECTED_TEXT + (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
-                                "~/.claude/hooks", ".claude/settings")
+    path_markers = (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
+                    "~/.claude/hooks", ".claude/settings")
+
+    def names_marker(text: str) -> bool:
+        # variable and setting names are case-sensitive; paths follow the filesystem's case rule
+        return any(m in text for m in PROTECTED_TEXT) or any(_fold(m) in _fold(text) for m in path_markers)
     config_name = os.path.basename(cdir.rstrip("/")) or ".claude"
     protected = [os.path.join(cdir, "hooks"), os.path.join(cdir, "groundwork"), str(gt.tasks_root())]
 
@@ -1851,7 +1855,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     for s in segs:
         argv = unwrap_run(s["argv"]) or s["argv"]
         text = os.path.expandvars(" ".join(s["argv"] + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
-        named = inside or any(_fold(m) in _fold(text) for m in markers)
+        named = inside or names_marker(text)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])
             raw = words[0] if words else "~"
@@ -1883,7 +1887,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
             if inner:
                 inner_segs = split_segments(inner)
                 if inner_segs is None:
-                    if _fold(config_name) in _fold(inner) or any(_fold(m) in _fold(inner) for m in markers):
+                    if _fold(config_name) in _fold(inner) or names_marker(inner):
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True

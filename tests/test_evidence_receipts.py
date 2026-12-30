@@ -301,6 +301,14 @@ def test_review_findings() -> None:
             out = env.pre(repo, "Write", {"file_path": str(upper), "content": "{}"})
             check("a case variant of the receipt store path is denied too",
                   ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny", str(out))
+            (repo / "hooks").mkdir(exist_ok=True)
+            (repo / "hooks" / "groundwork_task_gate.py").write_text("# x\n")
+            for cmd in ("echo '# x' >> hooks/groundwork_task_gate.py", "rm hooks/groundwork_task_gate.py",
+                        "echo x > docs/Groundwork/Tasks.md", "echo disableallhooks > notes.txt"):
+                out = env.pre(repo, "Bash", {"command": cmd})
+                check(f"an ordinary repository file is not protected by case folding: {cmd}",
+                      ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") not in ("ask", "deny"),
+                      str(out))
             for cmd in (f"echo x >> {upper}", f"rm {upper}"):
                 out = env.pre(repo, "Bash", {"command": cmd})
                 check(f"a case variant in a command asks the owner: {cmd.split()[0]}",
