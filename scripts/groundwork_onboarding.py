@@ -10,15 +10,18 @@ lock). A file that is unreadable or has an unknown schema version is refused and
 
   start(path, ticket, steps)                 steps in merge order: {"repo", "stack", "resources": [types]}
   record_pr(path, step, pr)                  pr: `gh pr view --json number,url,state,headRefOid,mergeCommit`
-  observe(path, stack, run_list, changes)    `spacectl stack run list -o json` of one stack, and the output of
-                                             `spacectl stack changes` for each run, by run id
+  observe(path, stack, run_list, changes, max_results)
+                                             `spacectl stack run list -o json --max-results <max_results>` of one
+                                             stack, and `spacectl stack changes` output for each run, by run id
   record_runtime(path, step, run, healthy)   read-only runtime check of one applied run
   claim / confirm / release(path, action)    "create-pr:<step>", "teams:<step>", "jira", "note"
   status(path)
 
 A step is done only when a run of its stack, for its merge commit, finished with no resource change and
-its runtime check passed. A tracked run of the merge commit seen without a change list keeps the step
-pending until that list is read. Missing or unrecognised data gives pending or blocked.
+its runtime check passed. A drift detection run is never that run. The step stays pending while the run
+list is not shorter than max_results (it may be truncated), a run of the merge commit is neither
+finished nor failed or has no change list, or one recorded earlier is missing from the list. Missing or
+unrecognised data gives pending or blocked.
 
 Every resource change blocks: `spacectl stack changes` gives no action, so a create or update cannot be
 told from a replacement. The reasons also name a delete count, a resource type that looks like IAM or
@@ -100,10 +103,10 @@ def parse_spacectl(run_list, changes) -> list | None:
     """Normalise spacectl v1.10.0 JSON; keys are matched without regard to case:
 
     run_list  [{"id", "state", "createdAt": int, "commit": {"hash"},
-                "delta": {"addCount", "changeCount", "deleteCount"} | null, ...}]
+                "delta": {"addCount", "changeCount", "deleteCount"} | null, "driftDetection": bool, ...}]
     changes   {run id: [{"Resources": [{"Address", "Metadata": {"Type"}}]}]}; a missing run id is unknown
 
-    Returns [{"id", "state", "created", "commit", "delta": (add, change, delete) | None,
+    Returns [{"id", "state", "created", "commit", "drift", "delta": (add, change, delete) | None,
     "changes": [(type, address)] | None}], or None when any run cannot be read.
     """
     if not isinstance(run_list, list):
@@ -118,8 +121,9 @@ def parse_spacectl(run_list, changes) -> list | None:
             "commit": _word(_lower(item.get("commit")).get("hash")).lower(),
             "created": item.get("createdat") if type(item.get("createdat")) is int else None,
             "delta": _counts(item.get("delta")),
+            "drift": item.get("driftdetection"),
         }
-        if not (run["id"] and run["state"] and SHA.fullmatch(run["commit"])):
+        if not (run["id"] and run["state"] and SHA.fullmatch(run["commit"]) and isinstance(run["drift"], bool)):
             return None
         run["changes"] = _rows(changes.get(run["id"]))
         runs.append(run)
@@ -173,7 +177,7 @@ def _well_formed(data) -> bool:
                 return False
             if runtime is not None and not (isinstance(runtime["run"], str) and isinstance(runtime["healthy"], bool)):
                 return False
-            if not (isinstance(step["unknown"], list) and all(isinstance(r, str) for r in step["unknown"])):
+            if not (isinstance(step["seen"], list) and all(isinstance(r, str) for r in step["seen"])):
                 return False
             if not isinstance(step["conflict"], bool):
                 return False
@@ -243,7 +247,7 @@ def start(path: Path, ticket: str, steps: list) -> bool:
                 raise StateError("a different plan is already recorded for this ticket; it needs a new approval")
             return False
         empty = {"number": None, "head": "", "merge": "", "conflict": False, "findings": {},
-                 "deploy": None, "runtime": None, "unknown": []}
+                 "deploy": None, "runtime": None, "seen": []}
         gd._write(path, {"schema": SCHEMA, "ticket": ticket, "actions": {},
                          "steps": [dict(s, **json.loads(json.dumps(empty))) for s in plan]})
     return True
@@ -277,9 +281,12 @@ def record_pr(path: Path, index: int, pr) -> bool:
     return True
 
 
-def observe(path: Path, stack: str, run_list, changes) -> None:
+def observe(path: Path, stack: str, run_list, changes, max_results: int) -> None:
     """Apply one stack's run list. Only a run for a step's merge commit can count as its deploy."""
+    if type(max_results) is not int or max_results < 1:
+        raise StateError("max_results must be the positive --max-results value used for the run list")
     runs = parse_spacectl(run_list, changes)
+    truncated = runs is not None and len(runs) >= max_results
     with _update(path) as data:
         matching = [s for s in data["steps"] if s["stack"] == stack]
         if not matching:
@@ -292,18 +299,13 @@ def observe(path: Path, stack: str, run_list, changes) -> None:
                     found |= _findings(run, step["resources"])
                 if found:
                     step["findings"][commit] = sorted(found | set(step["findings"].get(commit, [])))
-            unknown = set(step["unknown"])
-            for run in runs or []:
-                if step["merge"] and run["commit"] == step["merge"]:
-                    if run["changes"] is None:
-                        unknown.add(run["id"])
-                    else:
-                        unknown.discard(run["id"])
-            step["unknown"] = sorted(unknown)
-            step["deploy"] = _deploy(runs, step["merge"], unknown)
+            listed = {r["id"] for r in runs or [] if step["merge"] and r["commit"] == step["merge"]}
+            missing = runs is not None and not set(step["seen"]) <= listed
+            step["seen"] = sorted(listed | set(step["seen"]))
+            step["deploy"] = _deploy(runs, step["merge"], missing, truncated)
 
 
-def _deploy(runs: list | None, merge: str, unknown: set) -> dict:
+def _deploy(runs: list | None, merge: str, missing: bool, truncated: bool) -> dict:
     def result(state: str, reason: str, run: str = "") -> dict:
         return {"state": state, "reason": reason, "run": run}
 
@@ -311,7 +313,8 @@ def _deploy(runs: list | None, merge: str, unknown: set) -> dict:
         return result("pending", "run list unreadable")
     if not merge:
         return result("pending", "not merged")
-    tracked = [r for r in runs if r["commit"] == merge]
+    mine = [r for r in runs if r["commit"] == merge]
+    tracked = [r for r in mine if not r["drift"]]
     if not tracked:
         return result("pending", "no tracked run for the merge commit")
     if len(tracked) > 1:
@@ -322,9 +325,14 @@ def _deploy(runs: list | None, merge: str, unknown: set) -> dict:
     name = gd._text(run["id"])
     if run["state"] in FAILED_STATES:
         return result("blocked", f"tracked run {gd._text(run['state'])}", name)
-    if run["state"] != "FINISHED":
-        return result("pending", f"tracked run {gd._text(run['state'])}", name)
-    if unknown:
+    for other in [run, *mine]:
+        if other["state"] != "FINISHED" and other["state"] not in FAILED_STATES:
+            return result("pending", f"tracked run {gd._text(other['state'])}", name)
+    if truncated:
+        return result("pending", "the run list may be truncated; read it again with a higher max-results", name)
+    if missing:
+        return result("pending", "a run of the merge commit seen earlier is missing from the list", name)
+    if any(r["changes"] is None for r in mine):
         return result("pending", "change list of a tracked run is unavailable", name)
     if run["delta"] is None:
         return result("pending", "change counts of the tracked run are unavailable", name)
