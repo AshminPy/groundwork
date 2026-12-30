@@ -259,8 +259,7 @@ def test_brief_migration_and_compat() -> None:
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
         path.parent.mkdir(parents=True)
         brief = ("## Goal\nShip continuity.\n\n## Decisions\n- Ledger first, see hooks/groundwork_tasks.py:1\n\n"
-                 "## Next step\nWrite the migration test.\n\n## Snapshot (hook-written 2026-12-30 10:00:00)\n"
-                 "- updated by: Stop · session s1\n")
+                 "## Next step\nWrite the migration test for GW-1.\n")
         path.write_text(brief)
         ctx = env.start(repo, "startup")
         check("without a task the brief loads as before", "Ship continuity." in ctx and "[Groundwork task GW" not in ctx)
@@ -270,7 +269,7 @@ def test_brief_migration_and_compat() -> None:
         env.start(repo, "compact")
         t = env.tasks(repo)["GW-1"]
         check("goal imported", t.get("goal") == "Ship continuity.", str(t.get("goal")))
-        check("next step imported", t.get("next_step") == "Write the migration test.")
+        check("next step imported", t.get("next_step") == "Write the migration test for GW-1.")
         check("decision imported and marked", t.get("decisions", [{}])[0].get("source") == "brief")
         check("migration recorded once", bool(t.get("brief_migrated")))
         check("the brief file is not changed by migration", path.read_text().startswith(brief))
@@ -449,6 +448,23 @@ def test_chatgpt_review_regressions() -> None:
         check("and is bound to that ticket", "s2" in tasks["COR-1"].get("sessions", []))
         check("its compaction reloads that ticket", "[Groundwork task COR-1" in env.start(repo, "compact", session="s2"))
 
+    with tempfile.TemporaryDirectory() as d:  # a mention of another session's ticket never moves this session
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-5 fix the typo in README", session="other")
+        env.pre(repo, "Bash", {"command": "touch a.txt"})
+        env.prompt(repo, "fix the lint warning the same way it was done in COR-5")
+        env.prompt(repo, "use tabs not spaces")
+        env.prompt(repo, "deploy the terraform change the way COR-5 described to the production cluster")
+        tasks = env.tasks(repo)
+        check("a reference to another ticket does not bind this session to it",
+              "s1" not in tasks["COR-5"].get("sessions", []), str(tasks["COR-5"].get("sessions")))
+        check("its prompts stay on its own task",
+              any("tabs" in e.get("text", "") for e in tasks["GW-1"].get("instructions", [])) and
+              not any("tabs" in e.get("text", "") for e in tasks["COR-5"].get("instructions", [])))
+        check("and compaction reloads its own task", "[Groundwork task GW-1" in env.start(repo, "compact"))
+        check("openspec --store … archive is housekeeping", gate.housekeeping_command("openspec --store s archive X"))
+
     with tempfile.TemporaryDirectory() as d:
         base = Path(d)
         env, repo = Env(base), make_repo(base)
@@ -496,9 +512,13 @@ def test_chatgpt_review_regressions() -> None:
             ctx = env.start(repo, source)
             check(f"{source}: nothing from a finished workflow's brief enters the new task",
                   "Old goal" not in ctx and "Old step" not in ctx and not env.tasks(repo)[new].get("goal"), ctx[:300])
-        path.write_text("## Goal\nSomeone else's goal.\n\n## Next step\nTheir step.\n")
+        path.write_text("## Goal\nSomeone else's goal.\n\n## Next step\nTheir step.\n\n"
+                        "## Snapshot (hook-written 2026-12-30 10:00:00)\n- updated by: Stop · session oldsession\n")
+        env.stop(repo, base)  # rewrites the snapshot's session line with this session
         env.start(repo, "compact")
-        check("a brief with no identity is not imported", not env.tasks(repo)[new].get("next_step"))
+        check("a brief with no key is not imported, even after Stop rewrote its snapshot",
+              not env.tasks(repo)[new].get("next_step") and not env.tasks(repo)[new].get("goal"),
+              str(env.tasks(repo)[new].get("goal")))
 
     with tempfile.TemporaryDirectory() as d:  # slow git and a held lock: the decision still arrives in time
         base = Path(d)

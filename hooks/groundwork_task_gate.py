@@ -1888,7 +1888,7 @@ def command_changes_state(cmd: str, depth: int = 0) -> bool:
 
 HOUSEKEEPING_COMMANDS = {"git": {"add", "commit", "push", "tag", "fetch", "status", "log", "diff", "show"},
                          "openspec": {"archive", "validate", "list", "status", "show"}, "gh": {"pr"}}
-GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree"}
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--store"}
 
 
 def housekeeping_command(cmd: str) -> bool:

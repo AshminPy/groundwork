@@ -468,15 +468,16 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
     if is_task and current and is_open(current) and current.get("tier") == STANDARD and cls["tier"] == MATERIAL \
             and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         res = _escalate(root, current, cls, text)
-        select_task(root, current["key"], session_id)
+        if continues(root, text, current["key"], session_id):
+            select_task(root, current["key"], session_id)
         return res
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
     reopen = bool(current) and not is_open(current) and bool(cls and cls.get("action")) and \
         work_key(text, primary) and not housekeeping(text)
     if not is_task or (current and not reopen):
-        if is_task and current and is_open(current):
-            select_task(root, current["key"], session_id)  # the prompt continues this open ticket
+        if is_task and current and is_open(current) and continues(root, text, current["key"], session_id):
+            select_task(root, current["key"], session_id)
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
     if cls["tier"] == STANDARD and not cls["keys"]:
         return None  # untracked STANDARD work stays lightweight; a ticket key is what asks for tracking
@@ -868,11 +869,20 @@ def bound_task(root: str, session_id: str) -> dict | None:
     return max(found, key=lambda t: float(t.get("created_at") or 0))
 
 
+def continues(root: str, text: str, key: str, session_id: str) -> bool:
+    """The prompt continues open ticket `key` for this session: the key names the work, or the session has no task
+    yet. A mention elsewhere ("the same way as in COR-5") never moves a session off its task."""
+    return work_key(text, key) or bound_task(root, session_id) is None
+
+
 def select_task(root: str, key: str, session_id: str) -> None:
-    """Bind this session to `key` and make it the session's active task."""
+    """Bind this session to `key` and make it the session's active task (skipped when the ledger stays busy)."""
     if session_id in UNBOUND_SESSIONS:
         return
-    bind_session(root, key, session_id)
+    try:
+        bind_session(root, key, session_id, wait=BIND_LOCK_WAIT)
+    except LedgerBusy:
+        return
     set_active(root, session_id, key)
 
 
@@ -981,8 +991,9 @@ def record_instruction(cwd: str, session_id: str, text: str) -> str | None:
 
 def _apply_instructions(t: dict, entries: list[dict], dropped: int = 0) -> None:
     kept = t.setdefault("instructions", [])
+    seen = {(k.get("ts"), k.get("text")) for k in kept}
     for e in entries:
-        if kept and kept[-1].get("text") == e.get("text"):
+        if (kept and kept[-1].get("text") == e.get("text")) or (e.get("ts"), e.get("text")) in seen:
             continue
         # Entries were cut once when recorded; this bound only guards a hand-edited pending file.
         kept.append({"ts": e.get("ts", now()), "text": keep_verbatim(e.get("text", ""), MAX_INSTRUCTION + 100)})
@@ -1035,7 +1046,7 @@ def ensure_bound(root: str, session_id: str) -> tuple[dict | None, bool]:
     return task, True
 
 
-def bind_session(root: str, key: str, session_id: str) -> bool | None:
+def bind_session(root: str, key: str, session_id: str, wait: float | None = None) -> bool | None:
     """Bind another session (a resumed or new one) to an existing task."""
     if session_id in UNBOUND_SESSIONS:
         return None
@@ -1044,7 +1055,7 @@ def bind_session(root: str, key: str, session_id: str) -> bool | None:
         if session_id not in session_ids(t):
             t["sessions"] = (session_ids(t) + [session_id])[-10:]
             add_history(t, "bound", f"session {session_id[:12]}")
-    return update_task(root, key, apply)
+    return update_task(root, key, apply, wait=wait)
 
 
 def update_fields(root: str, key: str, goal: str | None = None, next_step: str | None = None,
@@ -1087,10 +1098,10 @@ def update_fields(root: str, key: str, goal: str | None = None, next_step: str |
 
 
 def migrate_brief(root: str, key: str, cwd: str, wait: float | None = None) -> bool:
-    """Import the current branch brief's Goal, Decisions and Next step into the task, once, when the brief belongs
-    to this task: it names this task's key (and no other), or names no key and was last written by one of the task's
-    sessions. A brief of a finished workflow, of another task, or with no identity stays as it is, unimported. The
-    brief itself is never changed; fields the task already has are never overwritten."""
+    """Import the current branch brief's Goal, Decisions and Next step into the task, once, when the brief names
+    this task's key and no other. A brief of a finished workflow, of another task, or with no key stays as it is,
+    unimported (the snapshot's session line is rewritten at every Stop, so it is no identity). The brief itself is
+    never changed; fields the task already has are never overwritten."""
     task = load_task(root, key)
     if not task or task.get("brief_migrated"):
         return False
@@ -1102,13 +1113,9 @@ def migrate_brief(root: str, key: str, cwd: str, wait: float | None = None) -> b
         if not text or gb.finished_workflow_keys(located[0], located[1], text):
             return False
         written = [(h, b) for h, b in gb.sections(gb.clean(text)) if not gb.SNAPSHOT_TITLE.match(h)]
-        writers = {m.group(1) for h, b in gb.sections(gb.clean(text)) if gb.SNAPSHOT_TITLE.match(h)
-                   for m in re.finditer(r"session (\S+)", b)}
     except Exception:
         return False
-    keys = find_keys("\n".join(f"{h}\n{gb._body_text(b)}" for h, b in written))
-    mine = {s[:12] for s in session_ids(task)}
-    if keys != [key] and not (not keys and writers & mine):
+    if find_keys("\n".join(f"{h}\n{gb._body_text(b)}" for h, b in written)) != [key]:
         return False
     parts = {h.strip().lower(): gb._body_text(b) for h, b in gb.sections(gb.clean(text))}
     decisions = [line for sec, line in gb.decision_lines(text) if sec.lower() == "decisions"]
