@@ -113,11 +113,15 @@ mkdir -p "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/groundw
 cp "$HERE"/rules/*.md "$CLAUDE_DIR/rules/groundwork/"
 # The rules name their files under ~/.claude/; another config directory's copies name its own.
 if [ "$GW_ISOLATED" = 1 ]; then
-  python3 - "$CLAUDE_DIR" <<'PYEOF'
+  python3 - "$CLAUDE_DIR" "$HERE/rules" <<'PYEOF'
 import os, sys
 from pathlib import Path
 cfg = os.path.abspath(sys.argv[1])
-for rule in Path(cfg, "rules", "groundwork").glob("*.md"):
+for source in Path(sys.argv[2]).glob("*.md"):
+    rule = Path(cfg, "rules", "groundwork", source.name)
+    if Path(os.path.realpath(cfg)) not in Path(os.path.realpath(rule)).parents:
+        print(f"warning: {rule} links out of this profile and still names ~/.claude/", file=sys.stderr)
+        continue
     rule.write_text(rule.read_text(encoding="utf-8").replace("~/.claude/", cfg + "/"), encoding="utf-8")
 PYEOF
 fi

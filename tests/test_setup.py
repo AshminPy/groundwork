@@ -272,8 +272,11 @@ def test_setup() -> None:
         foreign = j.backups / "groundwork-20260102-000000"
         foreign.mkdir()
         (foreign / "BACKUP-INFO.txt").write_text("source=/somewhere/else\nexisted=no\n")
-        r = j.run("--rollback")
+        r = j.run("--rollback", str(foreign))
         check("backup from another config dir: refused", r.returncode == 1 and "refusing to guess" in r.stderr)
+        r = j.run("--rollback")
+        check("bare rollback passes over another config dir's backup",
+              r.returncode == 1 and "groundwork-20260101-000000 has no BACKUP-INFO" in r.stderr, r.stderr)
 
         # ---- review findings: flags without values, combined modes, backup without a claude/ copy
         r = d.run("--non-interactive", "--profile")

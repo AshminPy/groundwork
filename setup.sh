@@ -26,6 +26,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+# A trailing slash would put "$CLAUDE_DIR-backups" inside the directory that rollback moves aside.
+while [ "$CLAUDE_DIR" != / ] && [ "${CLAUDE_DIR%/}" != "$CLAUDE_DIR" ]; do CLAUDE_DIR="${CLAUDE_DIR%/}"; done
 # shellcheck source=scripts/lib/profile.sh
 source "$HERE/scripts/lib/profile.sh"
 gw_profile_scope
@@ -857,8 +859,12 @@ run_verify() {
 latest_backup() {  # prints the newest unambiguous backup dir, or fails
   local dirs=() d
   [ -d "$BACKUP_ROOT" ] || die "no backups directory at $BACKUP_ROOT — nothing to roll back to"
-  while IFS= read -r d; do dirs+=("$d"); done < <(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'groundwork-*' | sort)
-  [ ${#dirs[@]} -gt 0 ] || die "no setup.sh backups under $BACKUP_ROOT — nothing to roll back to"
+  while IFS= read -r d; do
+    # a shared GROUNDWORK_BACKUP_DIR also holds other config directories' backups
+    if [ -f "$d/BACKUP-INFO.txt" ] && ! grep -qxF "source=$CLAUDE_DIR" "$d/BACKUP-INFO.txt"; then continue; fi
+    dirs+=("$d")
+  done < <(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'groundwork-*' | sort)
+  [ ${#dirs[@]} -gt 0 ] || die "no setup.sh backups under $BACKUP_ROOT for $CLAUDE_DIR — nothing to roll back to"
   local newest="${dirs[${#dirs[@]}-1]}" stamp
   stamp="$(basename "$newest" | grep -oE '[0-9]{8}-[0-9]{6}' || true)"
   local same=0

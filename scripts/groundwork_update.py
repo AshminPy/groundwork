@@ -76,13 +76,18 @@ SETTINGS_JSON = CLAUDE_DIR / "settings.json"
 REPORT_JSON = CLAUDE_DIR / "groundwork" / "report.json"
 
 
+def _config_dir_text() -> str:
+    """The config directory as setup.sh writes it into a backup's source= line."""
+    return os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/") or f"{Path.home()}/.claude"
+
+
 def _backup_root() -> Path:
     """Where setup.sh writes backups: another config directory keeps its own beside itself."""
     explicit = os.environ.get("GROUNDWORK_BACKUP_DIR")
     if explicit:
         return Path(explicit)
     if os.path.realpath(CLAUDE_DIR) != os.path.realpath(Path.home() / ".claude"):
-        return Path(f"{os.environ['CLAUDE_CONFIG_DIR']}-backups")
+        return Path(f"{_config_dir_text()}-backups")
     return Path.home() / ".claude-backups"
 
 
@@ -258,6 +263,8 @@ def _find_backup_for_version(version_str: str) -> Optional[Path]:
         try:
             text = info.read_text()
         except OSError:
+            continue
+        if f"source={_config_dir_text()}" not in text.splitlines():
             continue
         m = re.search(r"^groundwork_version_before=(.+)$", text, re.MULTILINE)
         if m and _semver_tuple(m.group(1).strip()) == want:

@@ -180,9 +180,9 @@ def test_installed_rules_point_into_the_profile() -> None:
     finish()
 
 
-def make_backup(root: Path, source: Path, marker: str) -> None:
+def make_backup(root: Path, source: Path, marker: str, day: str = "01") -> None:
     """A backup as setup.sh writes it, taken before version 1.0.0 was installed."""
-    backup = root / "groundwork-20260101-000000"
+    backup = root / f"groundwork-202601{day}-000000"
     (backup / "claude").mkdir(parents=True)
     (backup / "claude" / "marker").write_text(marker)
     (backup / "BACKUP-INFO.txt").write_text(f"source={source}\nexisted=yes\ngroundwork_version_before=1.0.0\n")
@@ -205,10 +205,90 @@ def test_rollback_by_version_uses_the_profiles_backups() -> None:
     finish()
 
 
+def test_rollback_in_a_shared_backup_folder() -> None:
+    """GROUNDWORK_BACKUP_DIR holds both profiles' backups; the default profile's is the newer one."""
+    print("shared backup folder: rollback takes only this profile's backup")
+    for by_version in (True, False):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Profile(Path(tmp))
+            p.run("install.sh")
+            shared = p.home / "backups"
+            make_backup(shared, p.cfg, "profile")
+            make_backup(shared, p.default, "default", day="02")
+            p.env["GROUNDWORK_BACKUP_DIR"] = str(shared)
+            command = ([sys.executable, str(p.cfg / "groundwork" / "bin" / "groundwork_update.py"),
+                        "rollback", "--version", "1.0.0"] if by_version
+                       else ["bash", str(REPO_ROOT / "setup.sh"), "--rollback"])
+            r = subprocess.run(command, capture_output=True, text=True, env=p.env, timeout=300)
+            marker = p.cfg / "marker"
+            check(f"{'rollback --version' if by_version else 'setup.sh --rollback'} restores the profile's backup",
+                  r.returncode == 0 and marker.is_file() and marker.read_text() == "profile",
+                  r.stdout[-800:] + r.stderr[-800:])
+    finish()
+
+
+def test_rollback_with_a_trailing_slash() -> None:
+    print("CLAUDE_CONFIG_DIR ending in a slash: backups stay beside the profile")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.run("install.sh")
+        make_backup(Path(f"{p.cfg}-backups"), p.cfg, "profile")
+        p.env["CLAUDE_CONFIG_DIR"] = f"{p.cfg}/"
+        r = subprocess.run(["bash", str(REPO_ROOT / "setup.sh"), "--rollback"], capture_output=True, text=True,
+                           env=p.env, timeout=300)
+        marker = p.cfg / "marker"
+        check("rollback restores the profile's backup",
+              r.returncode == 0 and marker.is_file() and marker.read_text() == "profile",
+              r.stdout[-800:] + r.stderr[-800:])
+    finish()
+
+
+def test_shared_and_personal_rule_files_are_left_alone() -> None:
+    print("dedicated profile: rules linked to the default profile, and a user's own rule")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        (p.default / "rules").mkdir()
+        p.cfg.mkdir()
+        (p.cfg / "rules").symlink_to(p.default / "rules")
+        p.run("install.sh")
+        shared = p.default / "rules" / "groundwork"
+        check("the default profile's rules are not rewritten",
+              (shared / "task-routing.md").read_bytes() == (REPO_ROOT / "rules" / "task-routing.md").read_bytes())
+        p.run("uninstall.sh")
+        check("uninstall keeps the default profile's rules", (shared / "task-routing.md").is_file())
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        own = p.cfg / "rules" / "groundwork" / "own.md"
+        own.parent.mkdir(parents=True)
+        own.write_text("see ~/.claude/notes\n")
+        p.run("install.sh")
+        check("a user's own rule keeps its text", own.read_text() == "see ~/.claude/notes\n", own.read_text())
+    finish()
+
+
+def test_edited_statusline_from_an_earlier_install() -> None:
+    print("dedicated profile: an earlier statusLine with an added key is still repointed")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        p.cfg.mkdir()
+        edited = {**LEGACY_STATUSLINE, "padding": 0}
+        (p.cfg / "settings.json").write_text(json.dumps({"statusLine": edited}))
+        p.run("uninstall.sh")
+        check("uninstall removes it", "statusLine" not in p.settings(), p.settings())
+        (p.cfg / "settings.json").write_text(json.dumps({"statusLine": edited}))
+        p.run("install.sh")
+        line = p.settings()["statusLine"]
+        check("upgrade repoints it and keeps the added key",
+              str(p.cfg) in line["command"] and line.get("padding") == 0, line)
+    finish()
+
+
 if __name__ == "__main__":
     for t in (test_dedicated_profile_runs_only_its_own_files, test_statusline_from_an_earlier_install,
               test_own_statusline_is_kept, test_installed_rules_point_into_the_profile,
-              test_rollback_by_version_uses_the_profiles_backups):
+              test_rollback_by_version_uses_the_profiles_backups, test_rollback_in_a_shared_backup_folder,
+              test_rollback_with_a_trailing_slash, test_shared_and_personal_rule_files_are_left_alone,
+              test_edited_statusline_from_an_earlier_install):
         try:
             t()
         except AssertionError:

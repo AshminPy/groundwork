@@ -362,8 +362,11 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None,
         ecc_config["hook_profile"] = "standard"
         changed.append("pluginConfigs['ecc@ecc'].options.hook_profile=standard")
 
-    if "statusLine" not in data or (data["statusLine"] == LEGACY_STATUSLINE_VALUE != STATUSLINE_VALUE):
-        data["statusLine"] = dict(STATUSLINE_VALUE)
+    current = data.get("statusLine")
+    legacy = (isinstance(current, dict)
+              and current.get("command") == LEGACY_STATUSLINE_VALUE["command"] != STATUSLINE_CMD)
+    if "statusLine" not in data or legacy:
+        data["statusLine"] = {**(current or {}), **STATUSLINE_VALUE}
         changed.append(f"statusLine={STATUSLINE_CMD}")
 
     if "outputStyle" not in data:

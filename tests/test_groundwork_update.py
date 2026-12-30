@@ -90,7 +90,8 @@ def _make_tarball(top_dirname: str, files: dict[str, bytes]) -> bytes:
 def _write_backup(root: Path, name: str, version_before: str, mtime_offset: float = 0) -> Path:
     d = root / name
     d.mkdir(parents=True)
-    (d / "BACKUP-INFO.txt").write_text(f"source=/fake\nexisted=1\ncreated=2026-01-01\n"
+    source = os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/") or f"{Path.home()}/.claude"
+    (d / "BACKUP-INFO.txt").write_text(f"source={source}\nexisted=yes\ncreated=2026-01-01\n"
                                         f"groundwork_version_before={version_before}\n")
     if mtime_offset:
         t = (d / "BACKUP-INFO.txt").stat().st_mtime + mtime_offset

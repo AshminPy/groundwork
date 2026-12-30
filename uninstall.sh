@@ -85,7 +85,15 @@ if [ -f "$STYLE_MARK" ]; then
   fi
   rm -f "$STYLE_MARK"
 fi
-rm -rf "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/bin"
+RULES_DIR="$CLAUDE_DIR/rules/groundwork"
+# An isolated profile's linked rules/ belongs to another config directory: leave it there.
+if [ "$GW_ISOLATED" = 1 ] && [ -d "$RULES_DIR" ] &&
+   case "$(cd -P "$RULES_DIR" && pwd)/" in "$(cd -P "$CLAUDE_DIR" && pwd)"/*) false ;; *) true ;; esac; then
+  echo "Kept $RULES_DIR (it links out of this profile)."
+else
+  rm -rf "$RULES_DIR"
+fi
+rm -rf "$CLAUDE_DIR/groundwork/playbooks" "$CLAUDE_DIR/groundwork/bin"
 rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/groundwork/VERSION" \
       "$CLAUDE_DIR/groundwork/env" \

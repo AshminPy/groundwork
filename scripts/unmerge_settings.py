@@ -117,7 +117,9 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
     if "env" in data and not env:
         del data["env"]
 
-    if data.get("statusLine") in (STATUSLINE_VALUE, LEGACY_STATUSLINE_VALUE):
+    current = data.get("statusLine")
+    if isinstance(current, dict) and current.get("command") in (STATUSLINE_VALUE["command"],
+                                                                LEGACY_STATUSLINE_VALUE["command"]):
         del data["statusLine"]
         removed.append("statusLine")
 
