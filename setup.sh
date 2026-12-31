@@ -846,7 +846,7 @@ run_setup() {
   trap - ERR
   say ""
   say "Groundwork $(cat "$CLAUDE_DIR/groundwork/VERSION") installed successfully."
-  say "Profile:       ${PROFILE:-not set (telemetry records 'unknown'; set later: python3 scripts/merge_settings.py --profile NAME $CLAUDE_DIR/settings.json)}"
+  say "Profile:       ${PROFILE:-not set (telemetry records 'unknown'; set later: $(gw_env_prefix)python3 scripts/merge_settings.py --profile NAME $(printf '%q' "$CLAUDE_DIR/settings.json"))}"
   say "Agent Teams:   $([ "$TEAMS" = yes ] && echo enabled || echo disabled)"
   say "Prereqs added: $INSTALLED_PREREQS"
   say "Reports:       $SCHEDULE"

@@ -62,7 +62,7 @@ command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found on PATH."; exit 1
 # shellcheck source=scripts/lib/python.sh
 source "$HERE/scripts/lib/python.sh"
 if ! gw_use_python; then
-  echo "ERROR: no Python 3.10+ found (python3 on PATH: $(python3 --version 2>&1 || echo none)). Install one (macOS: brew install python@3.12) or run ./setup.sh, which offers to install it."
+  echo "ERROR: no Python 3.10+ found (python3 on PATH: $(python3 --version 2>&1 || echo none)). Install one (macOS: brew install python@3.12) or run $(gw_env_prefix)./setup.sh, which offers to install it."
   exit 1
 fi
 trap gw_python_cleanup EXIT

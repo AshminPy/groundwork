@@ -52,6 +52,7 @@ import io
 import json
 import os
 import re
+import shlex
 import ssl
 import subprocess
 import sys
@@ -61,6 +62,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import groundwork_config as gcfg  # noqa: E402
 
 REPO_OWNER = "AshminPy"
 REPO_NAME = "groundwork"
@@ -261,6 +265,18 @@ def _same_dir(a: str, b: str) -> bool:
         return os.path.realpath(a) == os.path.realpath(b)
 
 
+def _printed_commands() -> tuple:
+    """The `groundwork` and `setup.sh` commands to print, each acting on this profile from a new terminal."""
+    prefix = gcfg.env_prefix()
+    if not prefix:
+        return "groundwork", "./setup.sh"
+    backups = os.environ.get("GROUNDWORK_BACKUP_DIR")
+    if backups:
+        prefix = f"GROUNDWORK_BACKUP_DIR={shlex.quote(backups)} {prefix}"
+    bin_dir = (CLAUDE_DIR / "groundwork" / "bin").absolute()
+    return tuple(prefix + shlex.quote(str(bin_dir / name)) for name in ("groundwork", "setup.sh"))
+
+
 def _find_backup_for_version(version_str: str) -> Optional[Path]:
     want = _semver_tuple(version_str)
     if want is None or not BACKUP_ROOT.is_dir():
@@ -316,8 +332,9 @@ def _print_check(current: Optional[str]) -> int:
 
 def cmd_update(args) -> int:
     if args.check and args.version:
-        print("update: --check and --version cannot be combined — use 'groundwork update --check' to see "
-              "what's available, or 'groundwork update --version X' to install a specific release",
+        groundwork = _printed_commands()[0]
+        print(f"update: --check and --version cannot be combined — use '{groundwork} update --check' to see "
+              f"what's available, or '{groundwork} update --version X' to install a specific release",
               file=sys.stderr)
         return 1
     current = _read_version()
@@ -391,9 +408,10 @@ def cmd_update(args) -> int:
               "before anything changes) ...")
         result = subprocess.run(setup_args)
         if result.returncode != 0:
+            groundwork, setup = _printed_commands()
             print(f"update: install failed (exit {result.returncode}). Your previous installation was backed "
-                  "up first — run 'groundwork rollback' to restore it, or './setup.sh --verify' for detail.",
-                  file=sys.stderr)
+                  f"up first — run this to restore it:\n  {groundwork} rollback\nor this for detail:\n"
+                  f"  {setup} --verify", file=sys.stderr)
             return result.returncode
 
     new_version = _read_version()

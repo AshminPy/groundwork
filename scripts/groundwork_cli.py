@@ -25,6 +25,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import groundwork_config as gcfg  # noqa: E402
+
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
 VERSION_PATH = CLAUDE_DIR / "groundwork" / "VERSION"
 # The installed copy of setup.sh exists solely so `doctor` can invoke its --doctor mode with an
@@ -92,7 +95,7 @@ def cmd_version(_args) -> int:
 def cmd_doctor(_args) -> int:
     if not INSTALLED_SETUP_SH.exists():
         print(f"doctor: {INSTALLED_SETUP_SH} not found — is Groundwork installed? "
-              "(re-run install.sh, or run ./setup.sh --doctor directly from a repo clone)", file=sys.stderr)
+              f"(re-run install.sh, or run {gcfg.env_prefix()}./setup.sh --doctor directly from a repo clone)", file=sys.stderr)
         return 1
     result = subprocess.run(["bash", str(INSTALLED_SETUP_SH), "--doctor"])
     return result.returncode

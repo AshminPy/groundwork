@@ -522,6 +522,92 @@ def test_edited_statusline_from_an_earlier_install() -> None:
     finish()
 
 
+def clean_env(p: "Profile") -> dict:
+    """The environment of a new terminal: nothing names the dedicated profile."""
+    return {k: v for k, v in p.env.items() if k != "CLAUDE_CONFIG_DIR" and not k.startswith("GROUNDWORK_")}
+
+
+def test_a_profile_path_with_dot_dot_or_a_line_break_is_refused() -> None:
+    print('".." anywhere in the profile path, or a line break, is refused before anything is written')
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        other = Path(tmp) / "other" / "work"
+        other.mkdir(parents=True)
+        (p.home / "link").symlink_to(other)
+        (p.home / "sub").mkdir()
+        before = snapshot(Path(tmp))
+        cases = {
+            "missing component": f"{p.home}/new/../.claude",
+            "link component": f"{p.home}/link/../.claude",
+            "relative": "../.claude",
+            "line break": f"{p.cfg}\nx",
+        }
+        for label, spelled in cases.items():
+            env = {**p.env, "CLAUDE_CONFIG_DIR": spelled}
+            for script in (["install.sh"], ["uninstall.sh"], ["setup.sh", "--non-interactive"],
+                           ["setup.sh", "--rollback"], ["setup.sh", "--doctor"]):
+                r = subprocess.run(["bash", str(REPO_ROOT / script[0]), *script[1:]], capture_output=True,
+                                   text=True, env=env, cwd=p.home / "sub", timeout=300)
+                check(f"{label}: {' '.join(script)} refuses",
+                      r.returncode != 0 and "nothing was changed" in r.stderr and snapshot(Path(tmp)) == before,
+                      (r.returncode, r.stderr[-300:], sorted(set(snapshot(Path(tmp))) ^ set(before))[:5]))
+    finish()
+
+
+def test_the_printed_profile_command_keeps_the_profiles_own_hooks() -> None:
+    print("isolated profile: the printed 'set later' command, run from a new terminal")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        r = shell(p, "setup.sh", "--non-interactive")
+        printed = re.search(r"set later: (.+)\)$", r.stdout, re.MULTILINE)
+        check("the command is printed", printed is not None, r.stdout[-800:])
+        if printed:
+            before = p.outside()
+            command = printed.group(1).replace("NAME", "work")
+            r = subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=clean_env(p),
+                               cwd=REPO_ROOT, timeout=300)
+            named = [c for c in commands(p.settings()) if str(p.default) in c[2] or "~/.claude" in c[2]]
+            check("it succeeds and no hook names the default profile", r.returncode == 0 and named == [],
+                  (command, r.stderr[-300:], named[:3]))
+            check("nothing outside the profile changed", p.outside() == before)
+    finish()
+
+
+def test_hints_from_an_isolated_profile_act_on_it() -> None:
+    print("isolated profile: the failed-update and --configure hints")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Profile(Path(tmp))
+        shell(p, "setup.sh", "--non-interactive")
+        program = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import groundwork_update as u, groundwork_routines as g; "
+            "print(*u._printed_commands(), sep='\\n'); "
+            "print(g._jira_tools({})[1])"
+        )
+        bin_dir = p.cfg / "groundwork" / "bin"
+        r = subprocess.run([sys.executable, "-c", program, str(bin_dir)], capture_output=True, text=True,
+                           env=p.env, timeout=120)
+        lines = r.stdout.splitlines()
+        check("the hints are built", r.returncode == 0 and len(lines) == 3, r.stdout + r.stderr[-400:])
+        if len(lines) == 3:
+            check("each names the profile", all("CLAUDE_CONFIG_DIR=" in line for line in lines), lines)
+            (p.cfg / "added-after-setup").write_text("x")
+            before = p.outside()
+            r = subprocess.run(["bash", "-c", f"{lines[0]} rollback"], capture_output=True, text=True,
+                               env=clean_env(p), cwd=tmp, timeout=300)
+            check("the printed rollback restores this profile",
+                  r.returncode == 0 and not (p.cfg / "added-after-setup").exists(),
+                  (lines[0], r.stdout[-400:], r.stderr[-400:]))
+            after = {k: v for k, v in p.outside().items() if not k.startswith(f"{p.cfg.name}-")}
+            check("the default profile and the rest of HOME are unchanged",
+                  after == {k: v for k, v in before.items() if not k.startswith(f"{p.cfg.name}-")},
+                  sorted(set(after) ^ set(before))[:5])
+        r = shell(p, "setup.sh", "--doctor")
+        hints = [line for line in (r.stdout + r.stderr).splitlines() if "setup.sh --configure" in line]
+        check("every --configure hint names the profile",
+              all("CLAUDE_CONFIG_DIR=" in line for line in hints), hints)
+    finish()
+
+
 if __name__ == "__main__":
     for t in (test_dedicated_profile_runs_only_its_own_files, test_statusline_from_an_earlier_install,
               test_own_statusline_is_kept, test_installed_rules_point_into_the_profile,
@@ -533,7 +619,10 @@ if __name__ == "__main__":
               test_relative_profiles_of_one_name_do_not_share_backups,
               test_a_backup_holding_a_link_is_refused_before_anything_moves,
               test_printed_commands_act_on_the_profile_from_a_new_terminal,
-              test_edited_statusline_from_an_earlier_install):
+              test_edited_statusline_from_an_earlier_install,
+              test_a_profile_path_with_dot_dot_or_a_line_break_is_refused,
+              test_the_printed_profile_command_keeps_the_profiles_own_hooks,
+              test_hints_from_an_isolated_profile_act_on_it):
         try:
             t()
         except AssertionError:

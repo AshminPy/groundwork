@@ -37,9 +37,12 @@ gw_same_dir() {  # gw_same_dir A B: two names of one directory
 # profile folder are fine. A linked profile is refused even when it points at ~/.claude itself.
 gw_refuse_linked_profile() {
   local p found=""
-  case "$CLAUDE_DIR" in
-    */..)
-      printf 'ERROR: %s ends in "..", which can follow a symlink into another profile; nothing was changed. Name the profile directory itself.\n' "$CLAUDE_DIR" >&2
+  case "$CLAUDE_DIR/" in
+    */../*)
+      printf 'ERROR: %s contains "..", which can lead into another profile; nothing was changed. Name the profile directory itself.\n' "$CLAUDE_DIR" >&2
+      return 1 ;;
+    *$'\n'*)
+      printf 'ERROR: the profile directory name contains a line break; nothing was changed.\n' >&2
       return 1 ;;
   esac
   if [ "$CLAUDE_DIR" != "$(gw_normal_path "$HOME/.claude")" ] && [ -L "$CLAUDE_DIR" ]; then
