@@ -826,6 +826,13 @@ def test_fourth_review_regressions() -> None:
         ctx = env.start(repo, "compact")
         check("a compatible brief is imported into the task", env.tasks(repo)["COR-4"].get("next_step"))
         check("and its content still reaches the context", "Wire the COR-4 parser tests" in ctx, ctx[:400])
+        git(repo, "checkout", "-q", "-b", "other")
+        other = in_config(env, lambda: gb.brief_path(str(repo)))
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("## Goal\nCOR-9 other work.\n\n## Next step\nCOR-9 stale next step.\n")
+        ctx = env.start(repo, "compact")
+        check("on another branch, that branch's brief for another task is history only",
+              "COR-9 stale next step" not in ctx and str(other) in ctx and "[Groundwork task COR-4" in ctx, ctx)
 
     with tempfile.TemporaryDirectory() as d:  # a failed prompt switch says so; a retry lands on A, not on B
         base = Path(d)
