@@ -50,6 +50,14 @@ try:
     from groundwork_shared import mark_turn_start, turn_tools  # tool use without a transcript (telemetry fallback)
 except Exception:
     mark_turn_start = turn_tools = None
+try:
+    from groundwork_telemetry import parse_metadata
+except Exception:
+    parse_metadata = None
+try:
+    import groundwork_tasks as gt  # receipts (core-evidence-receipts)
+except Exception:
+    gt = None
 
 BOOKKEEPING = {"ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}
 BOOKKEEPING_PREFIXES = ("mcp__ccd_turn__",)
@@ -213,6 +221,129 @@ def check_reply(text: str, tools) -> list:
     return missing
 
 
+# ---------------------------------------------------------------------------------------------- evidence receipts
+# Structural, not lexical: a reply claims verified evidence through the reply contract itself, by declaring
+# `validation: verified` in its Harness metadata line or by citing evidence in an `Evidence & references` section.
+# The kinds of evidence it claims come from the metadata `evidence:` field, its cited repository files and the
+# `Resource / environment` field of Technical details. Each claim needs a matching receipt (hooks/groundwork_tasks.py).
+LIMITED = re.compile(r"^(?:partial|not[ \t]+verified|unverified|not[ \t]+tested|not[ \t]+run|none|n/?a|planned)\b",
+                     re.IGNORECASE)
+CODE_TYPES = {"repo", "repository", "code", "tests", "test", "ci", "git", "build", "lint"}
+TEST_TYPES = {"tests", "test", "ci", "build", "lint"}
+LIVE_TYPES = {"live", "cloud", "cluster", "logs", "log", "metrics", "traces", "api", "mcp"}
+RUNTIME_TYPES = {"runtime", "environment"}  # a local run: a command on the current code, never a live-system claim
+RESOURCE_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\**[ \t]*(?:Resource[ \t]*/[ \t]*environment|Resource|Environment)"
+                           r"[ \t]*\**[ \t]*:[ \t]*\**[ \t]*(.+)$", re.MULTILINE | re.IGNORECASE)
+IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{1,120}")
+
+
+def _section(text: str, head) -> str:
+    out = []
+    for m in head.finditer(text):
+        end = SECTION_END.search(text, m.end() + 1)
+        out.append(text[m.end():end.start() if end else len(text)][:20_000])
+    return "\n".join(out)
+
+
+def identities(text: str) -> list:
+    """Identifier-shaped names in the Technical details `Resource / environment` field (my-proj-123, gke_prod,
+    ns/default). Plain words ("production cluster") are descriptions, not identities, and are not matched."""
+    found = []
+    for m in RESOURCE_LINE.finditer(_section(text, TECH_HEAD)):
+        for tok in IDENTITY.findall(m.group(1).strip("`*")):
+            tok = tok.strip(".:,;`")
+            if re.search(r"[\d_./-]", tok) and not re.fullmatch(r"v?\d+(?:\.\d+)*", tok) \
+                    and tok.lower() not in ("n/a", "n.a.") and tok not in found:
+                found.append(tok)
+    return found[:10]
+
+
+def cites_repository(text: str, cwd: str) -> bool:
+    """The Evidence section cites a file of this repository."""
+    section = _section(text, EVID_HEAD)
+    if not section or not cwd or not os.path.isdir(cwd):
+        return False
+    root = (_git(cwd, "rev-parse", "--show-toplevel") or "").strip()
+    if not root:
+        return False
+    for m in CITATION.finditer(URL.sub(" ", section)):
+        rel = m.group(1)
+        if "/" in rel and os.path.isdir(os.path.join(root, rel.split("/", 1)[0])) and os.path.exists(os.path.join(root, rel)):
+            return True
+    return False
+
+
+def evidence_claims(text: str, cwd: str, used_tools: bool) -> dict | None:
+    """What the reply claims as evidence, or None when it claims none (or reports its limitation)."""
+    meta = parse_metadata(text) if parse_metadata is not None else {}
+    validation = str(meta.get("validation") or "").strip().strip("`*").lower()
+    if validation and LIMITED.match(validation):
+        return None  # validation: partial / not verified, with the gap stated, passes
+    verified = validation.startswith("verified")
+    cites = evidence_ok(text)
+    if not verified and not (cites and used_tools):
+        return None  # a conceptual reply without tools or a verification claim is never touched
+    types = {t for t in re.split(r"[\s,+;/()]+", str(meta.get("evidence") or "").lower()) if t}
+    names = identities(text)
+    runtime = bool(types & RUNTIME_TYPES)
+    tests = bool(types & TEST_TYPES) or runtime  # runtime is local execution: a command on this code
+    return {"verified": verified, "tests": tests, "code": tests or bool(types & CODE_TYPES) or cites_repository(text, cwd),
+            "live": bool(types & LIVE_TYPES), "identities": names}
+
+
+def receipt_problems(text: str, data: dict, used_tools: bool) -> list:
+    """Claims the session's receipts do not back. Empty when there is no claim or every claim is backed."""
+    if gt is None:
+        return []
+    cwd = str(data.get("cwd") or "")
+    claims = evidence_claims(text, cwd, used_tools)
+    if not claims:
+        return []
+    session = str(data.get("session_id") or "")
+    receipts = gt.load_receipts(session) if session else None
+    if receipts is None:
+        if used_tools:
+            return []  # tools ran but nothing was recorded (receipts switched off or unreadable): not judged
+        receipts = []
+    turn, window, now = gt.turn_started(session), gt.live_fresh_seconds(), gt.now()
+
+    def fresh(r: dict) -> bool:
+        return bool(turn) and r.get("turn") == turn or now - float(r.get("ts") or 0) <= window
+    ok = [r for r in receipts if r.get("status") == "ok"]
+    problems = []
+    root = gt.repo_root(cwd) if cwd else None
+    if claims["code"] and root:
+        fp = gt.revision(root)["fp"]
+        if not gt.code_receipt(ok, root, fp, command=claims["tests"]):
+            what = "command (test, build or check)" if claims["tests"] else "tool result"
+            problems.append(f"it states verified conclusions about this repository's code, but no successful {what} "
+                            f"ran on the current code (fingerprint {fp}); the code changed after the last check, or "
+                            "nothing ran")
+    if claims["live"]:
+        live = [r for r in ok if (r.get("target") or {}).get("kind") == "live" and fresh(r)]
+        if not live:
+            problems.append(f"it states conclusions about a live system, but no successful live-system tool result "
+                            f"ran this turn or in the last {window // 60} minutes")
+        else:
+            tokens = [t for r in live for t in re.split(r"[\s=;,'\"`]+", str((r.get("target") or {}).get("id") or "").lower()) if t]
+            # a whole token, or a whole `/`, `_`, `:` or `@` segment of one: `my-proj-10` never backs `my-proj-1`
+            unmatched = [n for n in claims["identities"] if not any(
+                re.search(r"(?:^|[/_:@])" + re.escape(n.lower()) + r"(?:$|[/_:@])", t) for t in tokens)]
+            if unmatched:
+                problems.append("it names " + ", ".join(f"`{n}`" for n in unmatched) + " under Resource / environment, "
+                                "but no fresh successful tool result acted on that target")
+    if claims["code"] and not root:  # outside a repository: no revision to compare, but something must have run
+        needed = [r for r in ok if fresh(r) and (not claims["tests"] or r.get("tool") in ("Bash", "Monitor"))]
+        if not needed:
+            what = "command (test, build or check)" if claims["tests"] else "tool result"
+            problems.append(f"it states verified conclusions about code, but no successful {what} ran this turn or in "
+                            f"the last {window // 60} minutes")
+    if not claims["code"] and not claims["live"] and not any(fresh(r) for r in ok):
+        problems.append("it claims verified evidence, but no successful tool result backs it this turn or in the last "
+                        f"{window // 60} minutes")
+    return problems
+
+
 def classify_prompt(prompt: str):
     """The one task category a prompt clearly asks for, or None when unclear."""
     p = (prompt or "").strip()
@@ -264,9 +395,13 @@ def on_stop(data: dict) -> None:
         cited = citation_problems(text, str(data.get("cwd") or "")) if real_tools(tools) else []
     except Exception:
         cited = []  # the citation check must never break the format check
-    if not missing and not cited:
+    try:
+        unbacked = receipt_problems(text, data, bool(real_tools(tools)))
+    except Exception:
+        unbacked = []  # the receipt check must never break the format check
+    if not missing and not cited and not unbacked:
         return
-    reason = "Groundwork reply check: "
+    reason = "Groundwork reply check: " if missing or cited else ""
     if missing:
         parts = "; ".join(MISSING_TEXT[m] for m in missing)
         reason += (f"this turn used tools, but the final reply is missing: {parts}. Add only the missing parts in "
@@ -275,6 +410,10 @@ def on_stop(data: dict) -> None:
         reason += ((" " if missing else "") + "These cited repository references do not resolve: " +
                    "; ".join(cited) + ". Correct or remove each one in a short follow-up message (check the file "
                    "and line first). For a file in another checkout, cite its absolute path.")
+    if unbacked:
+        reason += ((" " if missing or cited else "") + "Groundwork evidence check: the reply is not backed by a tool "
+                   "receipt: " + "; ".join(unbacked) + ". Either run the check now on the current code or target and "
+                   "then answer, or report the limit: set `validation: partial` (or `not verified`) and state the gap.")
     print(json.dumps({"decision": "block", "reason": reason}))
 
 

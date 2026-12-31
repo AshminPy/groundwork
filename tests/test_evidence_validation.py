@@ -64,7 +64,22 @@ def test_stop_hook_citations() -> None:
         tmp = Path(d)
         repo = make_repo(tmp)
         base = {"hook_event_name": "Stop", "transcript_path": str(transcript(tmp, ["Bash", "Edit"])),
-                "stop_hook_active": False, "cwd": str(repo)}
+                "stop_hook_active": False, "cwd": str(repo), "session_id": "ev1"}
+        # FULL declares `validation: verified` with repo/tests evidence: back it with a receipt of a successful
+        # command on the current code (core-evidence-receipts), in a temporary config directory.
+        cfg = tmp / "cfg"
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+        import groundwork_tasks as gt
+        root = gt.repo_root(str(repo))
+        store = cfg / "groundwork" / "state" / "receipts" / "ev1.jsonl"
+        store.parent.mkdir(parents=True)
+        store.write_text(json.dumps({"tool": "Bash", "status": "ok", "cmd": "python3 -m pytest tests -q", "ts": 1,
+                                     "turn": "t", "target": {"kind": "repo", "id": root},
+                                     "revision": {"head": "", "fp": gt.fingerprint(root, {})}}) + "\n")
+        _run = test_reply_check.run
+
+        def run(payload):  # noqa: F811 (the shared helper, with this test's config directory)
+            return _run(payload, {"CLAUDE_CONFIG_DIR": str(cfg)})
         r = run({**base, "last_assistant_message": FULL})
         check("complete reply with resolvable references -> no output", r.stdout.strip() == "", r.stdout)
         bad = FULL + "\nAlso see `hooks/missing.py:3`.\n"

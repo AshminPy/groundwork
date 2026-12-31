@@ -1416,8 +1416,16 @@ def add_context(event: str, text: str) -> None:
     emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
 
+# macOS and Windows volumes are case-insensitive by default: `~/.CLAUDE/hooks` is `~/.claude/hooks`.
+CASE_INSENSITIVE_FS = sys.platform in ("darwin", "win32")
+
+
+def _fold(path: str) -> str:
+    return path.casefold() if CASE_INSENSITIVE_FS else path
+
+
 def under(path: str, base: Path) -> bool:
-    real, b = os.path.realpath(path), os.path.realpath(str(base))
+    real, b = _fold(os.path.realpath(path)), _fold(os.path.realpath(str(base)))
     return real == b or real.startswith(b + os.sep)
 
 
@@ -1513,8 +1521,15 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
     if tool in FILE_TOOLS and under(path, gt.prompts_dir()):
         deny("Groundwork: the owner's staged prompts are written only by Groundwork's prompt hook.")
-    if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
-                               or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
+    if tool in FILE_TOOLS and under(path, gt.claude_dir() / "groundwork" / "state"):
+        deny("Groundwork: its session state (receipts, turn markers, staged prompts) is written only by its hooks.")
+    if tool in FILE_TOOLS and _fold(os.path.realpath(path)) == _fold(os.path.realpath(str(gt.claude_dir() / "groundwork" / "config.json"))):
+        ask("this edits Groundwork's configuration (it sets how evidence is checked).", path)
+    if tool in FILE_TOOLS and under(path, gt.receipts_dir()):
+        deny("Groundwork: tool receipts are written only by Groundwork (they are the evidence behind replies and PRs).")
+    if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks")
+                               or _fold(os.path.realpath(path)) in {_fold(c) for c in config_paths()}
+                               or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", _fold(path))):
         ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", path)
     if credential_path(path) or credential_path(path.rstrip("/") + "/"):  # also a credential directory (~/.ssh)
         ask(f"this {'reads' if tool in READ_TOOLS else 'changes'} a credential file ({os.path.basename(path)}).", path)
@@ -1558,6 +1573,40 @@ def _pr_create(argv: list[str]) -> str | None:
     return head or "HEAD"
 
 
+_SESSION_ID = ""  # the calling session while on_pre runs
+
+
+def _pr_ready(argv: list[str]) -> bool:
+    """`gh pr ready …` that marks a pull request ready (not `--undo`)."""
+    i = next((n for n, w in enumerate(argv) if os.path.basename(w) == "gh"), None)
+    if i is None:
+        return False
+    rest, words, n = argv[i + 1:], [], 0
+    while n < len(rest):
+        flag, _, inline = rest[n].partition("=")
+        if flag in GH_VALUE_FLAGS:
+            n += 1 if inline else 2  # `-R owner/repo`: the value is not a subcommand word
+            continue
+        if not rest[n].startswith("-"):
+            words.append(rest[n])
+        n += 1
+    return words[:2] == ["pr", "ready"] and "--undo" not in rest
+
+
+def pr_receipt_problem(root: str, rev: str) -> str | None:
+    """A pull request publishes code: some command must have run successfully in this session on exactly that code
+    (a receipt with status ok at the commit's content fingerprint). A session without any receipt store (receipts
+    switched off, or an older install) is not judged here."""
+    receipts = gt.load_receipts(_SESSION_ID) if _SESSION_ID else None
+    if receipts is None:
+        return None
+    fp = gt.commit_fingerprint(root, rev)
+    if not fp or gt.code_receipt(receipts, root, fp, command=True):
+        return None
+    return (f"no command ran successfully in this session on the code it publishes ({rev}, fingerprint {fp}). "
+            "Run the tests on this commit first; a tool call counts only when its result succeeded on this code.")
+
+
 def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
     """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
     exactly the commit it publishes."""
@@ -1571,9 +1620,15 @@ def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
                     continue
                 if rev != "HEAD" and not (gt.git(root, "rev-parse", "--verify", "-q", rev) or "").strip():
                     rev = "HEAD"  # a remote-only --head branch: the local HEAD is the best available evidence
-                problem = pr_review_problem(transcript_path, root, rev)
+                problem = pr_review_problem(transcript_path, root, rev) or pr_receipt_problem(root, rev)
                 if problem:
                     deny(f"Groundwork review check: this opens or describes a pull request, but {problem}")
+        if _pr_ready(s["argv"]):
+            for d in dirs:
+                root = gt.repo_root(d)
+                problem = pr_receipt_problem(root, "HEAD") if root else None
+                if problem:
+                    deny(f"Groundwork evidence check: this marks a pull request ready for review, but {problem}")
         target = _cd_target(s["argv"])
         if target:
             dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[:32]
@@ -1774,14 +1829,18 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     be in (`cd ~ && rm .claude/hooks/x`, a session started in the config directory, `env -C`), and `sh -c` / `eval`
     strings are checked the same way (independent review)."""
     cdir = str(gt.claude_dir())
-    markers = PROTECTED_TEXT + (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
-                                "~/.claude/hooks", ".claude/settings")
+    path_markers = (cdir + "/settings", cdir + "/hooks", cdir + "/groundwork", "~/.claude/settings",
+                    "~/.claude/hooks", ".claude/settings")
+
+    def names_marker(text: str) -> bool:
+        # variable and setting names are case-sensitive; paths follow the filesystem's case rule
+        return any(m in text for m in PROTECTED_TEXT) or any(_fold(m) in _fold(text) for m in path_markers)
     config_name = os.path.basename(cdir.rstrip("/")) or ".claude"
     protected = [os.path.join(cdir, "hooks"), os.path.join(cdir, "groundwork"), str(gt.tasks_root())]
 
     def matches(name: str, part: str) -> bool:
         # bash's `*` and `?` never match a leading dot (independent review: `cd packages/*` is not `.claude`)
-        return (part.startswith(".") or not name.startswith(".")) and fnmatch.fnmatchcase(name, part)
+        return (part.startswith(".") or not name.startswith(".")) and fnmatch.fnmatchcase(_fold(name), _fold(part))
 
     def names_config(word: str) -> bool:
         if "$" in word or "`" in word:
@@ -1808,7 +1867,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
                 p = os.path.normpath(os.path.join(d, w))
                 real = os.path.realpath(p)
                 # the config directory itself (`rm -rf .claude`, `mv .claude x`), or a protected path inside it
-                if real == os.path.realpath(cdir) or real in config_paths() or any(under(p, Path(b)) for b in protected):
+                if _fold(real) == _fold(os.path.realpath(cdir)) or _fold(real) in {_fold(c) for c in config_paths()} or any(under(p, Path(b)) for b in protected):
                     return True
                 # a glob whose folder is the config directory or a protected one (`rm -rf ../*` from plugins/)
                 if any(ch in w for ch in "*?[") and resolves_folder(os.path.dirname(p)):
@@ -1817,7 +1876,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
 
     def resolves_folder(folder: str) -> bool:
         real = os.path.realpath(folder)
-        return real == os.path.realpath(cdir) or any(under(folder, Path(b)) for b in protected)
+        return _fold(real) == _fold(os.path.realpath(cdir)) or any(under(folder, Path(b)) for b in protected)
 
     bodies = heredoc_bodies(cmd)
     assigns = _literal_assignments(segs)
@@ -1830,7 +1889,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     for s in segs:
         argv = unwrap_run(s["argv"]) or s["argv"]
         text = os.path.expandvars(" ".join(s["argv"] + s["targets"] + [bodies[i] for i in s["heredocs"] if i < len(bodies)]))
-        named = inside or any(m in text for m in markers)
+        named = inside or names_marker(text)
         if argv[:1] in (["cd"], ["pushd"]):
             words = _words(argv[1:])
             raw = words[0] if words else "~"
@@ -1862,7 +1921,7 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
             if inner:
                 inner_segs = split_segments(inner)
                 if inner_segs is None:
-                    if config_name in inner or any(m in inner for m in markers):
+                    if _fold(config_name) in _fold(inner) or names_marker(inner):
                         return True
                 elif any(_touches_protected(inner_segs, inner, d, depth + 1) for d in where[:8]):
                     return True
@@ -2023,6 +2082,8 @@ def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    global _SESSION_ID
+    _SESSION_ID = str(data.get("session_id") or "")
     bound = ""
     try:
         with time_budget(BIND_BUDGET_S):
@@ -2061,9 +2122,128 @@ def _credential_read(label: str) -> bool:
     return bool(m and m.group(1) in CREDENTIAL_FILE_READERS)
 
 
+RECEIPT_SKIP = {"ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}
+LIVE_COMMANDS = {"gcloud", "kubectl", "terraform", "helm", "aws", "az", "gsutil", "bq", "oc", "spacectl", "flux",
+                 "vault", "ansible", "ansible-playbook", "docker", "podman", "ssh", "curl", "wget", "psql", "mysql",
+                 "redis-cli", "mongosh", "sqlcmd", "cqlsh"}
+IDENTITY_FLAGS = {"--project", "--project_id", "--project-id", "--context", "--kube-context", "--cluster", "-n",
+                  "--namespace", "--profile", "--region", "--zone", "--location", "--subscription", "--resource-group",
+                  "-g", "-chdir", "--host", "--account", "--stack", "--workspace"}
+MCP_IDENTITY_KEYS = ("project", "projectId", "project_id", "cluster", "namespace", "location", "region", "zone",
+                     "instance", "database", "resource", "name", "owner", "repo", "stack")
+EXIT_RE = re.compile(r"[Ee]xit code (\d+)")
+
+
+def command_target(cmd: str) -> dict | None:
+    """The live system a command acts on: each cloud, cluster, database or remote command with its identity flags
+    (project, context, namespace, region, …) and first positional words (the resource). None for local commands."""
+    found = []
+    for seg in split_segments(cmd) or []:
+        argv = list(seg["argv"])
+        while argv and ASSIGNMENT_RE.match(argv[0]):
+            argv.pop(0)
+        argv = unwrap_run(argv) if argv else argv
+        if not argv or os.path.basename(argv[0]) not in LIVE_COMMANDS:
+            continue
+        ident, words, i = [], [], 1
+        while i < len(argv):
+            flag, eq, value = argv[i].partition("=")
+            if flag in IDENTITY_FLAGS:
+                if not eq:
+                    value = argv[i + 1] if i + 1 < len(argv) else ""
+                    i += 1
+                ident.append(f"{flag.lstrip('-')}={value}")
+            elif not argv[i].startswith("-"):
+                words.append(argv[i])
+            i += 1
+        found.append(" ".join([os.path.basename(argv[0])] + ident + words[:6]))
+    return {"kind": "live", "id": gt.clip(" ; ".join(found), 300)} if found else None
+
+
+def _path_target(path: str, cwd: str) -> tuple[dict, str | None]:
+    path = path if os.path.isabs(path) else os.path.join(cwd, path)
+    root = gt.repo_root(path)
+    if not root:
+        return {"kind": "file", "id": gt.clip(path, 300)}, None
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+    return {"kind": "repo", "id": root, "path": gt.clip(rel, 200)}, root
+
+
+def command_dir(cmd: str, cwd: str) -> str:
+    """The directory a command's work runs in: the last literal `cd DIR` / `pushd DIR` before its first other part,
+    else the session's directory."""
+    where = cwd
+    for seg in split_segments(cmd) or []:
+        target = _cd_target(list(seg["argv"]))
+        if target is None:
+            break
+        if target:
+            where = os.path.normpath(os.path.join(where, target))
+    return where
+
+
+def build_receipt(data: dict) -> tuple[dict, str | None] | None:
+    """(receipt, repository root or None) for one tool result, or None for bookkeeping tools."""
+    tool = str(data.get("tool_name") or "")
+    if not tool or tool in RECEIPT_SKIP or tool.startswith("mcp__ccd_turn__"):
+        return None
+    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    resp = data.get("tool_response")
+    cwd = data.get("cwd") or os.getcwd()
+    receipt = {"tool": tool, "status": "ok"}
+    if str(data.get("hook_event_name") or "") == "PostToolUseFailure":
+        receipt["status"] = "error"
+        m = EXIT_RE.search(str(data.get("error") or ""))
+        if m:
+            receipt["exit"] = int(m.group(1))
+    elif isinstance(resp, dict) and (resp.get("interrupted") or resp.get("is_error") or resp.get("isError")):
+        receipt["status"] = "interrupted" if resp.get("interrupted") else "error"
+    root = None
+    if tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
+        receipt["cmd"] = gt.clip(ti["command"], 300)
+        if ti.get("run_in_background") or tool == "Monitor":
+            receipt["status"] = "started" if receipt["status"] == "ok" else receipt["status"]
+        live = command_target(ti["command"])
+        where = command_dir(ti["command"], cwd)
+        root = gt.repo_root(where)
+        if live:
+            receipt["target"] = live
+            if root:
+                receipt["repo"] = root  # `terraform validate` in a repository also checks that code
+        else:
+            receipt["target"] = {"kind": "repo", "id": root} if root else {"kind": "local", "id": gt.clip(where, 300)}
+    elif tool.startswith("mcp__"):
+        server = tool.split("__")[1] if tool.count("__") >= 2 else tool
+        ident = [f"{k}={gt.clip(ti[k], 80)}" for k in MCP_IDENTITY_KEYS if isinstance(ti.get(k), (str, int))]
+        receipt["target"] = {"kind": "live", "id": gt.clip(" ".join([f"mcp:{server}", tool.split("__")[-1]] + ident), 300)}
+    elif tool in ("WebFetch", "WebSearch"):
+        receipt["target"] = {"kind": "source", "id": gt.clip(ti.get("url") or ti.get("query") or "", 300)}
+    elif tool in ("Agent", "Task"):
+        receipt["target"] = {"kind": "agent", "id": gt.clip(ti.get("subagent_type") or ti.get("name") or "agent", 80)}
+    else:
+        path = str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or "")
+        receipt["target"], root = _path_target(path or cwd, cwd)
+    if root:
+        receipt["revision"] = gt.revision(root)
+    return receipt, root
+
+
+def record_receipt(data: dict) -> dict | None:
+    built = build_receipt(data)
+    if built:
+        gt.record_receipt(str(data.get("session_id") or ""), built[0], built[1])
+        return built[0]
+    return None
+
+
 def on_post(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     event = str(data.get("hook_event_name") or "PostToolUse")
+    receipt = None
+    try:
+        receipt = record_receipt(data)
+    except Exception as exc:  # a receipt is evidence bookkeeping: never fails the tool result
+        print(f"Groundwork task gate: receipt not recorded ({type(exc).__name__})", file=sys.stderr)
     if tool not in COMMAND_TOOLS and tool not in ("Agent", "Task"):
         return
     cwd = data.get("cwd") or os.getcwd()
@@ -2104,7 +2284,7 @@ def on_post(data: dict) -> None:
         ops = 0
         for _k, _order, t, what in sorted(events, key=lambda e: (e[0], e[1])):
             if t is not None:
-                gt.record_verification(root, t["key"], what, ok, detail)
+                gt.record_verification(root, t["key"], what, ok, detail, receipt=receipt)
                 notes.append(f"{t['key']}: verification `{what}` recorded as {'PASSED' if ok else 'FAILED'}.")
                 continue
             for task in tasks:  # every operation is recorded; only the first three are reported

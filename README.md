@@ -327,6 +327,7 @@ groundwork/
 │   ├── groundwork_cli.py              the `groundwork` command: one entry point that dispatches to the scripts below
 │   ├── groundwork_update.py           `groundwork update` / `rollback`: install a published release, restore a backup
 │   ├── check_routing.py               live routing check: the twelve reference scenarios through real headless sessions
+│   ├── check_test_isolation.py        test isolation: no test writes into the real ~/.claude
 │   ├── groundwork_report.py           health dashboard generator + launchd schedule (installed to ~/.claude/groundwork/bin/)
 │   ├── groundwork_config.py           capability/Routines config: profiles, config.json read/write; `validate` checks for credential-shaped keys on request
 │   ├── groundwork_routines.py         Routines framework: safe headless claude -p invocation, launchd scheduling, telemetry
