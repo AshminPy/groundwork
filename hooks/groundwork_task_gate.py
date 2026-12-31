@@ -1888,7 +1888,7 @@ def command_changes_state(cmd: str, depth: int = 0) -> bool:
 
 HOUSEKEEPING_COMMANDS = {"git": {"add", "commit", "push", "tag", "fetch", "status", "log", "diff", "show"},
                          "openspec": {"archive", "validate", "list", "status", "show"}, "gh": {"pr"}}
-GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--store"}
+HOUSEKEEPING_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--store"}
 
 
 def housekeeping_command(cmd: str) -> bool:
@@ -1906,7 +1906,7 @@ def housekeeping_command(cmd: str) -> bool:
         rest, first = argv[1:], None
         while rest:
             word = rest.pop(0)
-            if word in GIT_VALUE_OPTIONS:
+            if word in HOUSEKEEPING_VALUE_OPTIONS:
                 rest = rest[1:]
             elif not word.startswith("-"):
                 first = word

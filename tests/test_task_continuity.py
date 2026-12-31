@@ -761,10 +761,27 @@ def test_third_review_regressions() -> None:
     finish()
 
 
+def test_git_options_not_shadowed() -> None:
+    print("the destructive-git check keeps every git global option that takes a value")
+    import ast
+    tree = ast.parse((HOOKS / "groundwork_task_gate.py").read_text())
+    names = [t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)]
+    names += [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    check("no top-level name in the task gate is defined twice", not dupes, str(dupes))
+    for opt in ("--namespace", "--attr-source", "--super-prefix", "--exec-path"):
+        args = gate._git_subcommand_args([opt, "x", "reset", "--hard"])
+        check(f"`git {opt} x reset --hard` is read as reset --hard", args == ["reset", "--hard"], str(args))
+        check(f"and is still destructive: {opt}", gate._git_destructive(gate._words(args), args) is not None)
+    check("housekeeping still reads `git -C dir commit` as a commit", gate.housekeeping_command("git -C . commit -m x"))
+    finish()
+
+
 if __name__ == "__main__":
     for fn in (test_read_only_work_records_nothing, test_first_change_binds_keyless_task, test_update_cli_and_stop_ask,
                test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task, test_review_regressions,
-               test_second_review_regressions, test_chatgpt_review_regressions, test_third_review_regressions):
+               test_second_review_regressions, test_chatgpt_review_regressions, test_third_review_regressions,
+               test_git_options_not_shadowed):
         try:
             fn()
         except AssertionError:
