@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Continuity: a session's first change (an edit, or a command that is not read-only) binds it to a task; with none open, a keyless `GW-n` task is recorded. The task keeps the owner's instructions word for word (capped, with a visible marker) and the next step, constraints, decisions and rejected options Claude records with `groundwork task update`. After compaction and on resume the bound task is reloaded (about 1 KB). The branch brief is imported once and keeps working alongside.
+- New: `hooks/groundwork_usage.py` (Stop) records token usage per request in
+  `~/.claude/groundwork/telemetry/turn_usage.jsonl`: main thread and subagents, each request once, tagged with the
+  repository and, where exactly one task is bound to the session, the task (a session association, not proof that the
+  request worked on it). Totals are a lower bound: not every model call is in the transcript. `GROUNDWORK_TELEMETRY=off` disables it.
 
 ## 2.9.2 — 2026-12-29
 
