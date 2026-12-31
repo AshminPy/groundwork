@@ -1435,6 +1435,17 @@ def on_prompt(data: dict) -> None:
     if not res:
         return
     root = res["root"]
+    failed, note = res.get("select_failed"), ""
+    if failed:  # every message of this prompt leads with it: emit() ends the hook after one message
+        kept = gt.bound_task(root, session_id)
+        note = (f"[Groundwork] {failed} was NOT selected: the task ledger stayed busy or the task is no longer "
+                f"open. This session's active task is still {kept['key'] if kept else 'none'}, so work done now is "
+                f"recorded there, not on {failed}. This prompt's instruction is held for {failed}. Before working on "
+                f"{failed}, run `groundwork task select {failed}` and check that it reports {failed} as the active "
+                "task.\n")
+
+    def say(text: str) -> None:
+        add_context("UserPromptSubmit", note + text)
     if res["action"] == "created":
         t = res["tasks"][0]
         if t.get("tier") == gt.MATERIAL:
@@ -1450,7 +1461,7 @@ def on_prompt(data: dict) -> None:
             if store:
                 create += (f" This change lives in the OpenSpec store '{store}', outside the repository: pass "
                            f"--store {store} to every openspec command, including the ones /opsx:* runs.")
-            add_context("UserPromptSubmit", (
+            say((
                 f"[Groundwork] {how} {t['key']} as a MATERIAL task (risk {risk.get('level')}: "
                 f"{', '.join(risk.get('categories', []))}). Its OpenSpec change is {gt.plan_rel(root, t)}/ "
                 f"({status}).{create}\n"
@@ -1465,14 +1476,16 @@ def on_prompt(data: dict) -> None:
                 "Archive the change natively when it is done (/opsx:archive or openspec archive).\n"
                 f"Intake checklist:\n{checklist}\n"
                 f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}"))
-        add_context("UserPromptSubmit", (
+        say((
             f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement and test. When done: "
             f"{gt.task_cli()} complete {t['key']}."))
     tasks = [t for t in res["tasks"] if t]
     if tasks:
         lead = ("[Groundwork] this continues the open task(s) below; no new task was recorded."
                 if res.get("suppressed") else "[Groundwork task ledger]")
-        add_context("UserPromptSubmit", lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
+        say(lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
+    if note:
+        say("")
 
 
 def config_paths() -> set[str]:

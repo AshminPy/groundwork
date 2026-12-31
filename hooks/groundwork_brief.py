@@ -462,14 +462,15 @@ def render_context(path: Path, text: str) -> str:
 RELOAD_SOURCES = ("compact", "resume")  # SessionStart `source` values after which the bound task is reloaded
 
 
-def task_reload(data: dict) -> str:
-    """After compaction or on resume: the open task bound to this session, from the task ledger (capped there)."""
+def task_reload(data: dict) -> tuple[str, bool]:
+    """After compaction or on resume: the open task bound to this session, from the task ledger (capped there),
+    and whether the branch brief was imported into that task."""
     if str(data.get("source") or "") not in RELOAD_SOURCES:
-        return ""
+        return "", False
     cwd, session_id = str(data.get("cwd") or ""), str(data.get("session_id") or "")
     root, task = bound_task(cwd, session_id)
     if not task:
-        return ""
+        return "", False
     try:
         import groundwork_tasks as gt
         try:
@@ -481,13 +482,13 @@ def task_reload(data: dict) -> str:
         if not drained:  # the ledger is still busy: show the deferred instructions rather than stale context
             task = {**task, "instructions": list(task.get("instructions") or []) +
                     [{"ts": p.get("ts"), "text": p["text"]} for p in gt.pending_entries(root, task, session_id)]}
-        return gt.reload_context(root, task, session_id)
+        return gt.reload_context(root, task, session_id), bool(task.get("brief_migrated"))
     except Exception:
-        return ""
+        return "", False
 
 
 def on_session_start(data: dict) -> None:
-    reload = task_reload(data)
+    reload, imported = task_reload(data)
     located = brief_location(str(data.get("cwd") or ""))
     if located is None or not located[2].is_file():
         if reload:
@@ -499,6 +500,9 @@ def on_session_start(data: dict) -> None:
     if finished:
         ctx = (f"[Groundwork task brief] A saved task brief for finished workflow {', '.join(finished)} exists at "
                f"{path} and was not loaded; read it only if the user asks to continue that work.")
+    elif reload and not imported:  # the bound task's record is the ledger; this brief was never part of it
+        ctx = (f"[Groundwork task brief] A branch brief at {path} is not part of the task above and was not "
+               "loaded; it is history only. Read it only if the user asks about that earlier work.")
     else:
         ctx = render_context(path, text)
     if reload:

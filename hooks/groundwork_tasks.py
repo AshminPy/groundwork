@@ -893,15 +893,23 @@ def names_work(text: str, key: str) -> bool:
 
 
 def select_task(root: str, key: str, session_id: str) -> bool:
-    """Bind this session to `key` and make it the session's active task. False when the ledger stays busy: then
-    nothing changed and the session keeps its previous selection."""
+    """Bind this session to open task `key` and make it the session's active task, under one ledger lock. False
+    when the ledger stays busy or `key` is not an open task then: nothing changed and the session keeps its
+    previous selection."""
     if session_id in UNBOUND_SESSIONS:
         return False
     try:
-        bind_session(root, key, session_id, wait=BIND_LOCK_WAIT)
+        with locked(root, wait=BIND_LOCK_WAIT):
+            task = load_task(root, key)
+            if not task or not is_open(task):
+                return False
+            if session_id not in session_ids(task):
+                task["sessions"] = (session_ids(task) + [session_id])[-10:]
+                add_history(task, "bound", f"session {session_id[:12]}")
+                save_task(root, task)
+            set_active(root, session_id, key)
     except LedgerBusy:
         return False
-    set_active(root, session_id, key)
     drain_pending(root, load_task(root, key) or {"key": key}, session_id, wait=0)
     return True
 

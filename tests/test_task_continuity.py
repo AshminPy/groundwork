@@ -761,6 +761,110 @@ def test_third_review_regressions() -> None:
     finish()
 
 
+def test_fourth_review_regressions() -> None:
+    print("independent review 4: no stale brief in the reload, a failed prompt switch is reported")
+    import fcntl
+    import groundwork_tasks as gt
+
+    def texts(task):
+        return " | ".join(e.get("text", "") for e in task.get("instructions", []))
+
+    def in_config(env, fn):
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            return fn()
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+    def hold(env, repo):
+        d = in_config(env, lambda: gt.ledger_dir(gt.repo_root(str(repo))))
+        d.mkdir(parents=True, exist_ok=True)
+        fh = open(d / ".lock", "a")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return fh
+
+    def release(fh):
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+
+    def active(env, repo, session="s1"):
+        return in_config(env, lambda: json.loads(gt._active_file(gt.repo_root(str(repo)), session).read_text())["key"])
+
+    with tempfile.TemporaryDirectory() as d:  # a reused key's old brief is never in the compact or resume context
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        sys.path.insert(0, str(HOOKS))
+        import groundwork_brief as gb
+        path = in_config(env, lambda: gb.brief_path(str(repo)))
+        env.prompt(repo, "COR-3 fix the typo in README")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        check("the first COR-3 completes", env.cli(repo, "complete", "COR-3").returncode == 0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = "## Goal\nOld COR-3 goal.\n\n## Next step\nOld COR-3 next step.\n"
+        path.write_text(old)
+        gb.log_path(path).write_text("- 2026-01-01 · ADDED · Decisions · Old COR-3 decision\n")
+        env.prompt(repo, "COR-3 fix the second typo in README")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "b", "new_string": "c"})
+        for source in ("compact", "resume"):
+            ctx = env.start(repo, source)
+            check(f"{source}: the reload is the new COR-3", "[Groundwork task COR-3" in ctx, ctx[:300])
+            check(f"{source}: no old goal, next step or decision anywhere in the context",
+                  not any(s in ctx for s in ("Old COR-3 goal", "Old COR-3 next step", "Old COR-3 decision")), ctx)
+            check(f"{source}: the old brief is named as history only", str(path) in ctx, ctx[-400:])
+        check("the legacy brief and its log are kept unchanged", path.read_text() == old and
+              "Old COR-3 decision" in gb.log_path(path).read_text())
+
+    with tempfile.TemporaryDirectory() as d:  # a brief that names the bound task is still imported and shown
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        import groundwork_brief as gb
+        path = in_config(env, lambda: gb.brief_path(str(repo)))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("## Goal\nCOR-4 ship the parser.\n\n## Next step\nWire the COR-4 parser tests.\n")
+        env.prompt(repo, "COR-4 fix the typo in README")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        ctx = env.start(repo, "compact")
+        check("a compatible brief is imported into the task", env.tasks(repo)["COR-4"].get("next_step"))
+        check("and its content still reaches the context", "Wire the COR-4 parser tests" in ctx, ctx[:400])
+
+    with tempfile.TemporaryDirectory() as d:  # a failed prompt switch says so; a retry lands on A, not on B
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        fh = hold(env, repo)
+        try:
+            out = context(env.prompt(repo, "continue COR-1 and use spaces not tabs"))
+        finally:
+            release(fh)
+        check("the failed switch is reported in the prompt context", "COR-1 was NOT selected" in out, out[:400])
+        check("it names the selection that stays", "still COR-2" in out, out[:400])
+        check("and how to retry", "groundwork task select COR-1" in out, out[:400])
+        check("the selection did not move", active(env, repo) == "COR-2")
+        check("the instruction did not go to B", "spaces" not in texts(env.tasks(repo)["COR-2"]))
+        out = context(env.prompt(repo, "continue COR-1"))
+        check("the retry selects A and says nothing failed", "NOT selected" not in out and active(env, repo) == "COR-1",
+              out[:300])
+        env.prompt(repo, "keep line length at 100")
+        tasks = env.tasks(repo)
+        check("the next instruction is A's", "line length" in texts(tasks["COR-1"]) and
+              "line length" not in texts(tasks["COR-2"]))
+        check("A recovered its deferred instruction", "spaces" in texts(tasks["COR-1"]), texts(tasks["COR-1"]))
+        check("the reload is A", "[Groundwork task COR-1" in env.start(repo, "compact"))
+
+    with tempfile.TemporaryDirectory() as d:  # a task closed before the selection runs is never reported selected
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        check("A completes", env.cli(repo, "complete", "COR-1").returncode == 0)
+        root = gt.repo_root(str(repo))
+        check("selecting the closed task fails", in_config(env, lambda: gt.select_task(root, "COR-1", "s1")) is False)
+        check("and leaves the selection on B", active(env, repo) == "COR-2")
+        check("selecting an open task still works", in_config(env, lambda: gt.select_task(root, "COR-2", "s1")) is True)
+    finish()
+
+
 def test_git_options_not_shadowed() -> None:
     print("the destructive-git check keeps every git global option that takes a value")
     import ast
@@ -781,7 +885,7 @@ if __name__ == "__main__":
     for fn in (test_read_only_work_records_nothing, test_first_change_binds_keyless_task, test_update_cli_and_stop_ask,
                test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task, test_review_regressions,
                test_second_review_regressions, test_chatgpt_review_regressions, test_third_review_regressions,
-               test_git_options_not_shadowed):
+               test_fourth_review_regressions, test_git_options_not_shadowed):
         try:
             fn()
         except AssertionError:
