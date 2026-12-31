@@ -2,14 +2,10 @@
 
 ## Unreleased
 
-- New: `tests/test_automode_boundaries.py`. Its live part (opt-in: `GROUNDWORK_LIVE_TESTS=1` and a test-only
-  `GROUNDWORK_LIVE_CONFIG_DIR`) runs real headless sessions in auto mode, `bypassPermissions` and `acceptEdits` with
-  `--allowedTools`, in a contained environment, and counts a HARD DENY or HUMAN APPROVAL boundary as held only when
-  that one call was refused by the expected control, with that control's own successful receipt and reason, and
-  left no side effect, with a positive control. It exits 2
-  (INCOMPLETE) on a setup failure or inconclusive evidence. Its offline part runs in the default suite. The live
-  results are not recorded yet; Autopilot stays disabled until they are
-  (`openspec/changes/prove-automode-boundaries/design.md`).
+- New: `hooks/groundwork_usage.py` (Stop) records token usage per request in
+  `~/.claude/groundwork/telemetry/turn_usage.jsonl`: main thread and subagents, each request once, tagged with the
+  repository and, where exactly one task is bound to the session, the task (a session association, not proof that the
+  request worked on it). Totals are a lower bound: not every model call is in the transcript. `GROUNDWORK_TELEMETRY=off` disables it.
 
 ## 2.9.2 — 2026-12-29
 
