@@ -856,7 +856,7 @@ run_setup() {
   say "Dashboard:"
   say "  $CLAUDE_DIR/groundwork/reports/dashboard.html"
   say "Start Claude:"
-  say "  claude"
+  say "  $(gw_env_prefix)claude"
   say "Verify later:"
   say "  $SELF --verify"
   say "Rollback:"

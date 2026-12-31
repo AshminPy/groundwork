@@ -392,6 +392,10 @@ def cmd_update(args) -> int:
                 print(f"update: fetched release is missing {required} — refusing to install from an "
                       "incomplete or corrupt source", file=sys.stderr)
                 return 1
+        if gcfg.env_prefix() and not (src / "scripts" / "lib" / "profile.sh").is_file():
+            print(f"update: {rel['tag']} predates isolated profiles and would change files outside {CLAUDE_DIR} "
+                  "— refusing to install it here", file=sys.stderr)
+            return 1
         changelog_version = _top_changelog_version(src / "CHANGELOG.md")
         if changelog_version != rel["version"]:
             print(f"update: the fetched source's CHANGELOG.md top entry ({changelog_version}) does not match "

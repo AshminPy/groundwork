@@ -537,6 +537,45 @@ def test_update_refuses_incomplete_or_mismatched_archive() -> None:
     finish()
 
 
+def test_update_from_isolated_profile_refuses_release_without_isolation() -> None:
+    print("groundwork_update.py — an isolated profile never runs a release that predates isolated profiles")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        saved = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(tmp / "iso")
+        try:
+            mod = load_module()
+            mod.VERSION_PATH = tmp / "VERSION"
+            mod.VERSION_PATH.write_text("3.1.0\n")
+            mod.INSTALLED_SETUP_SH = tmp / "installed-setup.sh"
+            mod.INSTALLED_SETUP_SH.write_text("#!/bin/sh\nexit 0\n")
+            mod.SETTINGS_JSON = tmp / "no-settings.json"
+            mod.REPORT_JSON = tmp / "no-report.json"
+            capture_log = tmp / "capture.log"
+            fake_setup = tmp / "fake-setup-src.sh"
+            _stub_setup_sh(fake_setup, capture_log, mod.VERSION_PATH, "3.1.4")
+            files = {"install.sh": b"x", "setup.sh": fake_setup.read_bytes(), "CHANGELOG.md": b"## 3.1.4\n"}
+            mod._http_json = lambda url: {"tag_name": "v3.1.4", "draft": False, "prerelease": False,
+                                           "tarball_url": "x"}
+            old = _make_tarball("top", files)
+            mod._http_bytes = lambda url: old
+            rc, out, err = _capture_call(mod.cmd_update, _UpdateArgs())
+            check("a release without scripts/lib/profile.sh is refused",
+                  rc == 1 and "predates isolated profiles" in err, out + err)
+            check("its installer never ran", not capture_log.exists(), out + err)
+
+            new = _make_tarball("top", {**files, "scripts/lib/profile.sh": b"# isolation\n"})
+            mod._http_bytes = lambda url: new
+            rc, out, err = _capture_call(mod.cmd_update, _UpdateArgs())
+            check("a release that has it installs", rc == 0 and capture_log.exists(), out + err)
+        finally:
+            if saved is None:
+                del os.environ["CLAUDE_CONFIG_DIR"]
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = saved
+    finish()
+
+
 def test_update_install_failure_reports_rollback_hint() -> None:
     print("groundwork_update.py — when the fetched setup.sh itself fails, update reports it and points at rollback")
     mod = load_module()
@@ -741,6 +780,7 @@ if __name__ == "__main__":
                test_update_end_to_end_preserves_schedule_profile_teams,
                test_update_declines_profile_flag_when_none_set,
                test_update_refuses_incomplete_or_mismatched_archive,
+               test_update_from_isolated_profile_refuses_release_without_isolation,
                test_update_install_failure_reports_rollback_hint,
                test_update_download_and_extract_failures_are_clean,
                test_urlopen_cert_fallback_retries_only_on_cert_failure,

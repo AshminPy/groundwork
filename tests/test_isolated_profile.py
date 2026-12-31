@@ -559,6 +559,11 @@ def test_the_printed_profile_command_keeps_the_profiles_own_hooks() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p = Profile(Path(tmp))
         r = shell(p, "setup.sh", "--non-interactive")
+        start = re.search(r"Start Claude:\n\s*(.+)$", r.stdout, re.MULTILINE)
+        ran = subprocess.run(["bash", "-c", re.sub(r"claude$", "printenv CLAUDE_CONFIG_DIR", start.group(1))],
+                             capture_output=True, text=True, env=clean_env(p), timeout=30) if start else None
+        check("the printed start command opens this profile",
+              ran is not None and ran.stdout.strip() == str(p.cfg), (r.stdout[-800:], ran and ran.stdout))
         printed = re.search(r"set later: (.+)\)$", r.stdout, re.MULTILINE)
         check("the command is printed", printed is not None, r.stdout[-800:])
         if printed:
