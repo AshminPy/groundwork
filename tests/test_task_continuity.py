@@ -872,6 +872,116 @@ def test_fourth_review_regressions() -> None:
     finish()
 
 
+def test_fifth_review_regressions() -> None:
+    print("independent review 5: a rewritten brief stays out of the reload; a closed target keeps its instruction")
+    import contextlib
+    import io
+    import groundwork_tasks as gt
+
+    def texts(task):
+        return " | ".join(e.get("text", "") for e in task.get("instructions", []))
+
+    def in_config(env, fn):
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            return fn()
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+    def active(env, repo, session="s1"):
+        return in_config(env, lambda: json.loads(gt._active_file(gt.repo_root(str(repo)), session).read_text())["key"])
+
+    def pending(env, session="s1"):
+        return in_config(env, lambda: gt._read_pending(session))
+
+    with tempfile.TemporaryDirectory() as d:  # A -> B -> A on one branch: B's rewrite of the brief never reaches A
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        import groundwork_brief as gb
+        path = in_config(env, lambda: gb.brief_path(str(repo)))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("## Goal\nCOR-4 ship the parser.\n\n## Next step\nWire the COR-4 parser tests.\n")
+        gb.log_path(path).write_text("- 2026-01-01 · ADDED · Decisions · COR-4 log-only decision\n")
+        env.prompt(repo, "COR-4 fix the typo in README")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        ctx = env.start(repo, "compact")
+        check("A's own brief is imported and shown", "Wire the COR-4 parser tests" in ctx and
+              env.tasks(repo)["COR-4"].get("brief_migrated"), ctx[:400])
+        check("the branch decision log is not injected into a task reload", "COR-4 log-only decision" not in ctx, ctx)
+        env.prompt(repo, "COR-5 fix the typo in docs")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "b", "new_string": "c"})
+        b_brief = "## Goal\nCOR-5 B goal.\n\n## Next step\nCOR-5 B next step.\n"
+        path.write_text(b_brief)
+        log = gb.log_path(path).read_text() + "- 2026-01-02 · ADDED · Decisions · COR-5 B decision\n"
+        gb.log_path(path).write_text(log)
+        env.prompt(repo, "continue COR-4")
+        check("the session is back on A", active(env, repo) == "COR-4")
+        for source in ("compact", "resume"):
+            ctx = env.start(repo, source)
+            check(f"{source}: the reload is A", "[Groundwork task COR-4" in ctx, ctx[:300])
+            check(f"{source}: nothing of B's brief or log anywhere in the context",
+                  not any(x in ctx for x in ("COR-5 B goal", "COR-5 B next step", "COR-5 B decision")), ctx)
+            check(f"{source}: the rewritten brief is named as history only", str(path) in ctx, ctx[-400:])
+        check("the brief and its log are kept unchanged", path.read_text() == b_brief and
+              gb.log_path(path).read_text() == log)
+        ctx = env.start(repo, "startup")
+        check("a fresh start still shows the branch brief as before", "COR-5 B next step" in ctx, ctx[:300])
+
+    with tempfile.TemporaryDirectory() as d:  # the target closes while the prompt selects it: B never drains it
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        real = gt.select_task
+
+        def closing(root, key, session_id):
+            if key == "COR-1":
+                env.cli(repo, "complete", "COR-1")
+            return real(root, key, session_id)
+        out = io.StringIO()
+        gt.select_task = closing
+        os.environ["CLAUDE_CONFIG_DIR"] = str(env.cfg)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+                gate.on_prompt({"hook_event_name": "UserPromptSubmit", "cwd": str(repo), "session_id": "s1",
+                                "prompt": "continue COR-1 and use spaces not tabs"})
+        finally:
+            gt.select_task = real
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        note = out.getvalue()
+        check("COR-1 closed during the selection", not gt.is_open(env.tasks(repo)["COR-1"]) and
+              active(env, repo) == "COR-2")
+        check("Claude is told the target closed and needs an explicit reopen",
+              "COR-1 was NOT selected" in note and "closed" in note and "explicit reopen" in note, note[:500])
+        held = [p for p in pending(env) if "spaces" in p.get("text", "")]
+        check("the instruction is held for COR-1, not unbound", len(held) == 1 and held[0].get("key") == "COR-1",
+              str(held))
+        env.prompt(repo, "keep line length at 100")
+        env.pre(repo, "Edit", {"file_path": str(repo / "README.md"), "old_string": "a", "new_string": "b"})
+        env.start(repo, "compact")
+        tasks = env.tasks(repo)
+        check("B never drains A's instruction", "spaces" not in texts(tasks["COR-2"]), texts(tasks["COR-2"]))
+        check("B keeps its own instruction", "line length" in texts(tasks["COR-2"]))
+        check("the held entry is still COR-1's", [p.get("key") for p in pending(env) if "spaces" in p.get("text", "")]
+              == ["COR-1"])
+
+    with tempfile.TemporaryDirectory() as d:  # the staging helper with a closed target keeps that target
+        base = Path(d)
+        env, repo = Env(base), make_repo(base)
+        env.prompt(repo, "COR-1 fix the typo in README")
+        env.prompt(repo, "COR-2 fix the typo in docs")
+        env.cli(repo, "complete", "COR-1")
+        key = in_config(env, lambda: gt.record_instruction(str(repo), "s1", "indent with tabs", target="COR-1"))
+        check("nothing is written to a closed target", key is None)
+        held = [p for p in pending(env) if "tabs" in p.get("text", "")]
+        check("the staged entry keeps COR-1 and its instance", len(held) == 1 and held[0].get("key") == "COR-1" and
+              held[0].get("instance") == env.tasks(repo)["COR-1"].get("created_at"), str(held))
+        root = gt.repo_root(str(repo))
+        in_config(env, lambda: gt.drain_pending(root, gt.load_task(root, "COR-2"), "s1"))
+        check("draining B leaves it", "tabs" not in texts(env.tasks(repo)["COR-2"]))
+    finish()
+
+
 def test_git_options_not_shadowed() -> None:
     print("the destructive-git check keeps every git global option that takes a value")
     import ast
@@ -892,7 +1002,7 @@ if __name__ == "__main__":
     for fn in (test_read_only_work_records_nothing, test_first_change_binds_keyless_task, test_update_cli_and_stop_ask,
                test_reload, test_brief_migration_and_compat, test_escalation_keeps_one_task, test_review_regressions,
                test_second_review_regressions, test_chatgpt_review_regressions, test_third_review_regressions,
-               test_fourth_review_regressions, test_git_options_not_shadowed):
+               test_fourth_review_regressions, test_fifth_review_regressions, test_git_options_not_shadowed):
         try:
             fn()
         except AssertionError:

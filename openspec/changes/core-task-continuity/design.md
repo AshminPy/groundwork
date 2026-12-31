@@ -75,6 +75,13 @@ TRADEOFFS           A bound session no longer sees a keyless or unrelated branch
 VALIDATION METHOD   `test_fourth_review_regressions` in `tests/test_task_continuity.py`.
 UNCERTAINTY         Live compaction and resume in Claude Code remain runtime validation.
 
+DECISION            Fifth independent review of 738cb39 (2 MUST FIX): on compact and resume the imported brief is rendered only while its written sections still name the bound task and no other, so a brief another task rewrote at the same path is named as history only; a task reload never injects the branch decision log, whose entries carry no task; a failed selection keeps the requested task's key and instance on the held instruction even when that task closed during the selection, so no other task drains it, and Claude is told the task closed and needs an explicit reopen.
+EVIDENCE            ChatGPT review on #141 (comment 8243962504); each finding reproduced by `test_fifth_review_regressions` failing 9 checks on 738cb39 and passing after the fix.
+WHY                 A path names a branch's brief, not a task: another task on the same branch can rewrite the file. An unbound held entry is drained by whichever task records next, which would move the owner's words to the wrong task.
+TRADEOFFS           A reload no longer shows the branch decision log (its decisions were imported into the task, and the log is named by path at a fresh start). An instruction held for a closed task stays with that instance; after a reopen the owner repeats it if it still applies.
+VALIDATION METHOD   `test_fifth_review_regressions` in `tests/test_task_continuity.py`.
+UNCERTAINTY         Live compaction and resume in Claude Code remain runtime validation.
+
 ## Architecture checks
 
 - Likely to change: caps (module constants in `groundwork_tasks.py`) and the read-only command sets.

@@ -1429,14 +1429,23 @@ def on_prompt(data: dict) -> None:
     cwd, session_id = data.get("cwd") or os.getcwd(), str(data.get("session_id") or "")
     res = gt.intake(cwd, prompt, session_id)
     try:  # the owner's words, kept on the session's task (or on the task the prompt selected)
-        gt.record_instruction(cwd, session_id, prompt, target=(res or {}).get("select_failed"))
+        gt.record_instruction(cwd, session_id, prompt, target=(res or {}).get("select_failed"),
+                              instance=(res or {}).get("select_instance"))
     except Exception as exc:
         print(f"Groundwork task gate: instruction not recorded ({type(exc).__name__})", file=sys.stderr)
     if not res:
         return
     root = res["root"]
     failed, note = res.get("select_failed"), ""
-    if failed:  # every message of this prompt leads with it: emit() ends the hook after one message
+    if failed and gt.target_closed(root, failed, res.get("select_instance")):
+        kept = gt.bound_task(root, session_id)
+        note = (f"[Groundwork] {failed} was NOT selected: it closed while this prompt was handled. This session's "
+                f"active task is still {kept['key'] if kept else 'none'}, so work done now is recorded there, not on "
+                f"{failed}. This prompt's instruction is held for the closed {failed} and is not moved to any other "
+                f"task. {failed} needs an explicit reopen: ask the owner, and if they want it reopened they name "
+                f"{failed} as the work in a new prompt (that opens a fresh {failed} task); repeat the instruction "
+                "there if it still applies.\n")
+    elif failed:  # every message of this prompt leads with it: emit() ends the hook after one message
         kept = gt.bound_task(root, session_id)
         note = (f"[Groundwork] {failed} was NOT selected: the task ledger stayed busy or the task is no longer "
                 f"open. This session's active task is still {kept['key'] if kept else 'none'}, so work done now is "

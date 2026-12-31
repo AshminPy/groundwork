@@ -426,7 +426,7 @@ def on_stop(data: dict) -> None:
     print(json.dumps({"decision": "block", "reason": reason}))
 
 
-def render_context(path: Path, text: str) -> str:
+def render_context(path: Path, text: str, with_log: bool = True) -> str:
     text = clean(text)
     parts = {head: _body_text(body) for head, body in sections(text)}
     ordered = [h for name in JUDGMENT_ORDER for h in parts if h.lower() == name.lower() and parts[h]]
@@ -438,6 +438,8 @@ def render_context(path: Path, text: str) -> str:
     log = log_path(path)
     tail = []
     try:
+        if not with_log:
+            raise OSError  # the log's entries carry no task
         tail = [ln for ln in clean(log.read_text(encoding="utf-8", errors="replace")).splitlines()
                 if ln.startswith("- ")][-LOG_TAIL:]
     except Exception:
@@ -462,15 +464,15 @@ def render_context(path: Path, text: str) -> str:
 RELOAD_SOURCES = ("compact", "resume")  # SessionStart `source` values after which the bound task is reloaded
 
 
-def task_reload(data: dict) -> tuple[str, str]:
+def task_reload(data: dict) -> tuple[str, str, str]:
     """After compaction or on resume: the open task bound to this session, from the task ledger (capped there),
-    and the path of the brief that was imported into that task ("" when none was)."""
+    the path of the brief that was imported into that task ("" when none was) and the task's key."""
     if str(data.get("source") or "") not in RELOAD_SOURCES:
-        return "", ""
+        return "", "", ""
     cwd, session_id = str(data.get("cwd") or ""), str(data.get("session_id") or "")
     root, task = bound_task(cwd, session_id)
     if not task:
-        return "", ""
+        return "", "", ""
     try:
         import groundwork_tasks as gt
         try:
@@ -483,14 +485,23 @@ def task_reload(data: dict) -> tuple[str, str]:
             task = {**task, "instructions": list(task.get("instructions") or []) +
                     [{"ts": p.get("ts"), "text": p["text"]} for p in gt.pending_entries(root, task, session_id)]}
         migrated = task.get("brief_migrated")
-        return gt.reload_context(root, task, session_id), str(migrated.get("path") or "") if isinstance(
-            migrated, dict) else ""
+        imported = str(migrated.get("path") or "") if isinstance(migrated, dict) else ""
+        return gt.reload_context(root, task, session_id), imported, str(task.get("key") or "")
     except Exception:
-        return "", ""
+        return "", "", ""
+
+
+def names_only(text: str, key: str) -> bool:
+    """The brief still names the bound task and no other (another task may have rewritten it since)."""
+    try:
+        import groundwork_tasks as gt
+        return gt.brief_names_only(text, key)
+    except Exception:
+        return False
 
 
 def on_session_start(data: dict) -> None:
-    reload, imported = task_reload(data)
+    reload, imported, key = task_reload(data)
     located = brief_location(str(data.get("cwd") or ""))
     if located is None or not located[2].is_file():
         if reload:
@@ -502,11 +513,11 @@ def on_session_start(data: dict) -> None:
     if finished:
         ctx = (f"[Groundwork task brief] A saved task brief for finished workflow {', '.join(finished)} exists at "
                f"{path} and was not loaded; read it only if the user asks to continue that work.")
-    elif reload and imported != str(path):  # the bound task's record is the ledger; this brief is not part of it
+    elif reload and (imported != str(path) or not names_only(text, key)):  # the ledger is the task's record
         ctx = (f"[Groundwork task brief] A branch brief at {path} is not part of the task above and was not "
                "loaded; it is history only. Read it only if the user asks about that earlier work.")
     else:
-        ctx = render_context(path, text)
+        ctx = render_context(path, text, with_log=not reload)
     if reload:
         ctx = reload + "\n" + ctx
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))

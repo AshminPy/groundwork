@@ -479,7 +479,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             and cls.get("action") and not current.get("workflow"):  # a workflow task keeps its own evidence rules
         res = _escalate(root, current, cls, text)
         if not select_task(root, current["key"], session_id) and session_id not in UNBOUND_SESSIONS:
-            res = {**(res or {"action": "existing", "tasks": [current], "root": root}), "select_failed": current["key"]}
+            res = {**(res or {"action": "existing", "tasks": [current], "root": root}), "select_failed": current["key"],
+                   "select_instance": current.get("created_at")}
         return res
     # A closed ticket opens a fresh task only when the prompt names it as the work and asks for work that is not
     # native OpenSpec housekeeping ("archive the COR-1 change" is about the finished task, found in the live run).
@@ -491,7 +492,8 @@ def intake(cwd: str, text: str, session_id: str = "") -> dict | None:
             if not select_task(root, current["key"], session_id) and session_id not in UNBOUND_SESSIONS:
                 failed = current["key"]
         if failed:
-            return {"action": "existing", "tasks": existing or [current], "root": root, "select_failed": failed}
+            return {"action": "existing", "tasks": existing or [current], "root": root, "select_failed": failed,
+                    "select_instance": current.get("created_at")}
         return {"action": "existing", "tasks": existing, "root": root} if existing else None
     if cls["tier"] == STANDARD and (mention or not cls["keys"]):
         # untracked STANDARD work stays lightweight; a ticket key that names the work is what asks for tracking
@@ -1006,7 +1008,14 @@ def drain_pending(root: str, task: dict, session_id: str, wait: float | None = B
     return True
 
 
-def record_instruction(cwd: str, session_id: str, text: str, target: str | None = None) -> str | None:
+def target_closed(root: str, key: str, instance=None) -> bool:
+    """Task `key` (the instance created at `instance`, when given) is closed or gone."""
+    task = load_task(root, key)
+    return not task or not is_open(task) or (instance is not None and task.get("created_at") != instance)
+
+
+def record_instruction(cwd: str, session_id: str, text: str, target: str | None = None,
+                       instance=None) -> str | None:
     """Keep an owner prompt: on `target` when given (a task the prompt selects), else on the task bound to this
     session, else as pending for the task the session's first change records. A prompt that cannot be written
     because the ledger is busy stays pending for that task instance only. Returns the key it was added to, or None
@@ -1017,7 +1026,10 @@ def record_instruction(cwd: str, session_id: str, text: str, target: str | None 
     entry = {"ts": now(), "text": keep_verbatim(text, MAX_INSTRUCTION)}
     here = os.path.abspath(root)
     task = load_task(root, target) if target else bound_task(root, session_id)
-    if task and not is_open(task):
+    if target and target_closed(root, target, instance):  # held for that task, never for whichever task drains next
+        entry.update({"key": target, "instance": instance if instance is not None else (task or {}).get("created_at")})
+        task = None
+    elif task and not is_open(task):
         task = None
     if task:
         earlier = pending_entries(root, task, session_id)
@@ -1157,6 +1169,13 @@ def update_fields(root: str, key: str, goal: str | None = None, next_step: str |
     return True, f"{key}: updated {', '.join(changed)}"
 
 
+def brief_names_only(text: str, key: str) -> bool:
+    """The brief's written sections (not its snapshot) name task `key` and no other task."""
+    import groundwork_brief as gb
+    written = [(h, b) for h, b in gb.sections(gb.clean(text)) if not gb.SNAPSHOT_TITLE.match(h)]
+    return find_keys("\n".join(f"{h}\n{gb._body_text(b)}" for h, b in written)) == [key]
+
+
 def migrate_brief(root: str, key: str, cwd: str, wait: float | None = None) -> bool:
     """Import the current branch brief's Goal, Decisions and Next step into the task, once, when the brief names
     this task's key and no other. A brief of a finished workflow, of another task, or with no key stays as it is,
@@ -1174,10 +1193,9 @@ def migrate_brief(root: str, key: str, cwd: str, wait: float | None = None) -> b
         text = path.read_text(encoding="utf-8", errors="replace")[:50_000] if path and path.is_file() else ""
         if not text or gb.finished_workflow_keys(located[0], located[1], text):
             return False
-        written = [(h, b) for h, b in gb.sections(gb.clean(text)) if not gb.SNAPSHOT_TITLE.match(h)]
     except Exception:
         return False
-    if find_keys("\n".join(f"{h}\n{gb._body_text(b)}" for h, b in written)) != [key]:
+    if not brief_names_only(text, key):
         return False
     parts = {h.strip().lower(): gb._body_text(b) for h, b in gb.sections(gb.clean(text))}
     decisions = [line for sec, line in gb.decision_lines(text) if sec.lower() == "decisions"]
