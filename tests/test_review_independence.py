@@ -190,8 +190,131 @@ def test_pr_review() -> None:
     test_hooks.finish()
 
 
+def _commit(repo: Path, name: str, text: str) -> None:
+    (repo / name).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", name)
+
+
+def test_pr_review_target() -> None:
+    print("review independence — the PR check fingerprints the repository the command targets")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir).resolve()
+        cfg = tmp / "cfg"
+        a, b, b2 = make_repo(tmp, "a"), make_repo(tmp, "b"), make_repo(tmp, "b2")
+        _commit(a, "a.txt", "A\n")
+        _commit(b, "b.txt", "B\n")
+        _commit(b2, "b2.txt", "B2\n")
+        git(a, "remote", "add", "origin", "git@github.com:owner/a.git")
+        git(b, "remote", "add", "origin", "git@github.com:owner/b.git")
+        git(b2, "remote", "add", "origin", "https://github.com/Owner/B.git")
+        git(b, "checkout", "-qb", "br")
+        _commit(b, "feature.txt", "feature\n")
+        git(b, "checkout", "-q", "main")
+        git(b, "tag", "br", "main")  # a tag with the branch's name must not stand in for the branch
+        wt = tmp / "b-wt"
+        git(b, "worktree", "add", "-q", "-b", "wt", str(wt))
+        _commit(wt, "wt.txt", "worktree\n")
+
+        def review(name: str, fp: str) -> Path:
+            return write_review_events(tmp, name, [{"kind": "review", "id": name, "result": approve(fp)}])
+
+        fp_a, fp_b, fp_br, fp_wt = commit_fp(a), commit_fp(b), commit_fp(b, "refs/heads/br"), commit_fp(wt)
+        check("fixture: the four commits have different fingerprints", len({fp_a, fp_b, fp_br, fp_wt}) == 4)
+        r_a, r_b, r_br, r_wt = (review("t-a.jsonl", fp_a), review("t-b.jsonl", fp_b), review("t-br.jsonl", fp_br),
+                                review("t-wt.jsonl", fp_wt))
+        none = write_review_events(tmp, "t-none.jsonl", [{"kind": "bash", "command": "echo work"}])
+        old = review("t-old.jsonl", commit_fp(b, "HEAD~1"))
+        allowed = lambda out: out == ""  # noqa: E731
+        denied = lambda out, *words: '"deny"' in out and all(w in out for w in words)  # noqa: E731
+
+        # Single repository: the session's own HEAD.
+        check("single repo: approved HEAD -> allowed", allowed(pr_gate(b, r_b, "gh pr create -t t -b b", cfg)))
+        check("single repo: stale review -> denied", denied(pr_gate(b, old, "gh pr create -t t -b b", cfg), "stale"))
+        check("single repo: no review -> denied",
+              denied(pr_gate(b, none, "gh pr create -t t -b b", cfg), "no independent reviewer subagent"))
+        out = pr_gate(b, r_a, "gh pr create -t t -b b", cfg)
+        check("single repo: review of another repository's commit -> denied", denied(out, fp_a, fp_b)
+              and "Repository checked" not in out, out)
+
+        # Cross-repository: a session in A publishing from B.
+        out = pr_gate(a, r_br, f"cd {b} && gh pr create --repo owner/b --base main --head br -t t -b b", cfg)
+        check("cross-repo: cd B && gh pr create --repo --head br, review of br -> allowed", allowed(out), out)
+        check("cross-repo: cd B && gh pr create --head br -> allowed",
+              allowed(pr_gate(a, r_br, f"cd {b} && gh pr create --head br -t t", cfg)))
+        check("cross-repo: chained cd a && cd b -> follows both",
+              allowed(pr_gate(a, r_br, f"cd {tmp} && cd b && gh pr create --head br -t t", cfg)))
+        check("cross-repo: env -C B gh pr create -> allowed",
+              allowed(pr_gate(a, r_br, f"env -C {b} gh pr create --head br -t t", cfg)))
+        out = pr_gate(a, r_a, f"cd {b} && gh pr create --head br -t t", cfg)
+        check("cross-repo: review of A, PR from B -> denied naming B's commit and repository",
+              denied(out, fp_a, fp_br, f"Repository checked: {b}"), out)
+        check("cross-repo: cd B && gh pr create (B's HEAD), review of br -> denied",
+              denied(pr_gate(a, r_br, f"cd {b} && gh pr create -t t", cfg), fp_b))
+        out = pr_gate(a, r_br, f"git -C {b} push -u origin br && gh pr create --repo owner/b --head br -t t", cfg)
+        check("cross-repo: git -C B push && gh pr create --repo owner/b --head br -> allowed", allowed(out), out)
+        out = pr_gate(a, r_br, f"git -C {b} push -u origin br && gh pr create --head br -t t", cfg)
+        check("cross-repo: git -C B does not move gh; --head br is not a branch of A -> denied",
+              denied(out, "not a local branch", str(a)), out)
+        out = pr_gate(a, r_a, f"git -C {b} push -u origin br && gh pr create -t t", cfg)
+        check("cross-repo: git -C B && gh pr create in A, review of A -> allowed", allowed(out), out)
+        check("cross-repo: cd B joined by ; -> denied (the cd may fail)",
+              denied(pr_gate(a, r_br, f"cd {b}; gh pr create --head br -t t", cfg), "which directory"))
+        check("cross-repo: cd inside a subshell -> denied",
+              denied(pr_gate(a, r_br, f"(cd {b}) && gh pr create --head br -t t", cfg), "which directory"))
+        check("cross-repo: cd to a computed directory -> denied",
+              denied(pr_gate(a, r_br, 'cd "$REPO" && gh pr create --head br -t t', cfg), "which directory"))
+        check("cross-repo: GH_REPO prefix inside B -> allowed",
+              allowed(pr_gate(a, r_br, f"cd {b} && GH_REPO=owner/b gh pr create --head br -t t", cfg)))
+        check("cross-repo: --repo clone named but no --head -> denied",
+              denied(pr_gate(a, r_br, f"git -C {b} fetch && gh pr create --repo owner/b -t t", cfg), "no `--head`"))
+        out = pr_gate(a, r_br, f"git -C {b} fetch && git -C {b2} fetch && gh pr create --repo owner/b --head br -t t", cfg)
+        check("cross-repo: two clones of --repo named -> denied as ambiguous", denied(out, "more than one"), out)
+        check("cross-repo: --head names a branch the clone does not have -> denied",
+              denied(pr_gate(a, r_br, f"cd {b} && gh pr create --head no-such -t t", cfg), "not a local branch"))
+        check("cross-repo: --head computed -> denied",
+              denied(pr_gate(a, r_br, f'cd {b} && gh pr create --head "$BR" -t t', cfg), "not a local branch"))
+        check("cross-repo: gh pr edit of the description outside the clone -> denied",
+              denied(pr_gate(a, r_b, f"git -C {b} fetch && gh pr edit 7 --repo owner/b -b x", cfg), "no `--head`"))
+        check("cross-repo: cd B && gh pr edit of the description, review of B -> allowed",
+              allowed(pr_gate(a, r_b, f"cd {b} && gh pr edit 7 -b x", cfg)))
+        check("cross-repo: draft PR stays unchecked", allowed(pr_gate(a, none, "gh pr create --draft --repo owner/zz", cfg)))
+        out = pr_gate(a, r_br, f"bash -c 'cd {b} && gh pr create --head br -t t'", cfg)
+        check("nested: bash -c 'cd B && gh pr create', review of br -> allowed", allowed(out), out)
+        check("nested: bash -c 'gh pr create' with no review -> denied",
+              denied(pr_gate(a, none, "bash -c 'gh pr create -t t'", cfg), "no independent reviewer subagent"))
+        check("nested: eval gh pr create with no review -> denied",
+              denied(pr_gate(a, none, "eval gh pr create -t t", cfg), "no independent reviewer subagent"))
+        check("nested: command substitution with no review -> denied",
+              denied(pr_gate(a, none, "echo $(gh pr create -t t)", cfg), "no independent reviewer subagent"))
+
+        # Unresolvable --repo: fail closed, never the session's repository.
+        out = pr_gate(a, r_a, "gh pr create --repo owner/b --head br -t t", cfg)
+        check("unresolvable: --repo with no local clone named -> denied, not checked against A",
+              denied(out, "no local clone of `owner/b`"), out)
+        check("unresolvable: --repo for an unknown repository -> denied",
+              denied(pr_gate(a, r_a, "gh pr create --repo owner/zzz --head main -t t", cfg), "no local clone"))
+        check("unresolvable: --repo computed -> denied",
+              denied(pr_gate(a, r_a, 'gh pr create --repo "$R" --head main -t t', cfg), "not a literal"))
+        check("unresolvable: outside any repository -> denied",
+              denied(pr_gate(tmp, r_a, "gh pr create -t t", cfg), "not inside a git repository"))
+
+        # Several worktrees of one repository.
+        check("worktrees: each worktree's own HEAD -> allowed", allowed(pr_gate(wt, r_wt, "gh pr create -t t", cfg)))
+        check("worktrees: sibling's HEAD reviewed, not this worktree's -> denied",
+              denied(pr_gate(wt, r_b, "gh pr create -t t", cfg), fp_wt))
+        check("worktrees: --head names a branch checked out in a sibling worktree -> allowed",
+              allowed(pr_gate(b, r_wt, "gh pr create --head wt -t t", cfg)))
+        check("worktrees: cd to the sibling worktree -> checks the sibling's HEAD",
+              allowed(pr_gate(wt, r_b, f"cd {b} && gh pr create -t t", cfg))
+              and denied(pr_gate(wt, r_wt, f"cd {b} && gh pr create -t t", cfg), fp_b))
+        check("worktrees: --repo from a worktree of the same repository -> allowed",
+              allowed(pr_gate(wt, r_br, "gh pr create --repo owner/b --head br -t t", cfg)))
+    test_hooks.finish()
+
+
 if __name__ == "__main__":
-    for fn in (test_review_independence, test_pr_review):
+    for fn in (test_review_independence, test_pr_review, test_pr_review_target):
         try:
             fn()
         except AssertionError:

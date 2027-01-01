@@ -1528,14 +1528,17 @@ GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title
                   "-T", "--template", "--recover"}
 
 
-def _pr_create(argv: list[str]) -> str | None:
-    """For a non-draft `gh pr create` (or its alias `gh pr new`): the local revision it publishes (`--head` when it names a local branch, else
-    HEAD). For `gh pr edit` that sets the description, where the recorded review lives: HEAD. None for anything else,
-    including drafts, which may open before the review."""
+def _pr_create(argv: list[str]) -> dict | None:
+    """For a non-draft `gh pr create` (or its alias `gh pr new`), or a `gh pr edit` that sets the description, where
+    the recorded review lives: {"edit", "head" (the `--head` branch or None), "repo" (`-R/--repo`, else a `GH_REPO=`
+    prefix, else None)}. None for anything else, including drafts, which may open before the review."""
     i = next((n for n, w in enumerate(argv) if os.path.basename(w) == "gh"), None)
     if i is None:
         return None
-    rest, words, head, draft, body = argv[i + 1:], [], None, False, False
+    rest, words, head, draft, body, repo = argv[i + 1:], [], None, False, False, None
+    for w in argv[:i]:
+        if w.startswith("GH_REPO="):
+            repo = w.split("=", 1)[1]
     n = 0
     while n < len(rest):
         w = rest[n]
@@ -1546,37 +1549,164 @@ def _pr_create(argv: list[str]) -> str | None:
             value = inline if inline else (rest[n + 1] if n + 1 < len(rest) else "")
             if flag in ("-H", "--head"):
                 head = value.split(":", 1)[-1]
+            if flag in ("-R", "--repo"):
+                repo = value
             body = body or flag in ("-b", "--body", "-F", "--body-file")
             n += 0 if inline else 1
         elif not w.startswith("-"):
             words.append(w)
         n += 1
     if words[:2] == ["pr", "edit"] and body:
-        return "HEAD"
+        return {"edit": True, "head": None, "repo": repo}
     if words[:2] not in (["pr", "create"], ["pr", "new"]) or draft:  # `new` is gh's built-in alias
         return None
-    return head or "HEAD"
+    return {"edit": False, "head": head, "repo": repo}
 
 
-def check_pr_review(segs: list[dict], cwd: str, transcript_path: str) -> None:
-    """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
-    exactly the commit it publishes."""
-    dirs = [cwd]
+REPO_SLUG_RE = re.compile(r"^(?:(?:[a-z][a-z0-9+.-]*://)?(?:[^@/\s]+@)?([^/:\s]+)[:/])?([^/\s:]+)/([^/\s]+?)(?:\.git)?/?$",
+                          re.IGNORECASE)
+
+
+def _repo_slug(text: str) -> tuple[str | None, str, str] | None:
+    """(host or None, owner, name), lower case, from `owner/name`, `host/owner/name` or a remote URL."""
+    m = REPO_SLUG_RE.match(text.strip())
+    return ((m.group(1) or "").lower() or None, m.group(2).lower(), m.group(3).lower()) if m else None
+
+
+def _has_remote(root: str, want: tuple[str | None, str, str]) -> bool:
+    """Whether a remote (fetch or push URL) of the repository at `root` is the repository `want`."""
+    out = gt.git(root, "config", "--get-regexp", r"^remote\..*\.(push)?url$") or ""
+    for line in out.splitlines():
+        got = _repo_slug(line.split(None, 1)[1]) if " " in line else None
+        if got and got[1:] == want[1:] and (want[0] is None or want[0] == got[0]):
+            return True
+    return False
+
+
+def _segment_dir(segs: list[dict], k: int, start: str | None) -> str | None:
+    """The directory segment k runs in: `start` moved by each literal `cd` / `pushd` before it, and by an
+    `env -C` / `sudo -D` wrapper on it. None when that is not certain: a target Groundwork cannot follow, a `popd`,
+    or any operator other than `&&` from the first directory change on (a cd that fails, or runs in a subshell or
+    pipeline, leaves the later command where it was)."""
+    if start is None:
+        return None
+    d, first = start, None
+    for j in range(k):
+        u = unwrap_run(segs[j]["argv"])
+        if u and os.path.basename(u[0]) in ("cd", "pushd", "popd"):
+            target = _cd_target(segs[j]["argv"])
+            if not target:
+                return None
+            d = os.path.normpath(os.path.join(d, target))
+            first = j if first is None else first
+    if first is not None and any(segs[j]["next"] != "&&" for j in range(first, k)):
+        return None
+    chdir = _wrapper_chdir(segs[k]["argv"])
+    if chdir is not None:
+        if not chdir or "$" in chdir or "`" in chdir:
+            return None
+        d = os.path.normpath(os.path.join(d, os.path.expanduser(chdir)))
+    return d
+
+
+def _named_dirs(segs: list[dict], start: str | None) -> list[str]:
+    """Literal directories the command names with `cd` / `pushd` or `git -C`: where a `--repo` clone may be."""
+    found = []
     for s in segs:
-        rev = _pr_create(s["argv"])
-        if rev:
-            for d in dirs:
-                root = gt.repo_root(d)
-                if not root:
-                    continue
-                if rev != "HEAD" and not (gt.git(root, "rev-parse", "--verify", "-q", rev) or "").strip():
-                    rev = "HEAD"  # a remote-only --head branch: the local HEAD is the best available evidence
-                problem = pr_review_problem(transcript_path, root, rev)
-                if problem:
-                    deny(f"Groundwork review check: this opens or describes a pull request, but {problem}")
+        u = unwrap_run(s["argv"])
         target = _cd_target(s["argv"])
         if target:
-            dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[:32]
+            found.append(target)
+        elif u and os.path.basename(u[0]) == "git":
+            found += [u[x + 1] for x in range(1, len(u) - 1) if u[x] == "-C"]
+    return [os.path.normpath(os.path.join(start or "/", os.path.expanduser(p))) for p in found
+            if p and "$" not in p and "`" not in p]
+
+
+def _pr_target(pr: dict, d: str | None, candidates: list[str], assigns: dict) -> tuple[str, str] | str:
+    """(repository root, revision) that the pull request publishes, or why it cannot be determined. `d` is the
+    directory gh runs in; `candidates` are other directories where a local clone of a `--repo` may be."""
+    if d is None:
+        return ("Groundwork cannot tell which directory gh runs in (a `cd` it cannot follow, or one joined by an "
+                "operator other than `&&`), so it cannot tell which commit is published. Run it as "
+                "`cd <repository> && gh pr ...` or from inside the repository.")
+    repo = pr["repo"]
+    if repo is None and "GH_REPO" in assigns:
+        repo = assigns["GH_REPO"] or "$GH_REPO"
+    if repo is None:
+        repo = os.environ.get("GH_REPO") or None
+    root = gt.repo_root(d)
+    if repo is not None:
+        want = _repo_slug(repo) if "$" not in repo and "`" not in repo else None
+        if want is None:
+            return f"the repository `{repo}` is not a literal OWNER/NAME, so Groundwork cannot find its local clone."
+        if not (root and _has_remote(root, want)):
+            clones = {}
+            for c in dict.fromkeys([d] + candidates):
+                r = gt.repo_root(c)
+                common = (gt.git(r, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip() if r else ""
+                if common and _has_remote(r, want):
+                    clones.setdefault(os.path.realpath(common), r)
+            if len(clones) != 1:
+                what = "no local clone of" if not clones else "more than one local clone of"
+                return (f"Groundwork found {what} `{repo}` among the directories this command names, so it cannot "
+                        f"tell which commit is published. Run it from the clone you reviewed: "
+                        f"`cd <clone> && gh pr ...`.")
+            if pr["edit"] or not pr["head"]:
+                return (f"gh runs outside the local clone of `{repo}` and names no `--head` branch, so Groundwork "
+                        f"cannot tell which commit is published. Run it as `cd <clone> && gh pr ...`.")
+            root = next(iter(clones.values()))
+    if not root:
+        return f"{d} is not inside a git repository, so Groundwork cannot tell which commit is published."
+    if not pr["head"]:
+        return root, "HEAD"
+    ref = f"refs/heads/{pr['head']}"
+    if not (gt.git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") or "").strip():
+        return (f"the `--head` branch `{pr['head']}` is not a local branch of {root}, so Groundwork cannot check the "
+                f"commit it publishes. Name a local branch literally, or run it from the clone that has the branch.")
+    return root, ref
+
+
+def _nested_command(argv: list[str]) -> str | None:
+    """The command string a segment runs in a nested shell: `sh -c CMD` (and the other shells) or `eval ARGS`."""
+    u = unwrap_run(argv)
+    name = os.path.basename(u[0]) if u else ""
+    if name in SHELLS:
+        return _shell_command_arg(u[1:]) or None
+    return " ".join(u[1:]) or None if name == "eval" else None
+
+
+def check_pr_review(segs: list[dict], cwd: str | None, transcript_path: str, cmd: str = "", depth: int = 0) -> None:
+    """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
+    exactly the commit it publishes, in the repository the command targets (a leading `cd`, `env -C`, or
+    `-R/--repo` matched to a local clone named by the command or the session's repository). Fails closed when that
+    repository, branch or commit cannot be determined. Nested `sh -c`, `eval` and command substitutions are
+    checked the same way."""
+    assigns = _literal_assignments(segs)
+    candidates = ([cwd] if cwd else []) + _named_dirs(segs, cwd)
+    session_root = gt.repo_root(cwd) if cwd else None
+    for k, s in enumerate(segs):
+        d = _segment_dir(segs, k, cwd)
+        pr = _pr_create(s["argv"])
+        if pr:
+            target = _pr_target(pr, d, candidates, assigns)
+            if isinstance(target, str):
+                deny(f"Groundwork review check: this opens or describes a pull request, but {target}")
+            root, rev = target
+            problem = pr_review_problem(transcript_path, root, rev)
+            if problem:
+                where = "" if root == session_root else f" Repository checked: {root}."
+                deny(f"Groundwork review check: this opens or describes a pull request, but {problem}{where}")
+            continue
+        body = _nested_command(s["argv"]) if depth < MAX_DEPTH else None
+        inner = split_segments(body) if body else None
+        if inner:
+            check_pr_review(inner, d, transcript_path, body, depth + 1)
+    moved = any(_segment_dir(segs, k, cwd) != cwd for k in range(len(segs)))
+    for body in (substitutions(cmd) or []) if cmd and depth < MAX_DEPTH else []:
+        inner = split_segments(body)
+        if inner:
+            check_pr_review(inner, None if moved else cwd, transcript_path, body, depth + 1)
 
 
 def _workflow_applies(cwd: str) -> bool:
@@ -1646,7 +1776,7 @@ def _check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     segs = split_segments(cmd)
     if segs is None:
         ask("this command could not be parsed, so Groundwork cannot tell what it does.")
-    check_pr_review(segs, cwd, transcript_path)
+    check_pr_review(segs, cwd, transcript_path, cmd)
     if _ACTIVE is None:
         for _s, _argv, label in checked_segments(segs, cwd):
             if label:
