@@ -114,8 +114,10 @@ BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("PreCompact", 10, "Saving Groundwork task brief..."),
     ("Stop", 10, "Updating Groundwork task brief..."),
 )
-STATUSLINE_CMD = "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"
+STATUSLINE_CMD = f"python3 {P}/groundwork/bin/groundwork_statusline.py"
 STATUSLINE_VALUE = {"type": "command", "command": STATUSLINE_CMD}
+# Earlier releases registered this in every profile; equal to STATUSLINE_VALUE for the default one.
+LEGACY_STATUSLINE_VALUE = {"type": "command", "command": "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"}
 # Built-in Claude Code output style (code.claude.com/docs/en/output-styles) that leads with the
 # result and drops preamble/narration/recaps, while keeping full detail for anything needed to act
 # safely (errors, failing tests, security warnings, destructive-action confirmations). Case-sensitive.
@@ -362,8 +364,11 @@ def merge(data: dict, agent_teams: bool = False, profile: str | None = None,
         ecc_config["hook_profile"] = "standard"
         changed.append("pluginConfigs['ecc@ecc'].options.hook_profile=standard")
 
-    if "statusLine" not in data:
-        data["statusLine"] = dict(STATUSLINE_VALUE)
+    current = data.get("statusLine")
+    legacy = (isinstance(current, dict)
+              and current.get("command") == LEGACY_STATUSLINE_VALUE["command"] != STATUSLINE_CMD)
+    if "statusLine" not in data or legacy:
+        data["statusLine"] = {**(current or {}), **STATUSLINE_VALUE}
         changed.append(f"statusLine={STATUSLINE_CMD}")
 
     if "outputStyle" not in data:

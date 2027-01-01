@@ -29,6 +29,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -37,6 +38,20 @@ from pathlib import Path
 # setup.sh's own tests, or by anyone running Groundwork out of a non-~/.claude config dir) would
 # silently write/read config.json in the real ~/.claude instead of the target one.
 DEFAULT_PATH = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")) / "groundwork" / "config.json"
+
+def env_prefix() -> str:
+    """What a printed command needs to act on this profile from a new terminal; empty for the default one."""
+    text = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if not text:
+        return ""
+    default = os.path.expanduser("~/.claude")
+    try:
+        same = os.path.samefile(text, default)
+    except OSError:
+        same = os.path.realpath(text) == os.path.realpath(default)
+    # not abspath: it drops ".." textually, which can name another directory when a link precedes it
+    return "" if same else f"CLAUDE_CONFIG_DIR={shlex.quote(os.path.join(os.getcwd(), text))} "
+
 
 # One entry per profile: which routines a fresh selection of that profile recommends *offering*
 # during the wizard (§14 of the brief — only ask about a routine the profile or the user actually

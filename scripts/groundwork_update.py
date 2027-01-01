@@ -52,6 +52,7 @@ import io
 import json
 import os
 import re
+import shlex
 import ssl
 import subprocess
 import sys
@@ -61,6 +62,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import groundwork_config as gcfg  # noqa: E402
 
 REPO_OWNER = "AshminPy"
 REPO_NAME = "groundwork"
@@ -74,7 +78,27 @@ VERSION_PATH = CLAUDE_DIR / "groundwork" / "VERSION"
 INSTALLED_SETUP_SH = CLAUDE_DIR / "groundwork" / "bin" / "setup.sh"
 SETTINGS_JSON = CLAUDE_DIR / "settings.json"
 REPORT_JSON = CLAUDE_DIR / "groundwork" / "report.json"
-BACKUP_ROOT = Path(os.environ.get("GROUNDWORK_BACKUP_DIR") or (Path.home() / ".claude-backups"))
+
+
+def _config_dir_text() -> str:
+    """The config directory as setup.sh writes it into a backup's source= line."""
+    text = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    while len(text) > 1 and text.endswith(("/", "/.")):
+        text = text[:-1]
+    return text or f"{Path.home()}/.claude"
+
+
+def _backup_root() -> Path:
+    """Where setup.sh writes backups: another config directory keeps its own beside itself."""
+    explicit = os.environ.get("GROUNDWORK_BACKUP_DIR")
+    if explicit:
+        return Path(explicit)
+    if os.path.realpath(CLAUDE_DIR) != os.path.realpath(Path.home() / ".claude"):
+        return Path(f"{_config_dir_text()}-backups")
+    return Path.home() / ".claude-backups"
+
+
+BACKUP_ROOT = _backup_root()
 
 
 def _read_version() -> Optional[str]:
@@ -234,11 +258,30 @@ def _read_current_schedule() -> str:
         return "weekly"
 
 
+def _same_dir(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
+def _printed_commands() -> tuple:
+    """The `groundwork` and `setup.sh` commands to print, each acting on this profile from a new terminal."""
+    prefix = gcfg.env_prefix()
+    if not prefix:
+        return "groundwork", "./setup.sh"
+    backups = os.environ.get("GROUNDWORK_BACKUP_DIR")
+    if backups:
+        prefix = f"GROUNDWORK_BACKUP_DIR={shlex.quote(backups)} {prefix}"
+    bin_dir = (CLAUDE_DIR / "groundwork" / "bin").absolute()
+    return tuple(prefix + shlex.quote(str(bin_dir / name)) for name in ("groundwork", "setup.sh"))
+
+
 def _find_backup_for_version(version_str: str) -> Optional[Path]:
     want = _semver_tuple(version_str)
     if want is None or not BACKUP_ROOT.is_dir():
         return None
-    candidates = []
+    candidates, unsure = [], []
     for d in BACKUP_ROOT.iterdir():
         info = d / "BACKUP-INFO.txt"
         if not info.is_file():
@@ -247,10 +290,16 @@ def _find_backup_for_version(version_str: str) -> Optional[Path]:
             text = info.read_text()
         except OSError:
             continue
+        source = re.search(r"^source=(.+)$", text, re.MULTILINE)
+        # a relative source may belong to another profile of the same name
+        relative = bool(source) and not os.path.isabs(source.group(1))
+        if not source or not (relative or _same_dir(source.group(1), _config_dir_text())):
+            continue
         m = re.search(r"^groundwork_version_before=(.+)$", text, re.MULTILINE)
         if m and _semver_tuple(m.group(1).strip()) == want:
-            candidates.append(d)
-    if not candidates:
+            (unsure if relative else candidates).append(d)
+    newest = max((d.stat().st_mtime for d in candidates), default=0)
+    if not candidates or any(d.stat().st_mtime > newest for d in unsure):
         return None
     candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)  # newest match first
     return candidates[0]
@@ -283,8 +332,9 @@ def _print_check(current: Optional[str]) -> int:
 
 def cmd_update(args) -> int:
     if args.check and args.version:
-        print("update: --check and --version cannot be combined — use 'groundwork update --check' to see "
-              "what's available, or 'groundwork update --version X' to install a specific release",
+        groundwork = _printed_commands()[0]
+        print(f"update: --check and --version cannot be combined — use '{groundwork} update --check' to see "
+              f"what's available, or '{groundwork} update --version X' to install a specific release",
               file=sys.stderr)
         return 1
     current = _read_version()
@@ -342,6 +392,10 @@ def cmd_update(args) -> int:
                 print(f"update: fetched release is missing {required} — refusing to install from an "
                       "incomplete or corrupt source", file=sys.stderr)
                 return 1
+        if gcfg.env_prefix() and not (src / "scripts" / "lib" / "profile.sh").is_file():
+            print(f"update: {rel['tag']} predates isolated profiles and would change files outside {CLAUDE_DIR} "
+                  "— refusing to install it here", file=sys.stderr)
+            return 1
         changelog_version = _top_changelog_version(src / "CHANGELOG.md")
         if changelog_version != rel["version"]:
             print(f"update: the fetched source's CHANGELOG.md top entry ({changelog_version}) does not match "
@@ -358,9 +412,10 @@ def cmd_update(args) -> int:
               "before anything changes) ...")
         result = subprocess.run(setup_args)
         if result.returncode != 0:
+            groundwork, setup = _printed_commands()
             print(f"update: install failed (exit {result.returncode}). Your previous installation was backed "
-                  "up first — run 'groundwork rollback' to restore it, or './setup.sh --verify' for detail.",
-                  file=sys.stderr)
+                  f"up first — run this to restore it:\n  {groundwork} rollback\nor this for detail:\n"
+                  f"  {setup} --verify", file=sys.stderr)
             return result.returncode
 
     new_version = _read_version()

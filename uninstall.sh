@@ -34,6 +34,7 @@ CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 # shellcheck source=scripts/lib/profile.sh
 source "$HERE/scripts/lib/profile.sh"
 gw_profile_scope
+gw_refuse_linked_profile || exit 1
 UNMERGE_ARGS=()
 for arg in "$@"; do
   case "$arg" in

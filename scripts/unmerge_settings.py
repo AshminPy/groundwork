@@ -43,6 +43,7 @@ from merge_settings import (  # noqa: E402  (must follow the sys.path insert)
     OUTPUT_STYLE_VALUE,
     LEGACY_OUTPUT_STYLE_VALUES,
     STATUSLINE_VALUE,
+    LEGACY_STATUSLINE_VALUE,
     RETIRED_TASK_GATE_EVENTS,
     REPLY_CHECK_CMD,
     REPLY_CHECK_EVENTS,
@@ -116,7 +117,9 @@ def unmerge(data: dict, agent_teams: bool = False, owns_output_style: bool = Fal
     if "env" in data and not env:
         del data["env"]
 
-    if data.get("statusLine") == STATUSLINE_VALUE:
+    current = data.get("statusLine")
+    if isinstance(current, dict) and current.get("command") in (STATUSLINE_VALUE["command"],
+                                                                LEGACY_STATUSLINE_VALUE["command"]):
         del data["statusLine"]
         removed.append("statusLine")
 

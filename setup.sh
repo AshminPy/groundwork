@@ -80,6 +80,13 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# --verify writes nothing and reports an unsupported profile itself; every other mode refuses it.
+case "$MODE" in verify) ;; *) gw_refuse_linked_profile || exit 1 ;; esac
+# How a new terminal runs this script against the same profile.
+SELF="$(gw_env_prefix)./setup.sh"
+if [ "$GW_ISOLATED" = 1 ] && [ -n "${GROUNDWORK_BACKUP_DIR:-}" ]; then
+  SELF="$(printf 'GROUNDWORK_BACKUP_DIR=%q ' "$GROUNDWORK_BACKUP_DIR")$SELF"
+fi
 
 # ---------------------------------------------------------------- prerequisites
 # OS-aware: macOS installs via Homebrew, Linux via apt / dnf / apk, always with the official
@@ -193,44 +200,44 @@ check_prereqs() {
   # Claude Code is required but never installed by this script: it is the product being configured,
   # and its login is interactive. Everything else (git, Node, npm, Python) can be installed below.
   case " ${MISSING[*]} " in *" claude "*)
-    die "Claude Code is not installed (or not on PATH). Install it first — https://code.claude.com/docs/en/setup — sign in once with 'claude', then run ./setup.sh again (nothing was changed)" ;;
+    die "Claude Code is not installed (or not on PATH). Install it first — https://code.claude.com/docs/en/setup — sign in once with 'claude', then run $SELF again (nothing was changed)" ;;
   esac
   # a Node.js that exists but is too old is left alone: it is usually managed by nvm/asdf/volta
   if command -v node >/dev/null 2>&1 && ! node_ok; then
-    die "Node.js $(node --version) is older than $NODE_MIN_MAJOR.$NODE_MIN_MINOR.0. Upgrade it with your Node version manager (nvm/asdf/volta) or from https://nodejs.org/en/download, then run ./setup.sh again (nothing was changed)"
+    die "Node.js $(node --version) is older than $NODE_MIN_MAJOR.$NODE_MIN_MINOR.0. Upgrade it with your Node version manager (nvm/asdf/volta) or from https://nodejs.org/en/download, then run $SELF again (nothing was changed)"
   fi
   if [ "$PKG" = none ]; then
     if [ "$OS_KIND" = darwin ]; then
       say ""
-      say "Homebrew is needed to install these on macOS. Install it with the official command, then run ./setup.sh again:"
+      say "Homebrew is needed to install these on macOS. Install it with the official command, then run $SELF again:"
       say '  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
       die "Homebrew not found (nothing was changed)"
     fi
-    die "no supported package manager found (apt-get, dnf or apk) — install the items above yourself, then run ./setup.sh again (nothing was changed)"
+    die "no supported package manager found (apt-get, dnf or apk) — install the items above yourself, then run $SELF again (nothing was changed)"
   fi
   say ""
   say "They can be installed now with $PKG using the official packages:"
   local t
   for t in "${MISSING[@]}"; do say "  $(install_cmd "$t")"; done
   if [ "$INSTALL_PREREQS" = no ]; then
-    die "install them yourself, then run ./setup.sh again (--no-install-prereqs given; nothing was changed)"
+    die "install them yourself, then run $SELF again (--no-install-prereqs given; nothing was changed)"
   fi
   if [ "$INSTALL_PREREQS" != yes ]; then
     if [ "$NONINT" = 1 ]; then
       die "prerequisites missing and --install-prereqs not given — run the commands above, or re-run with --install-prereqs (nothing was changed)"
     fi
     local a=""; ask a "Install them now? (y/n)" "y"
-    case "$a" in y|Y|yes|YES) ;; *) die "not installing — run the commands above, then ./setup.sh again (nothing was changed)" ;; esac
+    case "$a" in y|Y|yes|YES) ;; *) die "not installing — run the commands above, then $SELF again (nothing was changed)" ;; esac
   fi
   if [ "$OS_KIND" = linux ] && [ "$(id -u)" != 0 ] && [ "$NONINT" = 1 ] && ! sudo -n true 2>/dev/null; then
-    die "sudo needs a password, which --non-interactive cannot provide — run the commands above, then ./setup.sh again"
+    die "sudo needs a password, which --non-interactive cannot provide — run the commands above, then $SELF again"
   fi
   say ""
   say "-- Installing prerequisites with $PKG --"
   local done_node=0
   for t in "${MISSING[@]}"; do
     case "$t" in node|npm) [ "$done_node" = 1 ] && continue; done_node=1 ;; esac
-    run_install "$(install_cmd "$t")" || die "installing $t failed — fix the error above, then run ./setup.sh again (nothing else was changed)"
+    run_install "$(install_cmd "$t")" || die "installing $t failed — fix the error above, then run $SELF again (nothing else was changed)"
   done
   refresh_path
   find_missing
@@ -238,12 +245,12 @@ check_prereqs() {
     case " ${MISSING[*]} " in
       *" node "*)
         if command -v node >/dev/null 2>&1 && ! node_ok; then
-          die "Node.js is now installed ($(node --version)) but it is still older than $NODE_MIN_MAJOR.$NODE_MIN_MINOR.0 — this is expected from $PKG's default package on many Linux distros, which lags upstream Node releases. A new terminal will not fix this. Install a current Node with a version manager (nvm: https://github.com/nvm-sh/nvm, or asdf/volta) or from the NodeSource repository (https://github.com/nodesource/distributions), then run ./setup.sh again."
+          die "Node.js is now installed ($(node --version)) but it is still older than $NODE_MIN_MAJOR.$NODE_MIN_MINOR.0 — this is expected from $PKG's default package on many Linux distros, which lags upstream Node releases. A new terminal will not fix this. Install a current Node with a version manager (nvm: https://github.com/nvm-sh/nvm, or asdf/volta) or from the NodeSource repository (https://github.com/nodesource/distributions), then run $SELF again."
         fi
         ;;
     esac
     say "Still missing after installation:"; describe_missing
-    die "open a new terminal (so PATH picks up the new tools) and run ./setup.sh again"
+    die "open a new terminal (so PATH picks up the new tools) and run $SELF again"
   fi
   INSTALLED_PREREQS="yes ($PKG)"
   use_python
@@ -257,14 +264,16 @@ make_backup() {
   while [ -e "$dest" ]; do dest="$BACKUP_ROOT/groundwork-$(ts)-$n"; n=$((n + 1)); done   # never overwrite
   mkdir -p "$dest"
   chmod 700 "$BACKUP_ROOT" "$dest"
+  local source_dir
+  source_dir="$(gw_real_dir "$CLAUDE_DIR")"
   if [ -d "$CLAUDE_DIR" ]; then
     # clonefile copy on APFS (instant, space-efficient), plain recursive copy elsewhere
     cp -Rpc "$CLAUDE_DIR" "$dest/claude" 2>/dev/null || cp -Rp "$CLAUDE_DIR" "$dest/claude"
     chmod -R go-rwx "$dest" 2>/dev/null || true
     printf 'source=%s\nexisted=yes\ncreated=%s\ngroundwork_version_before=%s\n' \
-      "$CLAUDE_DIR" "$(date '+%Y-%m-%d %H:%M:%S')" "$(cat "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || echo none)" > "$dest/BACKUP-INFO.txt"
+      "$source_dir" "$(date '+%Y-%m-%d %H:%M:%S')" "$(cat "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || echo none)" > "$dest/BACKUP-INFO.txt"
   else
-    printf 'source=%s\nexisted=no\ncreated=%s\n' "$CLAUDE_DIR" "$(date '+%Y-%m-%d %H:%M:%S')" > "$dest/BACKUP-INFO.txt"
+    printf 'source=%s\nexisted=no\ncreated=%s\n' "$source_dir" "$(date '+%Y-%m-%d %H:%M:%S')" > "$dest/BACKUP-INFO.txt"
   fi
   chmod 600 "$dest/BACKUP-INFO.txt"
   BACKUP_PATH="$dest"
@@ -276,7 +285,7 @@ on_setup_failure() {
   say ""
   say "Setup FAILED (exit $rc). Your previous configuration was not deleted."
   [ -n "$BACKUP_PATH" ] && say "Backup:   $BACKUP_PATH"
-  say "Rollback: ./setup.sh --rollback"
+  say "Rollback: $SELF --rollback"
   exit "$rc"
 }
 
@@ -334,7 +343,7 @@ choose_schedule() {
 pick_cap_profile() {  # just the profile menu — shared by first-time setup and --configure option 1
   say ""
   say "Profile (a starting point, not a forced install — every capability and Routine stays"
-  say "individually toggleable afterward with ./setup.sh --configure):"
+  say "individually toggleable afterward with $SELF --configure):"
   say "  1. SRE / CloudOps          5. Cloud Architecture"
   say "  2. Platform Engineering    6. Security Engineering"
   say "  3. DevOps                  7. Minimal"
@@ -355,7 +364,7 @@ choose_capabilities() {  # Groundwork 2.1: optional profile-driven capability/Ro
   say "Configure optional capabilities and Routines (cloud/platform/integrations/skills/scheduled"
   say "automation like a Jira end-of-day update or a daily news digest)? This is entirely optional —"
   say "Groundwork's core governance works identically either way."
-  say "  1. No — skip (recommended if you're not sure; revisit any time with ./setup.sh --configure)"
+  say "  1. No — skip (recommended if you're not sure; revisit any time with $SELF --configure)"
   say "  2. Yes — pick a profile"
   local c=""; ask c "Choice" "1"
   case "$c" in
@@ -592,7 +601,7 @@ for name, r in cfg.get('routines', {}).items():
       python3 "$ROUTINES_PY" schedule "$rname" "$rfreq" --hour "$rhour" --minute "$rminute" >/dev/null 2>&1 || true
     done || true
     say "  (each enabled routine's schedule was applied the same way the dashboard's is — macOS launchd,"
-    say "   cron elsewhere; verify any time with ./setup.sh --routines)"
+    say "   cron elsewhere; verify any time with $SELF --routines)"
   fi
 }
 
@@ -600,7 +609,7 @@ apply_capabilities() {  # writes config.json from CAP_PROFILE, if one was chosen
   [ -n "$CAP_PROFILE" ] || return 0
   [ -f "$CONFIG_PY" ] || { say "  (capability configurator not installed — skipping)"; return 0; }
   python3 "$CONFIG_PY" init "$CAP_PROFILE" --force >/dev/null
-  say "  capability profile: $CAP_PROFILE (edit $CLAUDE_DIR/groundwork/config.json to fine-tune, or run ./setup.sh --configure again)"
+  say "  capability profile: $CAP_PROFILE (edit $CLAUDE_DIR/groundwork/config.json to fine-tune, or run $SELF --configure again)"
   configure_routines_interactive
   schedule_all_enabled_routines
   # `configured` observations depend on config.json, just rewritten above — refresh the statusLine's
@@ -648,6 +657,13 @@ line() {  # line LABEL STATE detail
 
 verify_install() {
   VERIFY_FAILS=0
+  local linked
+  if ! linked="$(gw_refuse_linked_profile 2>&1)"; then
+    # nothing else is run: it would follow the link
+    line "Profile isolation" FAIL "${linked#ERROR: }"
+    line "Overall" FAIL "profile not checked further"
+    return 1
+  fi
   local v rules pbs hooks reg tel sched
   v="$(cat "$CLAUDE_DIR/groundwork/VERSION" 2>/dev/null || true)"
   if [ -n "$v" ]; then line "Groundwork version" PASS "$v"; else line "Groundwork version" "NOT CONFIGURED" "no $CLAUDE_DIR/groundwork/VERSION"; VERIFY_FAILS=$((VERIFY_FAILS + 1)); fi
@@ -711,7 +727,7 @@ verify_install() {
     tel=0; [ -f "$CLAUDE_DIR/groundwork/telemetry/events.jsonl" ] && tel="$(wc -l < "$CLAUDE_DIR/groundwork/telemetry/events.jsonl" | tr -d ' ')"
     line "Telemetry" PASS "hook registered, ${tel:-0} records, profile: $(settings_env GROUNDWORK_PROFILE | sed 's/^$/not set/')"
   else line "Telemetry" FAIL "telemetry hook missing or not registered"; fi
-  if [ -f "$CLAUDE_DIR/groundwork/reports/dashboard.html" ]; then line "Dashboard" PASS "$CLAUDE_DIR/groundwork/reports/dashboard.html"; else line "Dashboard" "NOT CONFIGURED" "not generated yet (python3 $REPORT generate)"; fi
+  if [ -f "$CLAUDE_DIR/groundwork/reports/dashboard.html" ]; then line "Dashboard" PASS "$CLAUDE_DIR/groundwork/reports/dashboard.html"; else line "Dashboard" "NOT CONFIGURED" "not generated yet ($(gw_env_prefix)python3 $REPORT generate)"; fi
   if [ -f "$REPORT" ]; then
     sched="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("schedule","weekly"))' "$CLAUDE_DIR/groundwork/report.json" 2>/dev/null || echo weekly)"
     line "Reporting schedule" PASS "$sched (generator installed)"
@@ -722,7 +738,7 @@ verify_install() {
 
 verify_capabilities() {  # Groundwork 2.1: capability/Routines rows, additive to verify_install()
   if [ ! -f "$CLAUDE_DIR/groundwork/config.json" ]; then
-    line "Capabilities" "NOT CONFIGURED" "no config.json — nothing selected (./setup.sh --configure to set one up)"
+    line "Capabilities" "NOT CONFIGURED" "no config.json — nothing selected ($SELF --configure to set one up)"
     # The Integration Catalog reports real, config-independent observations too (e.g. a CLI binary
     # actually on PATH) — it must still render here, not only once config.json exists (found live:
     # this whole branch used to `return` before ever reaching it).
@@ -753,7 +769,7 @@ for name, s in cfg.get('skills', {}).items():
     print('SKILL\t' + name + '\t' + ('enabled' if s else 'disabled'))
 " 2>/dev/null)" || cap_rows=""
   if [ -z "$cap_rows" ]; then
-    line "Capabilities" "INVALID" "$cfg is not valid JSON (or is empty) — fix by hand or re-run ./setup.sh --configure"
+    line "Capabilities" "INVALID" "$cfg is not valid JSON (or is empty) — fix by hand or re-run $SELF --configure"
   else
     printf '%s\n' "$cap_rows" | while IFS="$(printf '\t')" read -r kind a b; do
       case "$kind" in
@@ -830,7 +846,7 @@ run_setup() {
   trap - ERR
   say ""
   say "Groundwork $(cat "$CLAUDE_DIR/groundwork/VERSION") installed successfully."
-  say "Profile:       ${PROFILE:-not set (telemetry records 'unknown'; set later: python3 scripts/merge_settings.py --profile NAME $CLAUDE_DIR/settings.json)}"
+  say "Profile:       ${PROFILE:-not set (telemetry records 'unknown'; set later: $(gw_env_prefix)python3 scripts/merge_settings.py --profile NAME $(printf '%q' "$CLAUDE_DIR/settings.json"))}"
   say "Agent Teams:   $([ "$TEAMS" = yes ] && echo enabled || echo disabled)"
   say "Prereqs added: $INSTALLED_PREREQS"
   say "Reports:       $SCHEDULE"
@@ -840,11 +856,11 @@ run_setup() {
   say "Dashboard:"
   say "  $CLAUDE_DIR/groundwork/reports/dashboard.html"
   say "Start Claude:"
-  say "  claude"
+  say "  $(gw_env_prefix)claude"
   say "Verify later:"
-  say "  ./setup.sh --verify"
+  say "  $SELF --verify"
   say "Rollback:"
-  say "  ./setup.sh --rollback"
+  say "  $SELF --rollback"
   [ "$validation" != failed ]
 }
 
@@ -855,16 +871,28 @@ run_verify() {
 }
 
 latest_backup() {  # prints the newest unambiguous backup dir, or fails
-  local dirs=() d
+  local dirs=() d src unsure=''
   [ -d "$BACKUP_ROOT" ] || die "no backups directory at $BACKUP_ROOT — nothing to roll back to"
-  while IFS= read -r d; do dirs+=("$d"); done < <(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'groundwork-*' | sort)
-  [ ${#dirs[@]} -gt 0 ] || die "no setup.sh backups under $BACKUP_ROOT — nothing to roll back to"
+  while IFS= read -r d; do
+    # a shared GROUNDWORK_BACKUP_DIR also holds other config directories' backups
+    if [ -f "$d/BACKUP-INFO.txt" ]; then
+      src="$(sed -n 's/^source=//p' "$d/BACKUP-INFO.txt")"
+      case "$src" in
+        /*) gw_same_dir "$src" "$CLAUDE_DIR" || continue; unsure="" ;;
+        "") continue ;;
+        *) unsure="$d"; continue ;;  # relative: it may belong to another profile of the same name
+      esac
+    fi
+    dirs+=("$d")
+  done < <(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'groundwork-*' | sort)
+  [ -z "$unsure" ] || die "$unsure records a relative source directory, so it cannot be told which profile it belongs to, and no newer backup of $CLAUDE_DIR exists — pass the one you want explicitly: $SELF --rollback <backup dir>"
+  [ ${#dirs[@]} -gt 0 ] || die "no setup.sh backups under $BACKUP_ROOT for $CLAUDE_DIR — nothing to roll back to"
   local newest="${dirs[${#dirs[@]}-1]}" stamp
   stamp="$(basename "$newest" | grep -oE '[0-9]{8}-[0-9]{6}' || true)"
   local same=0
   for d in "${dirs[@]}"; do case "$(basename "$d")" in "groundwork-$stamp"|"groundwork-$stamp-"*) same=$((same + 1)) ;; esac; done
   if [ "$same" -gt 1 ]; then
-    die "ambiguous: $same backups share the timestamp $stamp — pass the one you want explicitly: ./setup.sh --rollback <backup dir>"
+    die "ambiguous: $same backups share the timestamp $stamp — pass the one you want explicitly: $SELF --rollback <backup dir>"
   fi
   [ -f "$newest/BACKUP-INFO.txt" ] || die "newest backup $newest has no BACKUP-INFO.txt — not a setup.sh backup; pass a backup dir explicitly"
   printf '%s\n' "$newest"
@@ -879,7 +907,16 @@ run_rollback() {
   local src existed
   src="$(sed -n 's/^source=//p' "$b/BACKUP-INFO.txt")"
   existed="$(sed -n 's/^existed=//p' "$b/BACKUP-INFO.txt")"
-  [ "$src" = "$CLAUDE_DIR" ] || die "backup $b was taken from $src, not $CLAUDE_DIR — refusing to guess"
+  case "$src" in /*) ;; *) die "backup $b does not record an absolute source directory (source=$src) — refusing to guess which profile it belongs to" ;; esac
+  gw_same_dir "$src" "$CLAUDE_DIR" || die "backup $b was taken from $src, not $CLAUDE_DIR — refusing to guess"
+  # Everything about the backup is checked before anything is disabled or moved.
+  case "$existed" in yes|no) ;; *) die "$b/BACKUP-INFO.txt does not say whether a configuration existed — nothing was changed" ;; esac
+  if [ "$existed" = yes ]; then
+    [ -d "$b/claude" ] || die "restore failed: $b has no claude/ copy to restore — nothing was changed"
+    if [ "$GW_ISOLATED" = 1 ]; then
+      ( CLAUDE_DIR="$b/claude"; gw_refuse_linked_profile ) || die "backup $b holds a symlink that the restore would copy into this profile — nothing was changed"
+    fi
+  fi
   if [ -f "$REPORT" ]; then python3 "$REPORT" schedule disabled >/dev/null 2>&1 || true; fi   # no orphaned launchd job
   local disabled="$DISABLED_PREFIX-$(ts)" n=1
   while [ -e "$disabled" ]; do disabled="$DISABLED_PREFIX-$(ts)-$n"; n=$((n + 1)); done
@@ -889,9 +926,6 @@ run_rollback() {
     say "  $disabled/"
   fi
   if [ "$existed" = yes ]; then
-    if [ ! -d "$b/claude" ]; then
-      die "restore failed: $b has no claude/ copy to restore (your current setup is intact at $disabled)"
-    fi
     if ! cp -Rpc "$b/claude" "$CLAUDE_DIR" 2>/dev/null && ! cp -Rp "$b/claude" "$CLAUDE_DIR"; then
       die "restore failed: could not copy $b/claude to $CLAUDE_DIR (your current setup is intact at $disabled)"
     fi
@@ -928,13 +962,13 @@ run_doctor() {  # Groundwork 2.1: verify_install() plus capability/Routines stat
 run_configure() {  # Groundwork 2.1: re-run capability/Routines selection — no backup, no reinstall.
                     # Never requires reinstalling Groundwork (owner requirement §15).
   say "== Groundwork configure =="
-  [ -d "$CLAUDE_DIR/groundwork" ] || die "Groundwork is not installed at $CLAUDE_DIR — run ./setup.sh first"
+  [ -d "$CLAUDE_DIR/groundwork" ] || die "Groundwork is not installed at $CLAUDE_DIR — run $SELF first"
   if [ -n "$CAP_PROFILE" ]; then
     # --capability-profile passed explicitly: unchanged behavior, re-applies that profile then
     # runs the per-routine wizard for whatever it enables.
     apply_capabilities
     say ""
-    say "Done. Check anytime with ./setup.sh --doctor or ./setup.sh --routines."
+    say "Done. Check anytime with $SELF --doctor or $SELF --routines."
     return 0
   fi
   if [ "$NONINT" = 1 ]; then
@@ -953,10 +987,10 @@ run_configure() {  # Groundwork 2.1: re-run capability/Routines selection — no
       pick_cap_profile
       apply_capabilities
       say ""
-      say "Done. Check anytime with ./setup.sh --doctor or ./setup.sh --routines."
+      say "Done. Check anytime with $SELF --doctor or $SELF --routines."
       ;;
     2)
-      [ -f "$CLAUDE_DIR/groundwork/config.json" ] || die "No capability profile is configured yet — choose option 1 first (or ./setup.sh --capability-profile NAME)."
+      [ -f "$CLAUDE_DIR/groundwork/config.json" ] || die "No capability profile is configured yet — choose option 1 first (or $SELF --capability-profile NAME)."
       say ""
       say "Which routine?"
       say "  1. Jira EOD          4. PR Follow-up"
@@ -974,7 +1008,7 @@ run_configure() {  # Groundwork 2.1: re-run capability/Routines selection — no
       esac
       schedule_all_enabled_routines
       say ""
-      say "Done. Check anytime with ./setup.sh --doctor or ./setup.sh --routines."
+      say "Done. Check anytime with $SELF --doctor or $SELF --routines."
       ;;
     3) say "No change made." ;;
     *) die "invalid choice: $c" ;;
@@ -984,7 +1018,7 @@ run_configure() {  # Groundwork 2.1: re-run capability/Routines selection — no
 run_routines() {  # Groundwork 2.1: list configured Routines and last-run status, read-only.
                    # A routine name shows its latest stored result instead (owner requirement §12).
   say "== Groundwork Routines =="
-  [ -f "$ROUTINES_PY" ] || die "Routines are not installed at $ROUTINES_PY — run ./setup.sh first"
+  [ -f "$ROUTINES_PY" ] || die "Routines are not installed at $ROUTINES_PY — run $SELF first"
   if [ -n "${ROUTINE_NAME:-}" ]; then
     python3 "$ROUTINES_PY" latest "$ROUTINE_NAME"
     return

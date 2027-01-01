@@ -222,7 +222,7 @@ def _jira_scope_desc(scope: dict) -> str:
 def _jira_tools(rc: dict) -> tuple[list, str | None]:
     access = rc.get("access", "unconfigured")
     if access == "unconfigured":
-        return [], "Jira access not configured — run ./setup.sh --configure"
+        return [], f"Jira access not configured — run {gcfg.env_prefix()}./setup.sh --configure"
     if access == "browser":
         return ["mcp__Claude_Browser__*", "mcp__claude-in-chrome__*"], None
     if access == "cli":
@@ -230,7 +230,7 @@ def _jira_tools(rc: dict) -> tuple[list, str | None]:
     if access == "jira_mcp":
         server = (rc.get("mcp_server") or "").strip()
         if not server:
-            return [], "Jira MCP server name not configured — run ./setup.sh --configure"
+            return [], f"Jira MCP server name not configured — run {gcfg.env_prefix()}./setup.sh --configure"
         return [f"mcp__{server}__*"], None
     return [], f"unknown Jira access mechanism: {access}"
 
@@ -238,7 +238,7 @@ def _jira_tools(rc: dict) -> tuple[list, str | None]:
 def _github_tools(rc: dict) -> tuple[list, str | None]:
     access = rc.get("access", "unconfigured")
     if access == "unconfigured":
-        return [], "GitHub access not configured — run ./setup.sh --configure"
+        return [], f"GitHub access not configured — run {gcfg.env_prefix()}./setup.sh --configure"
     if access == "gh_cli":
         return list(GH_CLI_READ_TOOLS), None
     if access == "github_mcp":
@@ -440,7 +440,7 @@ def _capabilities_for(name: str, cfg: dict) -> tuple[list, str | None]:
         if wants_github:
             pr_rc = cfg.get("routines", {}).get("pr_followup", {})
             if pr_rc.get("access", "unconfigured") == "unconfigured":
-                return [], f"{name} is configured to use GitHub, but no GitHub access is configured (configure pr_followup or run ./setup.sh --configure)"
+                return [], f"{name} is configured to use GitHub, but no GitHub access is configured (configure pr_followup or run {gcfg.env_prefix()}./setup.sh --configure)"
             gtools, reason = _github_tools(pr_rc)
             if reason:
                 return [], reason
@@ -716,7 +716,7 @@ def _cmd_schedule(args) -> int:
             readable = False
         if not readable:
             print(f"schedule: {cfg_path} could not be read, so nothing was scheduled or changed. Fix the file or run "
-                  "./setup.sh --configure, then schedule again.", file=sys.stderr)
+                  f"{gcfg.env_prefix()}./setup.sh --configure, then schedule again.", file=sys.stderr)
             return 1
     result = schedule_routine(args.name, args.frequency, args.hour, args.minute)
     if result.get("plist") or result.get("schedule") == "disabled":

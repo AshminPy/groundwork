@@ -28,6 +28,7 @@ CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 # shellcheck source=scripts/lib/profile.sh
 source "$HERE/scripts/lib/profile.sh"
 gw_profile_scope
+gw_refuse_linked_profile || exit 1
 MERGE_ARGS=()
 for arg in "$@"; do
   case "$arg" in
@@ -61,7 +62,7 @@ command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found on PATH."; exit 1
 # shellcheck source=scripts/lib/python.sh
 source "$HERE/scripts/lib/python.sh"
 if ! gw_use_python; then
-  echo "ERROR: no Python 3.10+ found (python3 on PATH: $(python3 --version 2>&1 || echo none)). Install one (macOS: brew install python@3.12) or run ./setup.sh, which offers to install it."
+  echo "ERROR: no Python 3.10+ found (python3 on PATH: $(python3 --version 2>&1 || echo none)). Install one (macOS: brew install python@3.12) or run $(gw_env_prefix)./setup.sh, which offers to install it."
   exit 1
 fi
 trap gw_python_cleanup EXIT
@@ -111,6 +112,17 @@ echo "-- Installing Groundwork rules and hooks --"
 python3 "$HERE/scripts/migrate_legacy_rules.py" "$CLAUDE_DIR"
 mkdir -p "$CLAUDE_DIR/rules/groundwork" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/groundwork/playbooks"
 cp "$HERE"/rules/*.md "$CLAUDE_DIR/rules/groundwork/"
+# The rules name their files under ~/.claude/; another config directory's copies name its own.
+if [ "$GW_ISOLATED" = 1 ]; then
+  python3 - "$CLAUDE_DIR" "$HERE/rules" <<'PYEOF'
+import os, sys
+from pathlib import Path
+cfg = os.path.abspath(sys.argv[1])
+for source in Path(sys.argv[2]).glob("*.md"):
+    rule = Path(cfg, "rules", "groundwork", source.name)
+    rule.write_text(rule.read_text(encoding="utf-8").replace("~/.claude/", cfg + "/"), encoding="utf-8")
+PYEOF
+fi
 cp "$HERE"/hooks/*.py "$CLAUDE_DIR/hooks/"
 # Task playbooks are read on demand by rules/task-routing.md; they live outside rules/ so
 # Claude Code never auto-loads them (see docs/ARCHITECTURE.md "Task routing").
@@ -151,10 +163,12 @@ mkdir -p "$CLAUDE_DIR/groundwork/bin" "$CLAUDE_DIR/groundwork/reports"
 cp "$HERE/scripts/groundwork_report.py" "$CLAUDE_DIR/groundwork/bin/groundwork_report.py"
 chmod +x "$CLAUDE_DIR/groundwork/bin/groundwork_report.py"
 SCHED=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('schedule','weekly'))" "$CLAUDE_DIR/groundwork/report.json" 2>/dev/null || echo weekly)
-if [ "$(uname -s)" = "Darwin" ]; then
-  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED via launchd (change: python3 ~/.claude/groundwork/bin/groundwork_report.py schedule <disabled|daily|weekly|monthly|yearly>)"
+if [ "$GW_ISOLATED" = 1 ]; then
+  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED recorded in this profile; isolated profiles never load scheduled jobs"
+elif [ "$(uname -s)" = "Darwin" ]; then
+  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED via launchd (change: python3 $CLAUDE_DIR/groundwork/bin/groundwork_report.py schedule <disabled|daily|weekly|monthly|yearly>)"
 else
-  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED recorded, but automatic runs need macOS launchd — on this OS run 'python3 ~/.claude/groundwork/bin/groundwork_report.py generate --snapshot' manually or from cron"
+  python3 "$CLAUDE_DIR/groundwork/bin/groundwork_report.py" schedule "$SCHED" >/dev/null && echo "  report schedule: $SCHED recorded, but automatic runs need macOS launchd — on this OS run 'python3 $CLAUDE_DIR/groundwork/bin/groundwork_report.py generate --snapshot' manually or from cron"
 fi
 # Capability configuration and Routines (Groundwork 2.1) — installed unconditionally, dormant
 # until a config.json exists (setup.sh's optional capability-selection flow writes one; without
@@ -247,6 +261,10 @@ python3 "$HERE/scripts/merge_settings.py" "${MERGE_ARGS[@]+"${MERGE_ARGS[@]}"}" 
 echo ""
 echo "== Groundwork installed. =="
 echo ""
+GW_RUN="$(gw_env_prefix)"
+if [ "$GW_ISOLATED" = 1 ]; then
+  echo "Run this profile's 'groundwork' command as:  ${GW_RUN}$(printf '%q' "$GW_BIN_DIR/groundwork") --help"
+else
 case ":${PATH}:" in
   *:"$GW_BIN_DIR":*)
     echo "The 'groundwork' command is ready: try 'groundwork --help'." ;;
@@ -255,6 +273,7 @@ case ":${PATH}:" in
     echo "Run:  source \"$CLAUDE_DIR/groundwork/env\""
     echo "...or open a new terminal — then 'groundwork --help' will work." ;;
 esac
+fi
 if [ "${#PATH_RC_TOUCHED[@]}" -gt 0 ]; then
   echo "Updated to load it automatically in new shells: ${PATH_RC_TOUCHED[*]}"
 fi
@@ -264,5 +283,5 @@ echo "  1. In any project you want spec-driven MATERIAL work in, run: openspec i
 echo "  2. Read README.md and docs/ARCHITECTURE.md for how the harness behaves."
 echo "  3. Optional sanity check: python3 $HERE/tests/test_hooks.py"
 if [ ${#MERGE_ARGS[@]} -eq 0 ]; then
-  echo "  4. Agent Teams stay off. To opt in later: ./install.sh --agent-teams (interactive sessions only)."
+  echo "  4. Agent Teams stay off. To opt in later: ${GW_RUN}./install.sh --agent-teams (interactive sessions only)."
 fi
