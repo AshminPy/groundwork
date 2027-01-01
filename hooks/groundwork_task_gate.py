@@ -718,23 +718,7 @@ def _workflow_write(argv: list[str]) -> tuple[str, str, list[str]] | None:
     name, rest = os.path.basename(argv[0]), argv[1:]
     program = name
     if name.startswith("python"):
-        script, i = "", 0
-        while i < len(rest):
-            a = rest[i]
-            if a in ("-X", "-W", "--check-hash-based-pycs"):
-                i += 2
-                continue
-            if a.startswith("-") and not a.startswith("--") and a[-1:] in ("c", "m") and len(a) > 1:
-                script = ("-m:" if a.endswith("m") else "-c:") + (rest[i + 1] if i + 1 < len(rest) else "")
-                i += 2
-                break
-            if a == "-" or not a.startswith("-"):
-                script, i = a, i + 1
-                break
-            i += 1
-        rest = rest[i:]
-        name = "groundwork_workflows.py" if script == "-m:groundwork_workflows" else \
-            "groundwork_cli.py" if script == "-m:groundwork_cli" else os.path.basename(script)
+        name, rest = _python_program(rest)
         if name == "groundwork_workflows.py":
             words = [w for w in rest if not w.startswith("-")]
             if words[:1] in (["publish"], ["push"]):
@@ -753,6 +737,26 @@ def _workflow_write(argv: list[str]) -> tuple[str, str, list[str]] | None:
         if _names_workflow_write(text):
             return "?", "?", []  # where a workflow is active: names the CLI and a write in a form that cannot be checked
     return None
+
+
+def _python_program(rest: list[str]) -> tuple[str, list[str]]:
+    """(script file name, the arguments after it) of `python ARGS`; `-m groundwork_x` reads as groundwork_x.py."""
+    script, i = "", 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-X", "-W", "--check-hash-based-pycs"):
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and a[-1:] in ("c", "m") and len(a) > 1:
+            script = ("-m:" if a.endswith("m") else "-c:") + (rest[i + 1] if i + 1 < len(rest) else "")
+            i += 2
+            break
+        if a == "-" or not a.startswith("-"):
+            script, i = a, i + 1
+            break
+        i += 1
+    module = re.match(r"^-m:(groundwork_(?:workflows|cli|autopilot))$", script)
+    return (f"{module.group(1)}.py" if module else os.path.basename(script)), rest[i:]
 
 
 def _option(args: list[str], name: str) -> str:
@@ -1511,6 +1515,13 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         path = os.path.join(cwd, path)
     if tool in FILE_TOOLS and under(path, gt.tasks_root()):
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
+    if tool in FILE_TOOLS and (under(path, autopilot_dir()) or HERDR_REQUEST_RE.search(os.path.realpath(path))
+                               or HERDR_REQUEST_RE.search(path)):
+        deny(OWNER_STATE_DENY)
+    if tool in FILE_TOOLS:
+        active = _active_workflow(os.path.dirname(path))
+        if plan_locked(active):
+            deny(_plan_lock_deny(active))
     if tool in FILE_TOOLS and under(path, gt.prompts_dir()):
         deny("Groundwork: the owner's staged prompts are written only by Groundwork's prompt hook.")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
@@ -1623,12 +1634,317 @@ def _remember_session(cwd: str, transcript_path: str) -> None:
         gwf.remember_session(active["id"], cwd, transcript_path)
 
 
+# ---------------------------------------------------------------------------------------------- Autopilot
+# Owner-only actions and Autopilot state (docs/WORKFLOWS.md, Autopilot plan approval). These are hard denies in
+# every session and permission mode; they come before every other check so no prompt can let them through.
+
+OWNER_AUTOPILOT_VERBS = {"start", "enroll", "unenroll"}
+CODE_RUNNERS = {"node", "perl", "ruby", "php", "osascript", "awk", "gawk", "eval", "source", ".", "xargs", "find"}
+OWNER_STATE_MARKERS = ("groundwork/autopilot", "groundwork/tasks")
+HERDR_OWNER_FLAGS = {"--plan-decision", "--autopilot-start", "--autopilot-enroll", "--autopilot-unenroll"}
+HERDR_REQUEST_RE = re.compile(r"(?:^|/)cloudops/[^/\s]*-request\.json\b|(?:^|/)cloudops/[^/\s]*[*?[]")
+OWNER_ONLY_DENY = ("Groundwork: plan decisions and `groundwork autopilot start|enroll|unenroll` are the owner's "
+                   "actions. They run only from Herdr or the owner's own terminal, never from a Claude session, in "
+                   "any permission mode. Ask the owner to decide; `groundwork autopilot pause|stop` stay available.")
+OWNER_STATE_DENY = ("Groundwork: Autopilot state ($CLAUDE_CONFIG_DIR/groundwork/autopilot/), the task ledger and "
+                    "Herdr's cloudops/*-request.json files are written only by Groundwork and Herdr, never directly "
+                    "by a Claude session.")
+
+
+def autopilot_dir() -> Path:
+    return gt.claude_dir() / "groundwork" / "autopilot"
+
+
+def autopilot_session() -> bool:
+    """A session Herdr launched for Autopilot: its environment carries GROUNDWORK_AUTOPILOT=1."""
+    return os.environ.get("GROUNDWORK_AUTOPILOT") == "1"
+
+
+def autopilot_running() -> bool:
+    """Whether Autopilot's owner state says running. A missing, unreadable or other state is not running."""
+    try:
+        data = json.loads((autopilot_dir() / "state.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("state") == "running"
+
+
+def _groundwork_words(argv: list[str]) -> tuple[str, list[str]] | None:
+    """(which CLI, its non-option words) when argv runs a Groundwork CLI: "cli" (`groundwork`, groundwork_cli.py),
+    "workflows" (groundwork_workflows.py) or "autopilot" (groundwork_autopilot.py), directly or through python."""
+    if not argv:
+        return None
+    name, rest = os.path.basename(argv[0]), argv[1:]
+    if name.startswith("python"):
+        name, rest = _python_program(rest)
+    kind = {"groundwork": "cli", "groundwork_cli.py": "cli", "groundwork_workflows.py": "workflows",
+            "groundwork_autopilot.py": "autopilot"}.get(name)
+    return (kind, [w for w in rest if not w.startswith("-")]) if kind else None
+
+
+def _herdr_owner_argv(argv: list[str]) -> bool:
+    """argv runs Herdr's collector with an owner-only flag (`collect.py --plan-decision …`)."""
+    if not argv:
+        return False
+    name, rest = os.path.basename(argv[0]), argv[1:]
+    if name.startswith("python"):
+        name, rest = _python_program(rest)
+    return name == "collect.py" and any(w.split("=", 1)[0] in HERDR_OWNER_FLAGS for w in rest)
+
+
+def _unresolved(word: str) -> bool:
+    return "$" in word or "`" in word
+
+
+def _owner_only_argv(argv: list[str], supplied: bool = False) -> bool:
+    """argv runs an owner-only action. A verb word the gate cannot read (`$c`), or, where xargs or find supplies
+    more words (`supplied`), a missing verb or a placeholder, counts as owner-only."""
+    if _herdr_owner_argv(unwrap_run(argv) or argv):
+        return True
+    found = _groundwork_words(unwrap_run(argv) or argv)
+    if not found:
+        return False
+    kind, words = found
+    verbs = words[:2] if kind == "cli" else words[:1]
+    if any(_unresolved(w) for w in verbs):
+        return True
+    if supplied and (len(verbs) < (2 if kind == "cli" else 1) or any("{" in w or "%" in w for w in verbs)):
+        if kind != "cli" or not verbs or verbs[0] in ("workflow", "autopilot") or "{" in verbs[0]:
+            return True
+    if kind == "cli":
+        return (words[:1] == ["workflow"] and "plan-decision" in words) or \
+            (words[:1] == ["autopilot"] and bool(OWNER_AUTOPILOT_VERBS.intersection(words[1:])))
+    if kind == "workflows":
+        return "plan-decision" in words
+    return bool(OWNER_AUTOPILOT_VERBS.intersection(words))
+
+
+def _names_owner_action(text: str) -> bool:
+    """Text that names Groundwork together with a plan decision or an owner-only Autopilot verb, or Herdr's collector
+    together with an owner-only flag."""
+    if "collect" in text and re.search(r"--(?:plan-decision|autopilot-(?:start|enroll|unenroll))\b", text):
+        return True
+    if "groundwork" not in text:
+        return False
+    return bool(re.search(r"plan[-_]decision", text)) or (
+        "autopilot" in text and bool(re.search(r"\b(?:start|enroll|unenroll)\b", text)))
+
+
+def _seg_text(s: dict, bodies: list[str]) -> str:
+    return " ".join(s["argv"] + s["targets"] + s.get("herestrings", [])
+                    + [bodies[i] for i in s["heredocs"] if i < len(bodies)])
+
+
+def _runs_code(argv: list[str]) -> bool:
+    """A program that runs code the gate does not parse (an interpreter, a shell, eval, xargs, find -exec), or a
+    command whose name is computed."""
+    if not argv:
+        return False
+    name = os.path.basename(argv[0])
+    return name.startswith("python") or name in SHELLS or name in CODE_RUNNERS or "$" in argv[0] or "`" in argv[0]
+
+
+def owner_only(cmd: str, cwd: str, depth: int = 0) -> bool:
+    """True when the command runs a plan decision or `autopilot start|enroll|unenroll`: as a command (also after
+    wrappers, in xargs, find -exec, substitutions and shell scripts), or named in the text of code the gate cannot
+    parse (python -c, a here-document, sh -c, eval). Plain readers that only mention them (grep, cat) pass."""
+    segs = split_segments(cmd)
+    if segs is None:
+        return _names_owner_action(cmd)
+    bodies = heredoc_bodies(cmd)
+    assigns = _literal_assignments(segs)
+    for s in segs:
+        argv = unwrap_run(_resolve_head(s["argv"], assigns)) or s["argv"]
+        if not argv:
+            continue
+        argv = [_expand_literal(w, assigns) for w in argv]
+        name = os.path.basename(argv[0])
+        nested = []
+        if name == "xargs":
+            nested.append(_xargs_command(argv[1:]))
+        if name == "find":
+            for k, flag in enumerate(argv):
+                if flag in ("-exec", "-execdir", "-ok", "-okdir"):
+                    rest = argv[k + 1:]
+                    nested.append(rest[:next((j for j, a in enumerate(rest) if a in (";", "+")), len(rest))])
+        if _owner_only_argv(argv) or any(_owner_only_argv(n, supplied=True) for n in nested if n):
+            return True
+        if _runs_code(argv) and _names_owner_action(_seg_text(s, bodies)):
+            return True
+        script = None
+        if name in SHELLS and _shell_invocation(argv[1:])[0] == "script":
+            script = _shell_invocation(argv[1:])[1]
+        elif name in ("source", ".") and len(argv) > 1:
+            script = argv[1]
+        elif "/" in argv[0] or argv[0].endswith(".sh"):
+            script = argv[0]
+        if script and depth < MAX_DEPTH:
+            path = script if os.path.isabs(script) else os.path.join(cwd, script)
+            with contextlib.suppress(OSError):
+                if os.path.isfile(path) and os.path.getsize(path) <= 200_000:
+                    text = Path(path).read_text(errors="replace")
+                    if (name in SHELLS or name in ("source", ".") or path.endswith(".sh")
+                            or re.match(r"#!\S*\b(?:ba|z|k|da)?sh\b|#!\S*env\s+(?:ba|z|k|da)?sh\b", text)) \
+                            and owner_only(text, cwd, depth + 1):
+                        return True
+    return depth < MAX_DEPTH and any(owner_only(c, cwd, depth + 1) for c in (substitutions(cmd) or []))
+
+
+def _owner_state_paths() -> list[str]:
+    return [os.path.realpath(str(autopilot_dir())), os.path.realpath(str(gt.tasks_root()))]
+
+
+def _glob_reaches_owner_state(pattern: str) -> bool:
+    """A glob path that can name Autopilot state or the ledger, or something inside them, with a wildcard in any
+    part (`~/.claude/*/autopilot/state.json`, `…/groundwork/tas*/GW-1.json`)."""
+    parts = pattern.split(os.sep)
+    k = next((i for i, part in enumerate(parts) if any(ch in part for ch in "*?[")), len(parts))
+    head = os.path.realpath(os.sep.join(parts[:k]) or os.sep)
+    pat = [x for x in head.split(os.sep) if x] + [x for x in parts[k:] if x]
+    for b in _owner_state_paths():
+        want = [x for x in b.split(os.sep) if x]
+        if len(pat) >= len(want) and all(fnmatch.fnmatchcase(w, q) for w, q in zip(want, pat)):
+            return True
+    return False
+
+
+def _resolves_owner_state(word: str, dirs: list[str], assigns: dict) -> bool:
+    """The word (or the path after `=`) is in Autopilot state or the ledger, or is the Groundwork folder of the config
+    directory that holds them (`rm -rf ~/.claude/groundwork`)."""
+    cdir = os.path.realpath(str(gt.claude_dir()))
+    for w in [word] + ([word.split("=", 1)[1]] if "=" in word else []):
+        w = _expand_literal(w, assigns)
+        if not w or w.startswith("-") or "$" in w or "`" in w or any(ch.isspace() for ch in w):
+            continue
+        for d in dirs:
+            real = os.path.realpath(os.path.normpath(os.path.join(d, w)))
+            if HERDR_REQUEST_RE.search(real):
+                return True
+            if any(ch in w for ch in "*?[") and _glob_reaches_owner_state(os.path.normpath(os.path.join(d, w))):
+                return True
+            probe = os.path.dirname(real) if any(ch in w for ch in "*?[") else real
+            for b in _owner_state_paths():
+                if probe == b or probe.startswith(b + os.sep):
+                    return True
+                gdir = os.path.join(cdir, "groundwork")
+                if b.startswith(probe + os.sep) and (probe == gdir or probe.startswith(gdir + os.sep)):
+                    return True
+    return False
+
+
+def _names_owner_state(text: str) -> bool:
+    return any(m in text for m in OWNER_STATE_MARKERS) or bool(HERDR_REQUEST_RE.search(text))
+
+
+def writes_owner_state(cmd: str, cwd: str, depth: int = 0) -> bool:
+    """True when a part of the command that may write names Autopilot state, the task ledger or a Herdr request
+    file: a path word that
+    resolves there (also after a literal `cd`), a path word with their folder names, or code the gate cannot parse
+    that names them. Reading them, and Groundwork's own task and workflow commands, pass."""
+    segs = split_segments(cmd)
+    if segs is None:
+        return _names_owner_state(cmd)
+    bodies = heredoc_bodies(cmd)
+    assigns = _literal_assignments(segs)
+    dirs, inside = [cwd], False
+    for s in segs:
+        argv = unwrap_run(s["argv"]) or s["argv"]
+        words = argv[1:] + s["targets"]
+        named = (inside or any(_names_owner_state(w) for w in words if not any(ch.isspace() for ch in w))
+                 or any(_resolves_owner_state(w, dirs, assigns) for w in words)
+                 or (_runs_code(argv) and _names_owner_state(_seg_text(s, bodies))))
+        if argv[:1] in (["cd"], ["pushd"]):
+            target = _cd_target(argv)
+            if target:
+                dirs = list(dict.fromkeys(dirs + [os.path.normpath(os.path.join(d, target)) for d in dirs]))[-32:]
+            inside = inside or named
+            continue
+        if named and (s["writes"] or (not _reads_only(argv) and not _task_cli(argv))):
+            return True
+        name = os.path.basename(argv[0]) if argv else ""
+        if depth < 3 and (name in SHELLS or name == "eval"):
+            inner = " ".join(argv[1:]) if name == "eval" else _shell_command_arg(argv[1:])
+            if inner and writes_owner_state(inner, cwd, depth + 1):
+                return True
+    return depth < 3 and any(writes_owner_state(c, cwd, depth + 1) for c in (substitutions(cmd) or []))
+
+
+def plan_locked(active: dict | None) -> bool:
+    """An Autopilot workflow is active here and the owner has not approved its current plan. An unreadable record
+    counts as locked in an Autopilot session (fail closed)."""
+    if not active:
+        return False
+    if active.get("id") == "(unreadable)":
+        return autopilot_session()
+    return bool(active.get("autopilot")) and not active.get("plan_approved")
+
+
+def _plan_lock_deny(active: dict) -> str:
+    wid = active.get("id")
+    return (f"Groundwork: Autopilot workflow {wid} has no approved plan, so edits and state-changing commands in its "
+            f"worktree are denied. Submit the plan with `groundwork workflow plan {wid} --file <plan outside the "
+            f"worktree>` and wait for the owner's decision (`groundwork workflow plan-show {wid}`). Reading, "
+            "searching and Groundwork's own workflow commands still work.")
+
+
+def _parsed_workflow_write(cmd: str, depth: int = 0) -> bool:
+    """A segment whose parsed words run `groundwork workflow publish|push` (quotes and escapes removed), also in
+    sh -c, eval and substitutions."""
+    segs = split_segments(cmd)
+    if segs is None:
+        return False
+    for s in segs:
+        argv = unwrap_run(s["argv"]) or s["argv"]
+        if not argv:
+            continue
+        if _workflow_write(argv):
+            return True
+        name = os.path.basename(argv[0])
+        if depth < 3 and (name in SHELLS or name == "eval"):
+            inner = " ".join(argv[1:]) if name == "eval" else _shell_command_arg(argv[1:])
+            if inner and _parsed_workflow_write(inner, depth + 1):
+                return True
+    return depth < 3 and any(_parsed_workflow_write(c, depth + 1) for c in (substitutions(cmd) or []))
+
+
+def autopilot_checks(cmd: str, cwd: str) -> None:
+    """The hard denies for Autopilot, before every other check of a command."""
+    if owner_only(cmd, cwd):
+        deny(OWNER_ONLY_DENY)
+    if writes_owner_state(cmd, cwd):
+        deny(OWNER_STATE_DENY)
+    names_write = _names_workflow_write(cmd + "\n" + "\n".join(heredoc_bodies(cmd))) or _parsed_workflow_write(cmd)
+    if autopilot_session() and names_write and not autopilot_running():
+        deny("Groundwork: Autopilot is paused or stopped, so this Autopilot session may not push or publish. The "
+             "owner resumes Autopilot from Herdr; until then, stop and leave the work as it is.")
+    if plan_locked(_ACTIVE) and (names_write or (command_changes_state(cmd) and not _reduces_autonomy(cmd))):
+        deny(_plan_lock_deny(_ACTIVE))
+
+
+def _reduces_autonomy(cmd: str) -> bool:
+    """Every part only reads or is `groundwork autopilot pause|stop`, which only reduce autonomy."""
+    segs = split_segments(cmd)
+    if not segs or substitutions(cmd):
+        return False
+    for seg in segs:
+        argv = list(seg["argv"])
+        while argv and ASSIGNMENT_RE.match(argv[0]):
+            argv.pop(0)
+        found = _groundwork_words(argv)
+        pause = bool(found) and (found[1][:2] in (["autopilot", "pause"], ["autopilot", "stop"]) if found[0] == "cli"
+                                 else found[0] == "autopilot" and found[1][:1] in (["pause"], ["stop"]))
+        if seg["writes"] or not (pause or (argv and _segment_reads(argv))):
+            return False
+    return True
+
+
 def check_command(cmd: str, cwd: str, transcript_path: str = "") -> None:
     global _ACTIVE, _TRANSCRIPT
     _ACTIVE, _TRANSCRIPT = _active_workflow(cwd), transcript_path
     if _ACTIVE and _ACTIVE.get("root") and transcript_path and gwf:
         gwf.remember_session(_ACTIVE["id"], cwd, transcript_path)
     try:
+        autopilot_checks(cmd, cwd)
         _check_command(cmd, cwd, transcript_path)
     except WorkflowDeny as exc:
         a = _ACTIVE or {}
@@ -2041,6 +2357,13 @@ def on_pre(data: dict) -> None:
         elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str):
             check_command(ti["command"], cwd, str(data.get("transcript_path") or ""))
         elif tool == "PowerShell" and isinstance(ti.get("command"), str):
+            if _names_owner_action(ti["command"]):
+                deny(OWNER_ONLY_DENY)
+            if _names_owner_state(ti["command"]):
+                deny(OWNER_STATE_DENY)
+            active = _active_workflow(cwd)
+            if plan_locked(active):
+                deny(_plan_lock_deny(active))
             ask("PowerShell commands are not parsed, so Groundwork cannot tell what this one does.")
     except SystemExit:
         raise

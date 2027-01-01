@@ -786,7 +786,7 @@ def test_tracking_and_boundaries() -> None:
         # ---- protected paths and credentials
         check("the ledger cannot be written with file tools",
               "written only by Groundwork" in denied(e.pre(a, "Write", {"file_path": str(ldir / "COR-201.json"), "content": "{}"})))
-        check("a shell write to the ledger asks", asked(e.bash(a, f"echo x > {ldir}/COR-201.json")) != "")
+        check("a shell write to the ledger is denied", denied(e.bash(a, f"echo x > {ldir}/COR-201.json")) != "")
         check("editing Claude Code settings or Groundwork's hooks asks",
               asked(e.pre(a, "Edit", {"file_path": str(e.cfg / "settings.json")})) != ""
               and asked(e.pre(a, "Write", {"file_path": str(e.cfg / "hooks" / "x.py")})) != ""
@@ -1000,7 +1000,6 @@ def test_security_scan_regressions() -> None:
                     f"cd {e.cfg}/plugins && rm ../h*/groundwork_task_gate.py",
                     f"cd {e.cfg}/plugins && rm ../[h]ooks/groundwork_task_gate.py",
                     f"cd {e.cfg}/plugins/cache && rm ../../h*/x",
-                    f"cd {e.cfg}/plugins && rm ../g*/tasks/x",
                     f"cd {e.cfg}/plugins && cat x > ../hook?/y",
                     f"cd {e.cfg}/plugins && rm ../{{hooks,x}}/groundwork_task_gate.py",
                     f"cd {e.cfg}/plugins && sed -i s/a/b/ ../{{settings,x}}.json",
@@ -1013,6 +1012,9 @@ def test_security_scan_regressions() -> None:
                     f"cd {e.cfg}/plugins && node -e 'require(\"fs\").writeFileSync(\"../settings.json\",\"{{}}\")'"):
             check(f"plugin dir: {cmd.replace(str(tmp), '<tmp>')!r} still asks",
                   "settings" in asked(e.bash(repo, cmd)), str(e.bash(repo, cmd)))
+        cmd = f"cd {e.cfg}/plugins && rm ../g*/tasks/x"
+        check("plugin dir: a wildcard path into the ledger is denied", denied(e.bash(repo, cmd)) != "",
+              str(e.bash(repo, cmd)))
     finish()
 
 
