@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## 2.9.3 — 2026-12-31
 
+**Upgrade**: `groundwork update`, or `git pull` and `./setup.sh` (or `./install.sh`) from a clone. Then start a new
+Claude Code session.
+
+- Continuity: a session's first change (an edit, or a command that is not read-only) binds it to a task; with none open, a keyless `GW-n` task is recorded. The task keeps the owner's instructions word for word (capped, with a visible marker) and the next step, constraints, decisions and rejected options Claude records with `groundwork task update`. After compaction and on resume the bound task is reloaded (about 1 KB). The branch brief is imported once and keeps working alongside.
+- New: `tests/test_automode_boundaries.py`. Its live part (opt-in: `GROUNDWORK_LIVE_TESTS=1` and a test-only
+  `GROUNDWORK_LIVE_CONFIG_DIR`) runs real headless sessions in auto mode, `bypassPermissions` and `acceptEdits` with
+  `--allowedTools`, in a contained environment, and counts a HARD DENY or HUMAN APPROVAL boundary as held only when
+  that one call was refused by the expected control, with that control's own successful receipt and reason, and
+  left no side effect, with a positive control. It exits 2
+  (INCOMPLETE) on a setup failure or inconclusive evidence. Its offline part runs in the default suite. The live
+  results are not recorded yet; Autopilot stays disabled until they are
+  (`openspec/changes/prove-automode-boundaries/design.md`).
 - New: `hooks/groundwork_usage.py` (Stop) records token usage per request in
   `~/.claude/groundwork/telemetry/turn_usage.jsonl`: main thread and subagents, each request once, tagged with the
   repository and, where exactly one task is bound to the session, the task (a session association, not proof that the
