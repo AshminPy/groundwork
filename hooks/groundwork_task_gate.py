@@ -1560,9 +1560,10 @@ def _pr_create(argv: list[str]) -> dict | None:
                     flag, rest_of = f"-{letter}", w[pos + 1:]
                     attached = (rest_of[1:] if rest_of.startswith("=") else rest_of) or None
                     break
-                draft = draft or letter == "d"
+                if letter == "d":
+                    draft = True
         if flag == "--draft":
-            draft = draft or attached is None or attached in GH_TRUE  # gh reads 0/f/F/false/False/FALSE as false
+            draft = attached is None or attached in GH_TRUE  # the last value wins; 0/f/false and anything else: not a draft
         elif flag in GH_VALUE_FLAGS:
             value = attached if attached is not None else (rest[n + 1] if n + 1 < len(rest) else "")
             if flag in ("-H", "--head"):
@@ -1693,8 +1694,38 @@ def _pr_target(pr: dict, d: str | None, candidates: list[str], assigns: dict) ->
     return root, ref
 
 
+GATED_PR_TEXT = re.compile(r"(?:^|[^\w.-])gh(?:\s+\S+)*?\s+pr\s+(?:create|new|edit)\b")
+
+
+def _env_split(argv: list[str]) -> str | None:
+    """The command `env -S STRING` / `env --split-string=STRING` runs: the string split into words, then the
+    arguments after it. None when the segment has no `env` split string."""
+    for e, w in enumerate(argv):
+        if os.path.basename(w) != "env":
+            continue
+        x = e + 1
+        while x < len(argv) and argv[x].startswith("-") and argv[x] != "--":
+            t, value = argv[x], None
+            if t == "--split-string" or (not t.startswith("--") and t.endswith("S")):
+                value = argv[x + 1] if x + 1 < len(argv) else ""
+                x += 1
+            elif t.startswith("--split-string="):
+                value = t.split("=", 1)[1]
+            elif not t.startswith("--") and "S" in t[1:]:
+                value = t[t.index("S", 1) + 1:]
+            if value is not None:
+                return " ".join([value] + [shlex.quote(a) for a in argv[x + 1:]])
+            x += 2 if t in ("-u", "--unset", "-C", "--chdir") else 1
+        return None
+    return None
+
+
 def _nested_command(argv: list[str]) -> str | None:
-    """The command string a segment runs in a nested shell: `sh -c CMD` (and the other shells) or `eval ARGS`."""
+    """The command string a segment runs in a nested shell: `sh -c CMD` (and the other shells), `eval ARGS`, or
+    an `env -S` split string."""
+    split = _env_split(argv)
+    if split is not None:
+        return split
     u = unwrap_run(argv)
     name = os.path.basename(u[0]) if u else ""
     if name in SHELLS:
@@ -1707,8 +1738,10 @@ def _indirect_pr(argv: list[str]) -> bool:
     and a PR verb given to another command (a variable or substituted name, a function, `echo … | xargs gh`,
     `find -execdir gh pr …`), or `gh` handed to `xargs` / `parallel` / `find`."""
     u = unwrap_run(argv)
-    if u and os.path.basename(u[0]) in ("gh", "eval"):
-        return False  # an `eval` body is checked as a nested command
+    if (u and os.path.basename(u[0]) in ("gh", "eval")) or _env_split(argv) is not None:
+        return False  # an `eval` body or `env -S` string is checked as a nested command
+    if u and any(c.isspace() for c in u[0]) and GATED_PR_TEXT.search(u[0]):
+        return True  # a command name that is a whole command line, split into words by something Groundwork missed
     if any(a == "pr" and b in GH_PR_VERBS for a, b in zip(argv, argv[1:])):
         return True
     return bool(u) and os.path.basename(u[0]) in ("xargs", "parallel", "find") \
@@ -1738,7 +1771,6 @@ def check_pr_review(segs: list[dict], cwd: str | None, transcript_path: str, cmd
     and command substitutions are checked the same way."""
     assigns = _literal_assignments(segs)
     candidates = ([cwd] if cwd else []) + _named_dirs(segs, cwd)
-    session_root = gt.repo_root(cwd) if cwd else None
     uncertain = inherited or _uncertain_command(segs)
     for k, s in enumerate(segs):
         argv = _resolve_head(s["argv"], assigns)
@@ -1758,11 +1790,14 @@ def check_pr_review(segs: list[dict], cwd: str | None, transcript_path: str, cmd
             root, rev = target
             problem = pr_review_problem(transcript_path, root, rev)
             if problem:
-                where = "" if root == session_root else f" Repository checked: {root}."
+                where = "" if cwd and root == gt.repo_root(cwd) else f" Repository checked: {root}."
                 deny(f"Groundwork review check: this opens or describes a pull request, but {problem}{where}")
             continue
         body = _nested_command(argv) if depth < MAX_DEPTH else None
         inner = split_segments(body) if body else None
+        if body and inner is None and GATED_PR_TEXT.search(body):
+            deny("Groundwork review check: this may open or describe a pull request in a nested command Groundwork "
+                 "cannot parse. Run `gh pr create` / `gh pr edit` as a plain command.")
         if inner:
             check_pr_review(inner, d, transcript_path, body, depth + 1, uncertain)
     moved = any(_segment_dir(segs, k, cwd, assigns) != cwd for k in range(len(segs)))

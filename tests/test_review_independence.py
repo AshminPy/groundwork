@@ -325,6 +325,28 @@ def test_pr_review_target() -> None:
             check(f"flags: --draft={value} is a draft -> unchecked",
                   allowed(pr_gate(a, none, f"gh pr create --draft={value} -t t", cfg)))
         check("flags: -dt t (draft in a short cluster) -> unchecked", allowed(pr_gate(a, none, "gh pr create -dw", cfg)))
+        for cmd in ("gh pr create --draft --draft=false -t t", "gh pr create -d --draft=false -t t",
+                    "gh pr create --draft=true --draft=0 -t t", "gh pr create -d --draft=maybe -t t"):
+            check(f"flags: the last --draft value wins ({cmd[16:-5]}) -> checked", denied(pr_gate(a, none, cmd, cfg)), cmd)
+        for cmd in ("gh pr create --draft=false --draft -t t", "gh pr create --draft=0 -d -t t", "gh pr create -d -t t"):
+            check(f"flags: a genuine draft ({cmd[16:-5]}) -> unchecked", allowed(pr_gate(a, none, cmd, cfg)), cmd)
+        for label, cmd in [("env -S", "env -S 'gh pr create -t t'"),
+                           ("env --split-string=", "env --split-string='gh pr create -t t'"),
+                           ("env -S with trailing args", "env -S 'gh pr' create -t t"),
+                           ("env -iS cluster", "env -iS 'gh pr edit 7 -b x'"),
+                           ("env -C B -S", f"env -C {b} -S 'gh pr create -t t'")]:
+            check(f"split string: {label} with no review -> denied",
+                  denied(pr_gate(a, none, cmd, cfg), "no independent reviewer subagent"), cmd)
+        check("split string: env -C B -S 'gh pr create --head br' with a review of br -> allowed",
+              allowed(pr_gate(a, r_br, f"env -C {b} -S 'gh pr create --head br -t t'", cfg)))
+        check("split string: env -C B -S checks B, not the session repository",
+              denied(pr_gate(a, r_a, f"env -C {b} -S 'gh pr create -t t'", cfg), fp_b))
+        check("split string: unparseable sh -c body naming gh pr create -> denied",
+              denied(pr_gate(a, r_a, "bash -c 'gh pr create -t \"unclosed'", cfg), "cannot parse"))
+        for cmd in ('git commit -qm "gh pr create fix"', "echo 'gh pr create -t t'",
+                    "env FOO='gh pr create' true", "env -S 'echo \"gh pr create\"'", "bash -c 'echo \"gh pr create\"'"):
+            check(f"split string: gh pr create inside an unrelated quoted argument -> allowed ({cmd})",
+                  allowed(pr_gate(a, none, cmd, cfg)), pr_gate(a, none, cmd, cfg))
         check("indirect: G=gh; $G resolves to gh -> checked",
               denied(pr_gate(a, none, "G=gh; $G pr create -t t", cfg), "no independent reviewer subagent"))
         for label, cmd in [("${G:-gh} name", "${G:-gh} pr create -t t"),
