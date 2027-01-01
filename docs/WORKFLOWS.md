@@ -71,7 +71,7 @@ Every command prints one JSON object (pass `--json` for one line). Success exits
 | `publish <ID>` | Checks readiness, then posts the recorded replies (see below). Run from the workflow worktree (`wrong_directory` otherwise). Asks the owner first | GitHub reads + 2 POST shapes |
 | `finish <ID> [--failed REASON]` | Completes on evidence, or marks the run failed | none |
 | `resume <ID> [--request F]` | Re-checks worktree, origin, branch, that HEAD still contains the start commit, account and the PR, then returns a new `launch` object; the worktree's own uncommitted edits are kept | GitHub reads |
-| `cancel <ID> [--request F]` | Cancel; refused (`cancel_unsafe`) while a publish runs or a reply's outcome is unknown. External writes are not undone; receipts and history are kept | none |
+| `cancel <ID> [--request F]` | Cancel; refused (`cancel_unsafe`) while a publish runs or a reply's outcome is unknown, and (`autopilot_owned`, like `resume`) for an Autopilot workflow while Autopilot is running or paused. External writes are not undone; receipts and history are kept | none |
 | `plan <ID> --file <F\|->` | Autopilot workflows only: records the session's plan (1 to 20,000 characters; credential-shaped text is refused). `revision` = first 16 hex digits of the text's SHA-256. A new text is a new revision, clears any decision and moves to `awaiting_plan_approval`; the same text again keeps an approval. See [Autopilot plan approval](#autopilot-plan-approval) | none |
 | `plan-show <ID>` | `{workflow_id, state, revision, text, submitted, approved, decision}`; `no_plan` before the first plan | none |
 | `plan-decision <ID> --request <F\|->` | The owner's decision on the current revision. Owner only: denied to every Claude session by the task gate | none |
@@ -304,6 +304,11 @@ denied unless `$CLAUDE_CONFIG_DIR/groundwork/autopilot/state.json` exists and it
 unreadable file counts as not running). The check reads both the raw text and each parsed command, so quotes or
 escapes inside the words (`pub""lish`) do not hide it. Manual sessions are unaffected. When Autopilot runs, push and publish keep
 the native approval prompt.
+
+Autopilot ownership. `workflow resume` and `workflow cancel` refuse an Autopilot workflow (`autopilot_owned`, "Autopilot
+owns this workflow; stop Autopilot first") while `state.json` says `running` or `paused`, or exists but cannot be
+read, so a manual action cannot open a second writer. The owner's plan reject still cancels, and manual workflows
+are unaffected.
 
 ## Security model
 

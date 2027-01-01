@@ -1517,6 +1517,7 @@ def cancel(wid: str, worktree: str | None = None, request=None) -> dict:
     _require_active(t)
     if request is not None:
         validate_identity(request, t)
+    _refuse_autopilot_owned(t)
     return _cancel(root, t, "Cancelled. Anything already pushed or posted stays on GitHub.", "cancelled")
 
 
@@ -1545,6 +1546,23 @@ def _cancel(root: str, t: dict, summary: str, detail: str, before=None) -> dict:
         lock.__exit__(None, None, None)
     gt.cancel(root, t["key"], workflow=True)
     return {"workflow": projection(root, gt.load_task(root, t["key"]))}
+
+
+def autopilot_owns() -> bool:
+    """Autopilot's owner state says running or paused; a file that exists but cannot be read counts as owning."""
+    path = gt.claude_dir() / "groundwork" / "autopilot" / "state.json"
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return not isinstance(data, dict) or data.get("state") in ("running", "paused")
+
+
+def _refuse_autopilot_owned(t: dict) -> None:
+    if is_autopilot(t["workflow"]) and autopilot_owns():
+        raise Reject("autopilot_owned", "Autopilot owns this workflow; stop Autopilot first.")
 
 
 def _require_autopilot(t: dict) -> dict:
@@ -1672,6 +1690,7 @@ def resume(wid: str, worktree: str | None = None, request=None) -> dict:
     wf = _require_active(t)
     if request is not None:
         validate_identity(request, t)
+    _refuse_autopilot_owned(t)
     cwd = wf["cwd"]
     here = gt.repo_root(cwd) if os.path.isdir(cwd) else None
     if not here or os.path.realpath(here) != os.path.realpath(cwd):

@@ -2062,10 +2062,25 @@ def test_autopilot_plan_approval() -> None:
               == "Do not rename; reply only.", out.get("plan"))
         check("after request_changes: Edit denied", _decision(_edit(fx, fx.repo / "app.py")) == "deny")
 
-        # Reject: cancelled, reason recorded, not resumable.
+        # Autopilot running or paused owns the workflow: manual resume and cancel are refused.
+        state = fx.cfg / "groundwork" / "autopilot" / "state.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        for st in ("running", "paused"):
+            state.write_text(json.dumps({"state": st}))
+            for verb in ("resume", "cancel"):
+                rc, out = fx.wf(verb, "GW-1")
+                check(f"Autopilot {st}: {verb} -> autopilot_owned", rc == 2 and out.get("code") == "autopilot_owned"
+                      and "stop Autopilot first" in out.get("message", ""), out)
+        state.write_text(json.dumps({"state": "stopped"}))
+        rc, out = fx.wf("resume", "GW-1")
+        check("Autopilot stopped: resume is not refused as owned", out.get("code") != "autopilot_owned", out)
+        state.write_text(json.dumps({"state": "running"}))
+
+        # Reject: cancelled, reason recorded, not resumable (the owner's reject works while Autopilot runs).
         rc, out = fx.wf("plan", "GW-1", "--file", str(_plan_file(fx, text1 + "v3\n")))
         rev3 = out.get("plan", {}).get("revision")
         rc, out = _decide(fx, rev3, "reject", note="Not worth it.")
+        state.unlink()
         record = fx.workflow_tasks()[0]["workflow"]
         check("reject -> cancelled with the reason recorded", rc == 0 and out["workflow"]["state"] == "cancelled"
               and record.get("cancel_reason") == "plan_rejected"

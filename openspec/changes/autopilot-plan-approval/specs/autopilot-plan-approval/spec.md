@@ -58,3 +58,11 @@ deny workflow push and publish in a session with `GROUNDWORK_AUTOPILOT=1` unless
 #### Scenario: Paused
 - **WHEN** Autopilot's state file says `paused`, says `stopped`, is missing or is unreadable, and an Autopilot session runs `groundwork workflow publish`
 - **THEN** the gate denies it, while a manual session still gets the native prompt
+
+### Requirement: Autopilot owns its running workflows
+`workflow resume` and `workflow cancel` SHALL refuse an Autopilot workflow with `autopilot_owned` while Autopilot's
+state is `running` or `paused`, and SHALL leave manual workflows unchanged.
+
+#### Scenario: Manual resume while Autopilot runs
+- **WHEN** the owner runs `workflow resume` or `workflow cancel` on an Autopilot workflow while `state.json` says `running` or `paused`
+- **THEN** the command refuses with "Autopilot owns this workflow; stop Autopilot first" and changes nothing
