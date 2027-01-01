@@ -1526,6 +1526,11 @@ PROTECTED_TEXT = ("disableAllHooks", "GROUNDWORK_TASK_GATE", "groundwork/tasks")
 GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body", "-F", "--body-file",
                   "-a", "--assignee", "-l", "--label", "-m", "--milestone", "-p", "--project", "-r", "--reviewer",
                   "-T", "--template", "--recover"}
+GH_TRUE = {"1", "t", "T", "true", "TRUE", "True"}  # strconv.ParseBool, which gh's boolean flags use
+GH_PR_VERBS = {"create", "new", "edit"}
+DIR_CHANGERS = {"cd", "pushd", "popd"}
+UNCERTAIN_DIR_HEADS = {"eval", "source", ".", "exec"}
+GIT_LOCATION_VARS = ("GIT_DIR=", "GIT_WORK_TREE=")
 
 
 def _pr_create(argv: list[str]) -> dict | None:
@@ -1542,17 +1547,30 @@ def _pr_create(argv: list[str]) -> dict | None:
     n = 0
     while n < len(rest):
         w = rest[n]
-        flag, _, inline = w.partition("=")
-        if w in ("-d", "--draft") or (flag == "--draft" and inline.lower() != "false"):
-            draft = True
+        flag, attached = w, None
+        if w.startswith("--"):
+            flag, sep, value = w.partition("=")
+            attached = value if sep else None
+        elif w.startswith("-") and len(w) > 1:
+            # a short cluster as gh's flag parser reads it: boolean letters (`-d` draft), then the first letter that
+            # takes a value takes the rest of the cluster (`-Hbranch`, `-H=branch`) or the next argument
+            flag = ""
+            for pos, letter in enumerate(w[1:], 1):
+                if f"-{letter}" in GH_VALUE_FLAGS:
+                    flag, rest_of = f"-{letter}", w[pos + 1:]
+                    attached = (rest_of[1:] if rest_of.startswith("=") else rest_of) or None
+                    break
+                draft = draft or letter == "d"
+        if flag == "--draft":
+            draft = draft or attached is None or attached in GH_TRUE  # gh reads 0/f/F/false/False/FALSE as false
         elif flag in GH_VALUE_FLAGS:
-            value = inline if inline else (rest[n + 1] if n + 1 < len(rest) else "")
+            value = attached if attached is not None else (rest[n + 1] if n + 1 < len(rest) else "")
             if flag in ("-H", "--head"):
                 head = value.split(":", 1)[-1]
             if flag in ("-R", "--repo"):
                 repo = value
             body = body or flag in ("-b", "--body", "-F", "--body-file")
-            n += 0 if inline else 1
+            n += 0 if attached is not None else 1
         elif not w.startswith("-"):
             words.append(w)
         n += 1
@@ -1583,23 +1601,31 @@ def _has_remote(root: str, want: tuple[str | None, str, str]) -> bool:
     return False
 
 
-def _segment_dir(segs: list[dict], k: int, start: str | None) -> str | None:
-    """The directory segment k runs in: `start` moved by each literal `cd` / `pushd` before it, and by an
-    `env -C` / `sudo -D` wrapper on it. None when that is not certain: a target Groundwork cannot follow, a `popd`,
-    or any operator other than `&&` from the first directory change on (a cd that fails, or runs in a subshell or
-    pipeline, leaves the later command where it was)."""
+def _segment_dir(segs: list[dict], k: int, start: str | None, assigns: dict | None = None) -> str | None:
+    """The directory segment k runs in: `start` moved by each literal `cd` / `pushd` before it (a `$C` name
+    assigned `cd` in the command counts), and by an `env -C` / `sudo -D` wrapper on it. None when that is not
+    certain: a target Groundwork cannot follow, a `popd`, a `cd` that `CDPATH` may redirect, an earlier `eval`,
+    `source` or command name it cannot resolve, a first `cd` after `||` or in a pipeline, or any operator other
+    than `&&` from the first directory change on (a cd that fails, or runs in a subshell or pipeline, leaves the
+    later command where it was)."""
     if start is None:
         return None
     d, first = start, None
     for j in range(k):
-        u = unwrap_run(segs[j]["argv"])
-        if u and os.path.basename(u[0]) in ("cd", "pushd", "popd"):
-            target = _cd_target(segs[j]["argv"])
-            if not target:
+        argv = _resolve_head(segs[j]["argv"], assigns or {})
+        u = unwrap_run(argv)
+        name = os.path.basename(u[0]) if u else ""
+        if name in UNCERTAIN_DIR_HEADS or "$" in name or "`" in name:
+            return None
+        if name in DIR_CHANGERS:
+            target = _cd_target(argv)
+            if not target or (os.environ.get("CDPATH") and not target.startswith(("/", "./", "../"))
+                              and target not in (".", "..")):
                 return None
             d = os.path.normpath(os.path.join(d, target))
             first = j if first is None else first
-    if first is not None and any(segs[j]["next"] != "&&" for j in range(first, k)):
+    if first is not None and (segs[first]["prev"] in ("||", "|", "|&")
+                              or any(segs[j]["next"] != "&&" for j in range(first, k))):
         return None
     chdir = _wrapper_chdir(segs[k]["argv"])
     if chdir is not None:
@@ -1676,18 +1702,55 @@ def _nested_command(argv: list[str]) -> str | None:
     return " ".join(u[1:]) or None if name == "eval" else None
 
 
-def check_pr_review(segs: list[dict], cwd: str | None, transcript_path: str, cmd: str = "", depth: int = 0) -> None:
+def _indirect_pr(argv: list[str]) -> bool:
+    """A segment that may run `gh pr create/new/edit` without `gh` as its literal command name: the words `pr`
+    and a PR verb given to another command (a variable or substituted name, a function, `echo … | xargs gh`,
+    `find -execdir gh pr …`), or `gh` handed to `xargs` / `parallel` / `find`."""
+    u = unwrap_run(argv)
+    if u and os.path.basename(u[0]) in ("gh", "eval"):
+        return False  # an `eval` body is checked as a nested command
+    if any(a == "pr" and b in GH_PR_VERBS for a, b in zip(argv, argv[1:])):
+        return True
+    return bool(u) and os.path.basename(u[0]) in ("xargs", "parallel", "find") \
+        and any(os.path.basename(w) == "gh" for w in u[1:])
+
+
+def _uncertain_command(segs: list[dict]) -> str | None:
+    """Why the directory, repository or meaning of `cd` / `gh` in this command cannot be trusted, or None: it
+    defines a shell function or alias, or points git at another repository with GIT_DIR / GIT_WORK_TREE."""
+    for s in segs:
+        argv = s["argv"]
+        u = unwrap_run(argv)
+        if (u and u[0] in ("function", "alias")) or (argv and argv[0] in ("function", "alias")) or (
+                len(argv) == 1 and s["next"] == "(" and re.fullmatch(r"[A-Za-z_][\w.:-]*", argv[0])):
+            return "the command defines a shell function or alias, so Groundwork cannot tell what `cd` or `gh` do"
+        if any(w.startswith(GIT_LOCATION_VARS) for w in argv):
+            return "the command sets GIT_DIR or GIT_WORK_TREE, so Groundwork cannot tell which repository gh uses"
+    return None
+
+
+def check_pr_review(segs: list[dict], cwd: str | None, transcript_path: str, cmd: str = "", depth: int = 0,
+                    inherited: str | None = None) -> None:
     """Deny a non-draft `gh pr create`, or a `gh pr edit` of the description, until a reviewer subagent approved
     exactly the commit it publishes, in the repository the command targets (a leading `cd`, `env -C`, or
     `-R/--repo` matched to a local clone named by the command or the session's repository). Fails closed when that
-    repository, branch or commit cannot be determined. Nested `sh -c`, `eval` and command substitutions are
-    checked the same way."""
+    repository, branch or commit cannot be determined, or when gh is reached indirectly. Nested `sh -c`, `eval`
+    and command substitutions are checked the same way."""
     assigns = _literal_assignments(segs)
     candidates = ([cwd] if cwd else []) + _named_dirs(segs, cwd)
     session_root = gt.repo_root(cwd) if cwd else None
+    uncertain = inherited or _uncertain_command(segs)
     for k, s in enumerate(segs):
-        d = _segment_dir(segs, k, cwd)
-        pr = _pr_create(s["argv"])
+        argv = _resolve_head(s["argv"], assigns)
+        if _indirect_pr(argv):
+            deny("Groundwork review check: this may open or describe a pull request through a command Groundwork "
+                 "cannot see directly (a variable or substituted command name, a function, xargs or find). Run "
+                 "`gh pr create` / `gh pr edit` as a plain command, e.g. `cd <repository> && gh pr create ...`.")
+        d = _segment_dir(segs, k, cwd, assigns)
+        pr = _pr_create(argv)
+        if pr and uncertain:
+            deny(f"Groundwork review check: this opens or describes a pull request, but {uncertain}. Run it as "
+                 "a plain command, e.g. `cd <repository> && gh pr create ...`.")
         if pr:
             target = _pr_target(pr, d, candidates, assigns)
             if isinstance(target, str):
@@ -1698,15 +1761,15 @@ def check_pr_review(segs: list[dict], cwd: str | None, transcript_path: str, cmd
                 where = "" if root == session_root else f" Repository checked: {root}."
                 deny(f"Groundwork review check: this opens or describes a pull request, but {problem}{where}")
             continue
-        body = _nested_command(s["argv"]) if depth < MAX_DEPTH else None
+        body = _nested_command(argv) if depth < MAX_DEPTH else None
         inner = split_segments(body) if body else None
         if inner:
-            check_pr_review(inner, d, transcript_path, body, depth + 1)
-    moved = any(_segment_dir(segs, k, cwd) != cwd for k in range(len(segs)))
+            check_pr_review(inner, d, transcript_path, body, depth + 1, uncertain)
+    moved = any(_segment_dir(segs, k, cwd, assigns) != cwd for k in range(len(segs)))
     for body in (substitutions(cmd) or []) if cmd and depth < MAX_DEPTH else []:
         inner = split_segments(body)
         if inner:
-            check_pr_review(inner, None if moved else cwd, transcript_path, body, depth + 1)
+            check_pr_review(inner, None if moved else cwd, transcript_path, body, depth + 1, uncertain)
 
 
 def _workflow_applies(cwd: str) -> bool:

@@ -5,6 +5,7 @@ A review clears the MATERIAL Stop gate only when a reviewer subagent's own resul
 content fingerprint. Run directly: python3 tests/test_review_independence.py
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -287,6 +288,54 @@ def test_pr_review_target() -> None:
               denied(pr_gate(a, none, "eval gh pr create -t t", cfg), "no independent reviewer subagent"))
         check("nested: command substitution with no review -> denied",
               denied(pr_gate(a, none, "echo $(gh pr create -t t)", cfg), "no independent reviewer subagent"))
+
+        # Forms where gh does not run where the last literal cd points: A's reviewed HEAD must not stand in for B.
+        for label, cmd in [("cd after || (may be skipped)", f"true || cd {b} && gh pr create -t t"),
+                           ("cd in a pipeline", f"echo x | cd {b} && gh pr create -t t"),
+                           ("cd redefined as a function", f"function cd {{ :; }}; cd {b} && gh pr create -t t"),
+                           ("cd run through eval", f"eval cd {b} && gh pr create -t t"),
+                           ("GIT_DIR prefix", f"GIT_DIR={b}/.git gh pr create -t t"),
+                           ("export GIT_WORK_TREE", f"export GIT_WORK_TREE={b} && gh pr create -t t")]:
+            check(f"target: {label} -> denied", denied(pr_gate(a, r_a, cmd, cfg)), cmd)
+        check("target: function cd in a session in B -> denied (gh would run in B)",
+              denied(pr_gate(b, r_a, f"function cd {{ :; }}; cd {a} && gh pr create -t t", cfg), "function"))
+        check("target: C=cd; $C B resolves to cd B -> checks B",
+              allowed(pr_gate(a, r_br, f"C=cd; $C {b} && gh pr create --head br -t t", cfg))
+              and denied(pr_gate(a, r_a, f"C=cd; $C {b} && gh pr create --head br -t t", cfg)))
+        old_cdpath = os.environ.get("CDPATH")
+        os.environ["CDPATH"] = str(tmp)
+        try:
+            check("target: relative cd with CDPATH set -> denied",
+                  denied(pr_gate(a, r_a, "cd b && gh pr create -t t", cfg), "which directory"))
+        finally:
+            os.environ.pop("CDPATH") if old_cdpath is None else os.environ.__setitem__("CDPATH", old_cdpath)
+
+        # Flags as gh's parser reads them, and gh reached indirectly.
+        out = pr_gate(b, r_b, "gh pr create -Hbr -t t", cfg)
+        check("flags: -Hbr (attached value) checks branch br, not HEAD", denied(out, fp_br), out)
+        check("flags: -H=br and -Hbr with a review of br -> allowed",
+              allowed(pr_gate(b, r_br, "gh pr create -H=br -t t", cfg)) and allowed(pr_gate(b, r_br, "gh pr create -Hbr", cfg)))
+        check("flags: -Rowner/zz (attached) -> denied as no local clone",
+              denied(pr_gate(a, r_a, "gh pr create -Rowner/zz -Hmain -t t", cfg), "no local clone"))
+        check("flags: gh pr edit -bx with no review -> denied", denied(pr_gate(a, none, "gh pr edit 7 -bx", cfg)))
+        for value in ("0", "f", "F", "false", "False", "FALSE", "nope"):
+            check(f"flags: --draft={value} is not a draft -> checked",
+                  denied(pr_gate(a, none, f"gh pr create --draft={value} -t t", cfg)))
+        for value in ("1", "t", "true", "True"):
+            check(f"flags: --draft={value} is a draft -> unchecked",
+                  allowed(pr_gate(a, none, f"gh pr create --draft={value} -t t", cfg)))
+        check("flags: -dt t (draft in a short cluster) -> unchecked", allowed(pr_gate(a, none, "gh pr create -dw", cfg)))
+        check("indirect: G=gh; $G resolves to gh -> checked",
+              denied(pr_gate(a, none, "G=gh; $G pr create -t t", cfg), "no independent reviewer subagent"))
+        for label, cmd in [("${G:-gh} name", "${G:-gh} pr create -t t"),
+                           ("$(command -v gh) name", "$(command -v gh) pr create -t t"),
+                           ("function wrapper", 'f(){ gh "$@"; }; f pr create -t t'),
+                           ("xargs gh", "echo pr create -t t | xargs gh"),
+                           ("xargs gh with a file", "xargs -a args.txt gh"),
+                           ("find -execdir gh", f"find {b} -maxdepth 1 -name .git -execdir gh pr create -t t ';'")]:
+            check(f"indirect: {label} -> denied", denied(pr_gate(a, r_a, cmd, cfg)), cmd)
+        check("indirect: text that only mentions gh pr create -> allowed",
+              allowed(pr_gate(a, none, "grep -rn 'gh pr create' tests", cfg)))
 
         # Unresolvable --repo: fail closed, never the session's repository.
         out = pr_gate(a, r_a, "gh pr create --repo owner/b --head br -t t", cfg)
