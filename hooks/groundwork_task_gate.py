@@ -1698,24 +1698,34 @@ GATED_PR_TEXT = re.compile(r"(?:^|[^\w.-])gh(?:\s+\S+)*?\s+pr\s+(?:create|new|ed
 
 
 def _env_split(argv: list[str]) -> str | None:
-    """The command `env -S STRING` / `env --split-string=STRING` runs: the string split into words, then the
-    arguments after it. None when the segment has no `env` split string."""
+    """The command `env -S STRING` / `env --split-string=STRING` runs, as an `env` command line: the string split
+    into words (which env reads as its own options, such as `-C DIR`), then the arguments after it. None when the
+    segment has no `env` split string."""
     for e, w in enumerate(argv):
         if os.path.basename(w) != "env":
             continue
         x = e + 1
         while x < len(argv) and argv[x].startswith("-") and argv[x] != "--":
-            t, value = argv[x], None
-            if t == "--split-string" or (not t.startswith("--") and t.endswith("S")):
-                value = argv[x + 1] if x + 1 < len(argv) else ""
-                x += 1
+            t, value, skip = argv[x], None, False
+            if t == "--split-string":
+                value, x = (argv[x + 1] if x + 1 < len(argv) else ""), x + 1
             elif t.startswith("--split-string="):
                 value = t.split("=", 1)[1]
-            elif not t.startswith("--") and "S" in t[1:]:
-                value = t[t.index("S", 1) + 1:]
+            elif t.startswith("--"):
+                skip = t in ("--unset", "--chdir", "--argv0")
+            else:
+                for i, c in enumerate(t[1:], 1):
+                    if c == "S":
+                        value = t[i + 1:]
+                        if not value:
+                            value, x = (argv[x + 1] if x + 1 < len(argv) else ""), x + 1
+                        break
+                    if c in "uCPa":
+                        skip = i == len(t) - 1
+                        break
             if value is not None:
-                return " ".join([value] + [shlex.quote(a) for a in argv[x + 1:]])
-            x += 2 if t in ("-u", "--unset", "-C", "--chdir") else 1
+                return " ".join(["env", value] + [shlex.quote(a) for a in argv[x + 1:]])
+            x += 2 if skip else 1
         return None
     return None
 
@@ -1744,8 +1754,24 @@ def _indirect_pr(argv: list[str]) -> bool:
         return True  # a command name that is a whole command line, split into words by something Groundwork missed
     if any(a == "pr" and b in GH_PR_VERBS for a, b in zip(argv, argv[1:])):
         return True
-    return bool(u) and os.path.basename(u[0]) in ("xargs", "parallel", "find") \
-        and any(os.path.basename(w) == "gh" for w in u[1:])
+    if not u or os.path.basename(u[0]) not in ("xargs", "parallel", "find"):
+        return False
+    for i, w in enumerate(u[1:], 1):
+        if os.path.basename(w) == "gh" and not _named_gh_command(u[i + 1:]):
+            return True
+    return False
+
+
+def _named_gh_command(rest: list[str]) -> bool:
+    """Whether the words after `gh` already name a subcommand other than `pr create/new/edit` (`gh pr comment`,
+    `gh api`), so input that `xargs` / `find` appends cannot turn it into one."""
+    def literal(word: str) -> bool:
+        return bool(word) and not word.startswith("-") and not any(ch in word for ch in "{}$`")
+    if not rest or not literal(rest[0]):
+        return False
+    if rest[0] != "pr":
+        return True
+    return len(rest) > 1 and literal(rest[1]) and rest[1] not in GH_PR_VERBS
 
 
 def _uncertain_command(segs: list[dict]) -> str | None:
@@ -1779,7 +1805,7 @@ def check_pr_review(segs: list[dict], cwd: str | None, transcript_path: str, cmd
                  "cannot see directly (a variable or substituted command name, a function, xargs or find). Run "
                  "`gh pr create` / `gh pr edit` as a plain command, e.g. `cd <repository> && gh pr create ...`.")
         d = _segment_dir(segs, k, cwd, assigns)
-        pr = _pr_create(argv)
+        pr = None if _env_split(argv) is not None else _pr_create(argv)  # an `env -S` string is checked nested
         if pr and uncertain:
             deny(f"Groundwork review check: this opens or describes a pull request, but {uncertain}. Run it as "
                  "a plain command, e.g. `cd <repository> && gh pr create ...`.")
@@ -1969,23 +1995,40 @@ def _expand_literal(word: str, assigns: dict) -> str:
     return os.path.expanduser(os.path.expandvars(word))
 
 
+# Per wrapper: its change-directory letter and long option, then the options that take the next word as a value.
+WRAPPER_OPTS = {
+    "env": ("C", "--chdir", "uSPa", ("--unset", "--split-string", "--argv0")),
+    "sudo": ("D", "--chdir", "CghpRrTtUu", ("--close-from", "--group", "--host", "--prompt", "--chroot", "--role",
+                                             "--command-timeout", "--type", "--other-user", "--user")),
+}
+
+
 def _wrapper_chdir(argv: list[str]) -> str | None:
-    """The directory `env -C DIR` / `env --chdir=DIR` (also `-iC DIR`) or `sudo -D DIR` runs its command in."""
+    """The directory `env -C DIR` / `env --chdir=DIR` (also `-iC DIR`, `-u NAME -C DIR`) or `sudo -D DIR` runs its
+    command in. Values of the other options (`-u NAME`, `-S STRING`) are skipped, never read as `-C`."""
     for e, prog in enumerate(os.path.basename(a) for a in argv):
-        if prog not in ("env", "sudo"):
+        if prog not in WRAPPER_OPTS:
             continue
-        letter = "C" if prog == "env" else "D"
-        for x in range(e + 1, len(argv)):
+        letter, long_dir, value_letters, value_longs = WRAPPER_OPTS[prog]
+        x = e + 1
+        while x < len(argv):
             t = argv[x]
             if not t.startswith("-") or t == "--":
                 break
-            if t == "--chdir" and x + 1 < len(argv):
-                return argv[x + 1]
-            if t.startswith("--chdir="):
+            if t == long_dir:
+                return argv[x + 1] if x + 1 < len(argv) else None
+            if t.startswith(long_dir + "="):
                 return t.split("=", 1)[1]
-            if not t.startswith("--") and letter in t[1:]:
-                rest = t[t.index(letter, 1) + 1:]
-                return rest or (argv[x + 1] if x + 1 < len(argv) else None)
+            if t.startswith("--"):
+                x += 2 if t in value_longs else 1
+                continue
+            for i, c in enumerate(t[1:], 1):
+                if c == letter:
+                    return t[i + 1:] or (argv[x + 1] if x + 1 < len(argv) else None)
+                if c in value_letters:
+                    x += 1 if i == len(t) - 1 else 0
+                    break
+            x += 1
     return None
 
 

@@ -341,6 +341,25 @@ def test_pr_review_target() -> None:
               allowed(pr_gate(a, r_br, f"env -C {b} -S 'gh pr create --head br -t t'", cfg)))
         check("split string: env -C B -S checks B, not the session repository",
               denied(pr_gate(a, r_a, f"env -C {b} -S 'gh pr create -t t'", cfg), fp_b))
+        for label, opts in [("-C B", f"-C {b}"), ("-u X -C B", f"-u X -C {b}"), ("-v -C B", f"-v -C {b}"),
+                            ("--chdir B", f"--chdir {b}"), ("-i -C B", f"-i -C {b}")]:
+            cmd = f"env -S '{opts}' gh pr create -t t"
+            check(f"split string: env -S '{label}' checks B, not the session repository",
+                  denied(pr_gate(a, r_a, cmd, cfg), fp_b), pr_gate(a, r_a, cmd, cfg))
+        check("split string: env -S '-C B' gh pr create --head br with a review of br -> allowed",
+              allowed(pr_gate(a, r_br, f"env -S '-C {b}' gh pr create --head br -t t", cfg)))
+        check("split string: env -S '-C B gh pr create --head br' (command inside the string) -> allowed",
+              allowed(pr_gate(a, r_br, f"env -S '-C {b} gh pr create --head br -t t'", cfg)))
+        check("split string: env -S'--chdir=B gh pr create' checks B",
+              denied(pr_gate(a, r_a, f"env -S'--chdir={b} gh pr create -t t'", cfg), fp_b))
+        for label, cmd in [("env -u X -C B", f"env -u X -C {b} gh pr create -t t"),
+                           ("env --unset X --chdir B", f"env --unset X --chdir {b} gh pr create -t t")]:
+            check(f"wrapper: {label} checks B, not the session repository",
+                  denied(pr_gate(a, r_a, cmd, cfg), fp_b), pr_gate(a, r_a, cmd, cfg))
+        check("wrapper: env -iu X -C B (value option in a cluster) -> denied, never checked against A",
+              denied(pr_gate(a, r_a, f"env -iu X -C {b} gh pr create -t t", cfg)))
+        check("wrapper: env -u X -C B gh pr create --head br with a review of br -> allowed",
+              allowed(pr_gate(a, r_br, f"env -u X -C {b} gh pr create --head br -t t", cfg)))
         check("split string: unparseable sh -c body naming gh pr create -> denied",
               denied(pr_gate(a, r_a, "bash -c 'gh pr create -t \"unclosed'", cfg), "cannot parse"))
         for cmd in ('git commit -qm "gh pr create fix"', "echo 'gh pr create -t t'",
@@ -356,6 +375,13 @@ def test_pr_review_target() -> None:
                            ("xargs gh with a file", "xargs -a args.txt gh"),
                            ("find -execdir gh", f"find {b} -maxdepth 1 -name .git -execdir gh pr create -t t ';'")]:
             check(f"indirect: {label} -> denied", denied(pr_gate(a, r_a, cmd, cfg)), cmd)
+        for cmd in ("echo x | xargs gh pr comment 5 -b", "echo 5 | xargs gh pr view", "xargs -n1 gh issue view < ids",
+                    "find . -name x -exec gh api repos/o/r ';'"):
+            check(f"indirect: xargs/find running a named gh subcommand that is not PR create/edit -> allowed ({cmd})",
+                  allowed(pr_gate(a, none, cmd, cfg)), pr_gate(a, none, cmd, cfg))
+        for cmd in ("echo create | xargs gh pr", "xargs -I{} gh {} < args", "echo x | xargs gh -R o/r pr create"):
+            check(f"indirect: xargs/find where gh's subcommand comes from input -> denied ({cmd})",
+                  denied(pr_gate(a, r_a, cmd, cfg)), cmd)
         check("indirect: text that only mentions gh pr create -> allowed",
               allowed(pr_gate(a, none, "grep -rn 'gh pr create' tests", cfg)))
 
