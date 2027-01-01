@@ -70,6 +70,9 @@ INSTALLED_TASKS_PY = CLAUDE_DIR / "hooks" / "groundwork_tasks.py"
 # `workflow` is the same kind of pass-through to the optional workflows module (docs/WORKFLOWS.md), a sibling of the
 # task ledger in hooks/ because the task gate imports it too.
 INSTALLED_WORKFLOWS_PY = CLAUDE_DIR / "hooks" / "groundwork_workflows.py"
+# `autopilot` is the same kind of pass-through to the Autopilot controller (docs/AUTOPILOT.md), in hooks/ because it
+# is also the Autopilot session hook and imports the workflows module as a sibling.
+INSTALLED_AUTOPILOT_PY = CLAUDE_DIR / "hooks" / "groundwork_autopilot.py"
 
 
 def _read_version() -> str | None:
@@ -191,6 +194,15 @@ def cmd_workflow(extra_argv: list[str]) -> int:
     return result.returncode
 
 
+def cmd_autopilot(extra_argv: list[str]) -> int:
+    if not INSTALLED_AUTOPILOT_PY.exists():
+        print(f"autopilot: {INSTALLED_AUTOPILOT_PY} not found — is Groundwork installed? "
+              "(re-run install.sh, or run hooks/groundwork_autopilot.py directly from a repo clone)", file=sys.stderr)
+        return 1
+    result = subprocess.run([sys.executable, str(INSTALLED_AUTOPILOT_PY), *extra_argv])
+    return result.returncode
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="groundwork",
@@ -255,6 +267,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="optional workflows (pr-feedback): discover/start/status/list/push/publish (see 'groundwork workflow --help')",
         add_help=False,
     )
+    sub.add_parser(
+        "autopilot",
+        help="Autopilot for pr-feedback: status/start/pause/stop/enroll/unenroll/next (see 'groundwork autopilot --help')",
+        add_help=False,
+    )
     return parser
 
 
@@ -280,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_task(argv[1:])
     if argv and argv[0] == "workflow":
         return cmd_workflow(argv[1:])
+    if argv and argv[0] == "autopilot":
+        return cmd_autopilot(argv[1:])
     if argv and argv[0] == "usage":
         return cmd_usage(argv[1:])
     parser = build_parser()
