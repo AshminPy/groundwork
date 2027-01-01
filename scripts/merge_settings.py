@@ -5,13 +5,14 @@ settings file, without touching anything else the user has configured.
 Idempotent: safe to run repeatedly (on install, update, or re-run). Never overwrites
 the file wholesale — only adds/updates the specific keys Groundwork owns:
   - hooks.PreToolUse / hooks.Stop / hooks.SessionStart / hooks.PostToolUse /
-    hooks.PostToolUseFailure / hooks.UserPromptSubmit:
-    appends Groundwork's seventeen hook entries (nine hook scripts;
+    hooks.PostToolUseFailure / hooks.UserPromptSubmit / hooks.Notification:
+    appends Groundwork's twenty hook entries (ten hook scripts;
     groundwork_telemetry.py is registered three times — Stop for its per-turn
     record, PostToolUse/PostToolUseFailure for its per-tool-call record —
     groundwork_task_gate.py four times, see TASK_GATE_EVENTS,
     groundwork_reply_check.py twice, see REPLY_CHECK_EVENTS, and
-    groundwork_brief.py three times, see BRIEF_EVENTS) if not already
+    groundwork_brief.py three times, see BRIEF_EVENTS, and
+    groundwork_autopilot.py three times, see AUTOPILOT_EVENTS) if not already
     present (matched by command string, so re-running never duplicates). A task-gate
     entry left by an older install under an event no longer listed is removed.
   - permissions.deny: adds Groundwork's destructive-command deny patterns, skipping
@@ -113,6 +114,14 @@ BRIEF_EVENTS = (  # (event, timeout seconds, status message)
     ("SessionStart", 10, "Loading Groundwork task brief..."),
     ("PreCompact", 10, "Saving Groundwork task brief..."),
     ("Stop", 10, "Updating Groundwork task brief..."),
+)
+# Autopilot session hook (docs/AUTOPILOT.md): records a pending permission prompt of an Autopilot session and clears
+# it on the next tool result; exits at once outside an Autopilot session (GROUNDWORK_AUTOPILOT unset).
+AUTOPILOT_CMD = f"{PY} {P}/hooks/groundwork_autopilot.py hook"
+AUTOPILOT_EVENTS = (  # (event, matcher, timeout seconds, status message)
+    ("Notification", "permission_prompt", 5, "Groundwork Autopilot status..."),
+    ("PostToolUse", "", 5, "Groundwork Autopilot status..."),
+    ("PostToolUseFailure", "", 5, "Groundwork Autopilot status..."),
 )
 STATUSLINE_CMD = "python3 ~/.claude/groundwork/bin/groundwork_statusline.py"
 STATUSLINE_VALUE = {"type": "command", "command": STATUSLINE_CMD}
@@ -240,7 +249,8 @@ def drop_command(hooks: dict, event: str, command: str) -> bool:
 
 GROUNDWORK_HOOK_SCRIPTS = ("block_protected_push.py", "require_material_review.py", "groundwork_session_snapshot.py",
                            "groundwork_health.py", "groundwork_telemetry.py", "groundwork_task_gate.py",
-                           "groundwork_reply_check.py", "groundwork_brief.py", "groundwork_usage.py")
+                           "groundwork_reply_check.py", "groundwork_brief.py", "groundwork_usage.py",
+                           "groundwork_autopilot.py")
 _GROUNDWORK_SCRIPT_RE = re.compile(r"/hooks/(" + "|".join(re.escape(n) for n in GROUNDWORK_HOOK_SCRIPTS)
                                    + r")(?=[\s'\"]|$)")
 
@@ -275,6 +285,8 @@ def desired_hooks() -> list:
         out.append((event, None, REPLY_CHECK_CMD, message, timeout, None))
     for event, timeout, message in BRIEF_EVENTS:
         out.append((event, None, BRIEF_CMD, message, timeout, None))
+    for event, matcher, timeout, message in AUTOPILOT_EVENTS:
+        out.append((event, matcher, AUTOPILOT_CMD, message, timeout, None))
     return out
 
 

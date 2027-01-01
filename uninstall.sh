@@ -12,12 +12,12 @@
 #     this is Groundwork's config, not your data, unlike telemetry/reports/investigations)
 #   - ~/.claude/hooks/block_protected_push.py, require_material_review.py,
 #     groundwork_session_snapshot.py, groundwork_telemetry.py, groundwork_usage.py, groundwork_shared.py,
-#     groundwork_task_gate.py, groundwork_tasks.py, groundwork_workflows.py, groundwork_reply_check.py, groundwork_brief.py, groundwork_health.py, groundwork_guard.py, and the retired owner commands
+#     groundwork_task_gate.py, groundwork_tasks.py, groundwork_workflows.py, groundwork_autopilot.py, groundwork_reply_check.py, groundwork_brief.py, groundwork_health.py, groundwork_guard.py, and the retired owner commands
 #     ~/.claude/commands/gw-approve.md and gw-cancel.md that earlier builds installed
 #     (the task ledger under ~/.claude/groundwork/tasks/ is kept — it is your data)
-#   - the hook entries (nine hook scripts; groundwork_telemetry.py registers three — Stop,
+#   - the hook entries (ten hook scripts; groundwork_telemetry.py registers three — Stop,
 #     PostToolUse, PostToolUseFailure — groundwork_task_gate.py four, groundwork_reply_check.py
-#     two, and groundwork_brief.py three), the deny rules,
+#     two, groundwork_brief.py three, and groundwork_autopilot.py three), the deny rules,
 #     and the env defaults this repo's install.sh added to settings.json (via
 #     scripts/unmerge_settings.py)
 #   - with --agent-teams: also env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS when it is "1"
@@ -98,6 +98,7 @@ rm -f "$CLAUDE_DIR/groundwork/config.json" \
       "$CLAUDE_DIR/hooks/groundwork_task_gate.py" \
       "$CLAUDE_DIR/hooks/groundwork_tasks.py" \
       "$CLAUDE_DIR/hooks/groundwork_workflows.py" \
+      "$CLAUDE_DIR/hooks/groundwork_autopilot.py" \
       "$CLAUDE_DIR/hooks/groundwork_reply_check.py" \
       "$CLAUDE_DIR/hooks/groundwork_brief.py" \
       "$CLAUDE_DIR/hooks/groundwork_health.py" \
@@ -149,6 +150,7 @@ rm -f "$CLAUDE_DIR"/hooks/__pycache__/block_protected_push.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_task_gate.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_tasks.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_workflows.*.pyc \
+      "$CLAUDE_DIR"/hooks/__pycache__/groundwork_autopilot.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_reply_check.*.pyc \
       "$CLAUDE_DIR"/hooks/__pycache__/groundwork_brief.*.pyc 2>/dev/null || true
 rmdir "$CLAUDE_DIR/hooks/__pycache__" 2>/dev/null || true

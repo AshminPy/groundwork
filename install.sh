@@ -123,6 +123,7 @@ chmod +x "$CLAUDE_DIR"/hooks/block_protected_push.py \
          "$CLAUDE_DIR"/hooks/groundwork_task_gate.py \
          "$CLAUDE_DIR"/hooks/groundwork_tasks.py \
          "$CLAUDE_DIR"/hooks/groundwork_workflows.py \
+         "$CLAUDE_DIR"/hooks/groundwork_autopilot.py \
          "$CLAUDE_DIR"/hooks/groundwork_reply_check.py \
          "$CLAUDE_DIR"/hooks/groundwork_brief.py \
          "$CLAUDE_DIR"/hooks/groundwork_health.py \

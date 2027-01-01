@@ -338,3 +338,26 @@ tool) are not blocked; see the [coverage matrix](WORKFLOWS.md#coverage-matrix).
 | 2026-12-20 | D08 destination fix implemented locally | The typed push refuses unless its effective push URL (after `pushurl`/`pushInsteadOf`) is the PR's own host and repository, read again just before pushing, and refuses a push URL that a `url.*.insteadOf`/`pushInsteadOf` setting would rewrite again at push time. Demonstrated defect before the fix: a `pushurl` change in the same command as the approved push sent the commit to another repository. Fixture evidence: `tests/test_workflow.py` `test_p1_push_destination_is_the_pr_repo` (zero refs reach the other repository). Git alias pushes and `git send-pack` added to the coverage matrix as not covered (manual probe only) |
 | 2026-12-20 | Transport limitation documented | Connection routing (ssh command, ssh `Host` alias or `ProxyCommand`, HTTP proxy, remote or credential helper) is not checked by the typed push; its read-back follows the same route. Documented in the coverage matrix and known limits; no new enforcement |
 | 2026-12-27 | Runtime-verified in an owner-authorized pilot | Real Herdr click, native push and reply approvals, typed push of the exact commit with read-back, three replies and none duplicated on a re-run, finish, and a later comment handled by a new workflow. Resume, cancel and the nothing-outstanding re-click remain test-only. The new-feedback count now uses the start's selection rule (`counts_as_feedback`). Release and install not authorized |
+
+### 6. Autopilot controller
+
+Autopilot ([AUTOPILOT.md](AUTOPILOT.md)) runs the pr-feedback workflow for enrolled pull requests in native auto-mode sessions in an isolated profile. Groundwork decides; the client only asks `next` and opens the tab it describes.
+
+```mermaid
+flowchart LR
+  H[Herdr collector] -->|autopilot start, pause, stop, enroll, unenroll| A[groundwork_autopilot.py]
+  H -->|autopilot next| A
+  A -->|workflow start, list, status, resume, plan-show| W[groundwork_workflows.py]
+  A -->|launch: cwd, argv, 3 env keys, task| H
+  H -->|opens tab, then autopilot launched or released| A
+  S[Autopilot session] -->|Notification permission_prompt, PostToolUse| K[groundwork_autopilot.py hook]
+  K --> L[(autopilot/leases.json)]
+  A --> T[(autopilot/state.json, events.jsonl)]
+```
+
+| Piece | File | Role |
+|---|---|---|
+| Controller | [`hooks/groundwork_autopilot.py`](../hooks/groundwork_autopilot.py): `set_state`, `enroll`, `next_action`, `launched`, `released`, `preflight`, `projection` | Owner state, one-writer dispatch with offers and leases, bounded resume, the six-check preflight, the projection |
+| Session hook | `groundwork_autopilot.py hook` on `Notification` (`permission_prompt`), `PostToolUse`, `PostToolUseFailure` | Pending permission prompt and the session id of an Autopilot session; no-op elsewhere |
+| CLI | [`scripts/groundwork_cli.py`](../scripts/groundwork_cli.py) | `groundwork autopilot …` passes through to the installed module |
+| Tests | [`tests/test_autopilot.py`](../tests/test_autopilot.py) | Stand-in workflow CLI, stubbed `gh`, temporary profiles and git worktrees |
