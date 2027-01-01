@@ -1831,6 +1831,293 @@ def test_p1_unreadable_scoped_start() -> None:
     finish()
 
 
+# ---------------------------------------------------------------------------------------------- Autopilot plan approval
+
+
+def _edit(fx: Fixture, path: Path) -> dict | None:
+    return fx.hook({"hook_event_name": "PreToolUse", "tool_name": "Edit",
+                    "tool_input": {"file_path": str(path), "old_string": "1", "new_string": "2"}})
+
+
+def _plan_file(fx: Fixture, text: str) -> Path:
+    path = fx.base / f"plan-{os.urandom(3).hex()}.md"
+    path.write_text(text)
+    return path
+
+
+def _owner_env(fx: Fixture) -> dict:
+    env = dict(fx.env)
+    for v in ("CLAUDECODE", "GROUNDWORK_AUTOPILOT", "GROUNDWORK_WORKFLOW"):
+        env.pop(v, None)
+    return env
+
+
+def _decide(fx: Fixture, revision: str, decision: str, note: str | None = None, key: str = "GW-1",
+            env: dict | None = None) -> tuple[int, dict]:
+    req = {"interface": 1, "workflow": key, "revision": revision, "decision": decision}
+    if note is not None:
+        req["note"] = note
+    path = fx.base / f"decision-{os.urandom(3).hex()}.json"
+    path.write_text(json.dumps(req))
+    r = subprocess.run([sys.executable, str(WF), "plan-decision", key, "--request", str(path), "--json"],
+                       cwd=fx.base, capture_output=True, text=True, timeout=60, env=env or _owner_env(fx))
+    try:
+        return r.returncode, json.loads(r.stdout)
+    except ValueError:
+        return r.returncode, {"raw": r.stdout, "err": r.stderr}
+
+
+OWNER_ONLY_DENIED = [
+    "groundwork workflow plan-decision GW-1 --request /tmp/d.json",
+    "groundwork workflow plan-decision GW-1 --request - <<'EOF'\n{\"decision\": \"approve\"}\nEOF",
+    f"python3 {WF} plan-decision GW-1 --request /tmp/d.json",
+    "python3 -m groundwork_workflows plan-decision GW-1 --request /tmp/d.json",
+    "python3 ~/.claude/hooks/groundwork_cli.py workflow plan-decision GW-1 --request /tmp/d.json",
+    "timeout 30 env A=1 groundwork workflow plan-decision GW-1 --request /tmp/d.json",
+    "sh -c 'groundwork workflow plan-decision GW-1 --request /tmp/d.json'",
+    "bash -lc \"groundwork workflow plan-decision GW-1 --request /tmp/d.json\"",
+    "eval groundwork workflow plan-decision GW-1 --request /tmp/d.json",
+    "echo GW-1 | xargs groundwork workflow plan-decision --request /tmp/d.json",
+    "find . -maxdepth 0 -exec groundwork workflow plan-decision GW-1 --request /tmp/d.json \\;",
+    "echo $(groundwork workflow plan-decision GW-1 --request /tmp/d.json)",
+    "G=groundwork; $G workflow plan-decision GW-1 --request /tmp/d.json",
+    "python3 -c 'import subprocess; subprocess.run([\"groundwork\", \"workflow\", \"plan-decision\", \"GW-1\"])'",
+    "python3 - <<'EOF'\nimport groundwork_workflows as w\nw.plan_decision('GW-1', {})\nEOF",
+    "groundwork autopilot start --request /tmp/s.json",
+    "groundwork autopilot enroll --request /tmp/e.json",
+    "groundwork autopilot unenroll --request /tmp/u.json",
+    "python3 ~/.claude/hooks/groundwork_autopilot.py start --request /tmp/s.json",
+    "python3 -m groundwork_autopilot enroll --request /tmp/e.json",
+    "ls && groundwork autopilot start --request /tmp/s.json",
+    "python3 ~/herdr/collector/collect.py --plan-decision /tmp/d.json",
+    "python3 collector/collect.py --autopilot-start=/tmp/s.json",
+    "collector/collect.py --autopilot-enroll /tmp/e.json",
+    "cd ~/herdr && python3 collector/collect.py --autopilot-unenroll /tmp/u.json",
+    "sh -c 'python3 collect.py --plan-decision /tmp/d.json'",
+    "c=plan-decision; groundwork workflow $c GW-1 --request /tmp/r.json",
+    "c=plan-decision; groundwork workflow \"$c\" GW-1 --request /tmp/r.json",
+    "v=start; groundwork autopilot $v --request /tmp/s.json",
+    "groundwork workflow $VERB GW-1 --request /tmp/r.json",
+    "echo start | xargs groundwork autopilot",
+    "echo plan-decision GW-1 --request f | xargs groundwork workflow",
+    "xargs -I{} groundwork workflow {} GW-1 < /tmp/verbs",
+]
+OWNER_ONLY_ALLOWED = [
+    "groundwork workflow plan-show GW-1 --json",
+    "groundwork workflow status GW-1 --json",
+    "groundwork autopilot status --json",
+    "groundwork autopilot pause --request /tmp/p.json",
+    "groundwork autopilot stop --request /tmp/p.json",
+    "grep -n plan-decision docs/WORKFLOWS.md",
+    "rg 'autopilot start' docs",
+    "git log --oneline --grep plan-decision",
+    "cat hooks/groundwork_workflows.py",
+    "python3 tests/test_workflow.py",
+    "python3 collector/collect.py --once",
+    "grep -n -- --plan-decision collector/collect.py",
+    "echo GW-1 | xargs groundwork workflow status",
+    "ID=GW-1; groundwork workflow status $ID --json",
+]
+
+
+def test_autopilot_plan_gate_owner_only() -> None:
+    print("Autopilot: a Claude session can never record a plan decision or start, enroll or unenroll Autopilot")
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        plain = fx.base / "plain"
+        plain.mkdir()
+        git(plain, "init", "-q", "-b", "main")
+        script = fx.base / "approve.sh"
+        script.write_text("#!/bin/sh\ngroundwork workflow plan-decision GW-1 --request /tmp/d.json\n")
+        script.chmod(0o755)
+        for cwd, where in ((plain, "no workflow"), (fx.repo, "no workflow, configured repo")):
+            for cmd in OWNER_ONLY_DENIED + [str(script)]:
+                got = _decision(_pre(fx, cmd, cwd))
+                check(f"{where}: denied: {cmd[:70]!r}", got == "deny", got)
+            for cmd in OWNER_ONLY_ALLOWED:
+                got = _decision(_pre(fx, cmd, cwd))
+                check(f"{where}: not denied: {cmd[:70]!r}", got != "deny", got)
+        rc, out = fx.start(origin="autopilot")
+        check("autopilot start -> 0", rc == 0, out)
+        for cmd in OWNER_ONLY_DENIED[:3]:
+            got = _decision(_pre(fx, cmd))
+            check(f"active Autopilot workflow: denied: {cmd[:60]!r}", got == "deny", got)
+        for mode in ("default", "acceptEdits", "bypassPermissions", "auto", "plan"):
+            got = _decision(fx.hook({"hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": mode,
+                                     "tool_input": {"command": OWNER_ONLY_DENIED[0]}}))
+            check(f"permission mode {mode}: plan-decision denied", got == "deny", got)
+    finish()
+
+
+def test_autopilot_plan_approval() -> None:
+    print("Autopilot: the plan gates edits, a changed plan voids approval, and only the owner decides")
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        rc, out = fx.start(origin="manual")
+        check("origin other than autopilot -> bad_request", rc == 2 and out.get("code") == "bad_request", out)
+        rc, out = fx.start(origin="autopilot")
+        wf = out.get("workflow", {})
+        check("autopilot start records origin and no plan", rc == 0 and wf.get("origin") == "autopilot"
+              and wf.get("plan") is None, out)
+        brief = out.get("launch", {}).get("task", "")
+        check("the brief asks for a plan and to wait", "plan GW-1 --file" in brief and "wait" in brief
+              and "never try to" in brief, brief)
+        record = fx.workflow_tasks()[0]["workflow"]
+        check("ledger records origin autopilot", record.get("origin") == "autopilot", record)
+        rc, out = fx.wf("context", "GW-1")
+        check("context -> investigating, plan None", rc == 0 and out["workflow"]["state"] == "investigating"
+              and out.get("plan") is None, out.get("workflow", {}).get("state"))
+        rc, out = fx.wf("plan-show", "GW-1")
+        check("plan-show before a plan -> no_plan", rc == 2 and out.get("code") == "no_plan", out)
+
+        # Before approval: edits and state-changing commands in the worktree are denied; reads still work.
+        check("before approval: Edit in the worktree denied", _decision(_edit(fx, fx.repo / "app.py")) == "deny")
+        check("before approval: Write outside the worktree allowed", _decision(fx.hook({
+            "hook_event_name": "PreToolUse", "tool_name": "Write",
+            "tool_input": {"file_path": str(fx.base / "notes.md"), "content": "x"}})) == "")
+        for cmd in ("touch new.txt", "python3 -c 'print(1)'", "git commit -qam x", "echo x > app.py",
+                    f"groundwork workflow push GW-1 --commit {fx.head}", "groundwork workflow publish GW-1"):
+            got = _decision(_pre(fx, cmd))
+            check(f"before approval: denied: {cmd}", got == "deny", got)
+        for cmd in ("git status", "cat app.py", "grep -n helper app.py", "groundwork workflow plan-show GW-1",
+                    "groundwork workflow context GW-1 --json", "groundwork autopilot pause --request /tmp/p.json"):
+            got = _decision(_pre(fx, cmd))
+            check(f"before approval: not denied: {cmd}", got != "deny", got)
+        rc, out = fx.wf("stage", "GW-1", "fixing")
+        check("stage fixing before approval -> plan_not_approved", rc == 2 and out.get("code") == "plan_not_approved",
+              out)
+        rc, out = fx.wf("record", "GW-1", "--item", "conversation:101", "--outcome", "valid", "--evidence", "app.py:1",
+                        "--fixed")
+        check("record --fixed before approval -> plan_not_approved", rc == 2
+              and out.get("code") == "plan_not_approved", out)
+        _record_all_no_code(fx)
+        fx.wf("record", "GW-1", "--item", "inline:201", "--outcome", "invalid", "--evidence", "app.py:2")
+        state = fx.workflow_tasks()[0]["workflow"]["state"]
+        check("every outcome recorded but no approved plan: not awaiting_approval", state == "investigating", state)
+        rc, out = fx.wf("publish", "GW-1")
+        check("publish before approval -> plan_not_approved, nothing posted",
+              rc == 2 and out.get("code") == "plan_not_approved" and not fx.posts(), out)
+        rc, out = fx.wf("finish", "GW-1")
+        check("finish before approval -> plan_not_approved", rc == 2 and out.get("code") == "plan_not_approved", out)
+
+        # Submit a plan: revision = sha256(text)[:16].
+        text1 = "1. conversation:101 invalid: the name follows app.py:1.\n2. No code change.\n"
+        rc, out = fx.wf("plan", "GW-1", "--file", str(_plan_file(fx, text1)))
+        rev1 = gwf.hashlib.sha256(text1.encode()).hexdigest()[:16]
+        check("plan -> awaiting_plan_approval, revision sha256[:16]", rc == 0
+              and out["workflow"]["state"] == "awaiting_plan_approval" and out["plan"]["revision"] == rev1
+              and out["plan"]["approved"] is False, out)
+        rc, out = fx.wf("plan-show", "GW-1")
+        check("plan-show returns revision, text, submitted, no decision", rc == 0 and out.get("revision") == rev1
+              and out.get("text") == text1 and out.get("submitted") and out.get("decision") is None, out)
+        check("submitted plan: Edit still denied", _decision(_edit(fx, fx.repo / "app.py")) == "deny")
+
+        # The owner-only refusal holds in the CLI too, inside an Autopilot session's environment.
+        rc, out = _decide(fx, rev1, "approve", env={**_owner_env(fx), "GROUNDWORK_AUTOPILOT": "1"})
+        check("plan-decision inside an Autopilot session env -> owner_only", rc == 2
+              and out.get("code") == "owner_only", out)
+        rc, out = _decide(fx, rev1, "approve", env={**_owner_env(fx), "CLAUDECODE": "1"})
+        check("plan-decision inside a Claude session env -> owner_only", rc == 2
+              and out.get("code") == "owner_only", out)
+        rc, out = _decide(fx, "0" * 16, "approve")
+        check("decision on a revision that is not current -> stale_revision", rc == 2
+              and out.get("code") == "stale_revision" and out.get("current") == rev1, out)
+        rc, out = _decide(fx, rev1, "approve", key="GW-9")
+        check("decision naming another workflow -> not_found", rc == 2, out)
+        path = fx.base / "bad.json"
+        path.write_text(json.dumps({"interface": 1, "workflow": "GW-1", "revision": rev1, "decision": "merge"}))
+        saved, fx.env = fx.env, _owner_env(fx)
+        rc, out = fx.wf("plan-decision", "GW-1", "--request", str(path))
+        fx.env = saved
+        check("unknown decision -> bad_request", rc == 2 and out.get("code") == "bad_request", out)
+        rc, out = _decide(fx, rev1, "approve")
+        check("owner approves the current revision -> fixing, approved", rc == 0
+              and out["workflow"]["state"] == "fixing" and out["plan"]["approved"] is True, out)
+        rc, out = _decide(fx, rev1, "approve")
+        check("a second decision is refused (not waiting)", rc == 2 and out.get("code") == "not_awaiting_plan", out)
+        check("after approval: Edit allowed", _decision(_edit(fx, fx.repo / "app.py")) == "")
+        check("after approval: touch allowed", _decision(_pre(fx, "touch new.txt")) == "")
+        check("after approval: plan-decision still denied", _decision(_pre(fx, OWNER_ONLY_DENIED[0])) == "deny")
+        rc, out = fx.wf("plan", "GW-1", "--file", str(_plan_file(fx, text1)))
+        check("the same text again keeps the approval", rc == 0 and out["plan"]["approved"] is True
+              and out["workflow"]["state"] == "fixing", out)
+
+        # A changed plan voids the approval.
+        text2 = text1 + "3. Also rename helper.\n"
+        rc, out = fx.wf("plan", "GW-1", "--file", str(_plan_file(fx, text2)))
+        rev2 = out.get("plan", {}).get("revision")
+        check("a new text -> a new revision, approval cleared, waiting again", rc == 0 and rev2 and rev2 != rev1
+              and out["plan"]["approved"] is False and out["workflow"]["state"] == "awaiting_plan_approval", out)
+        check("changed plan: Edit denied again", _decision(_edit(fx, fx.repo / "app.py")) == "deny")
+        check("changed plan: touch denied again", _decision(_pre(fx, "touch new.txt")) == "deny")
+        rc, out = _decide(fx, rev1, "approve")
+        check("approving the old revision -> stale_revision", rc == 2 and out.get("code") == "stale_revision", out)
+
+        # Request changes: back to investigating, note surfaced in context.
+        rc, out = _decide(fx, rev2, "request_changes", note="Do not rename; reply only.")
+        check("request_changes -> investigating", rc == 0 and out["workflow"]["state"] == "investigating"
+              and out["plan"]["approved"] is False, out)
+        rc, out = fx.wf("context", "GW-1")
+        check("context surfaces the owner's note", rc == 0 and (out.get("plan") or {}).get("decision", {}).get("note")
+              == "Do not rename; reply only.", out.get("plan"))
+        check("after request_changes: Edit denied", _decision(_edit(fx, fx.repo / "app.py")) == "deny")
+
+        # Reject: cancelled, reason recorded, not resumable.
+        rc, out = fx.wf("plan", "GW-1", "--file", str(_plan_file(fx, text1 + "v3\n")))
+        rev3 = out.get("plan", {}).get("revision")
+        rc, out = _decide(fx, rev3, "reject", note="Not worth it.")
+        record = fx.workflow_tasks()[0]["workflow"]
+        check("reject -> cancelled with the reason recorded", rc == 0 and out["workflow"]["state"] == "cancelled"
+              and record.get("cancel_reason") == "plan_rejected"
+              and (record["plan"]["decision"] or {}).get("decision") == "reject", (out.get("workflow"), record))
+        rc, out = fx.wf("resume", "GW-1")
+        check("a rejected workflow cannot be resumed", rc == 2 and out.get("code") == "not_active", out)
+        check("rejected (terminal): edits no longer locked", _decision(_edit(fx, fx.repo / "app.py")) == "")
+    finish()
+
+
+def test_autopilot_manual_parity() -> None:
+    print("Autopilot: a manual workflow's record, projection, brief and gate decisions are unchanged")
+    import importlib.util
+    with tempfile.TemporaryDirectory() as d:
+        fx = Fixture(Path(d))
+        old_src = subprocess.run(["git", "-C", str(REPO_ROOT), "show", "92e6c01:hooks/groundwork_workflows.py"],
+                                 capture_output=True, text=True, check=True).stdout
+        (fx.base / "old").mkdir()
+        old_path = fx.base / "old" / "groundwork_workflows.py"
+        old_path.write_text(old_src)
+        spec = importlib.util.spec_from_file_location("old_groundwork_workflows", old_path)
+        old = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(old)
+        _started(fx)
+        task = fx.workflow_tasks()[0]
+        check("manual record has no origin or plan", "origin" not in task["workflow"] and "plan" not in task["workflow"])
+        saved = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(fx.cfg)
+        try:
+            new_launch, old_launch = gwf.launch(task, resume=False), old.launch(task, resume=False)
+            new_proj, old_proj = gwf.projection(str(fx.repo), task), old.projection(str(fx.repo), task)
+        finally:
+            if saved is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = saved
+        new_launch["task"] = new_launch["task"].replace(str(HOOKS), "DIR")
+        old_launch["task"] = old_launch["task"].replace(str(old_path.resolve().parent), "DIR")
+        check("manual brief identical to release 2.9.3", new_launch == old_launch)
+        check("manual projection identical to release 2.9.3", new_proj == old_proj)
+        rc, out = fx.wf("plan", "GW-1", "--file", str(_plan_file(fx, "plan")))
+        check("manual workflow: plan -> not_autopilot", rc == 2 and out.get("code") == "not_autopilot", out)
+        rc, out = _decide(fx, "0" * 16, "approve")
+        check("manual workflow: plan-decision -> not_autopilot", rc == 2 and out.get("code") == "not_autopilot", out)
+        check("manual workflow: Edit allowed with no plan", _decision(_edit(fx, fx.repo / "app.py")) == "")
+        check("manual workflow: touch allowed with no plan", _decision(_pre(fx, "touch x.txt")) == "")
+        fx.wf("context", "GW-1")
+        rc, out = fx.wf("stage", "GW-1", "fixing")
+        check("manual workflow: fixing with no plan", rc == 0 and out["workflow"]["state"] == "fixing", out)
+    finish()
+
+
 if __name__ == "__main__":
     for test in (test_discover_and_config, test_start_rejections, test_start_projection_and_reservation,
                  test_concurrent_start, test_context_classify_and_finish_no_code, test_fix_publish_and_resume,
@@ -1842,7 +2129,9 @@ if __name__ == "__main__":
                  test_p1_all_eligible_start, test_p1_resume_and_cancel, test_p1_decision_and_unknown_push,
                  test_p1_dedicated_mode,
                  test_p1_reviews,
-                 test_p1_manual_parity_and_scope, test_p1_unreadable_scoped_start):
+                 test_p1_manual_parity_and_scope, test_p1_unreadable_scoped_start,
+                 test_autopilot_plan_gate_owner_only, test_autopilot_plan_approval,
+                 test_autopilot_manual_parity):
         try:
             test()
         except AssertionError:

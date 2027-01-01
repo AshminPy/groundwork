@@ -356,8 +356,107 @@ def test_workflow_enforcement() -> None:
     assert not _FAILURES, "\n".join(_FAILURES)
 
 
+def test_autopilot_boundaries() -> None:
+    print("Autopilot — Pause blocks push and publish in Autopilot sessions; its state and the ledger are never written")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cfg = tmp / "cfg"
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+               "CLAUDE_CONFIG_DIR": str(cfg)}
+        env.pop("GROUNDWORK_AUTOPILOT", None)
+        repos = {}
+        for name in ("none", "active"):
+            repo = tmp / name
+            repo.mkdir()
+            for args in (["init", "-q", "-b", "main"],
+                         ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
+                         ["checkout", "-qb", "feature/x"]):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, env=env, capture_output=True)
+            repos[name] = repo
+        _record_active_workflow(cfg, repos["active"])
+        state_dir = cfg / "groundwork" / "autopilot"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state = state_dir / "state.json"
+        publish = "groundwork workflow publish GW-1 --json"
+        push = "groundwork workflow push GW-1 --commit " + "a" * 40 + " --json"
+        auto = dict(env, GROUNDWORK_AUTOPILOT="1", GROUNDWORK_WORKFLOW="GW-1")
+
+        got = tier(repos["active"], env, "Bash", {"command": publish})
+        check("manual session, no Autopilot state: publish asks as before", got == "ask", got)
+        for content, label in ((None, "missing state"), ('{"state": "paused"}', "paused"),
+                               ('{"state": "stopped"}', "stopped"), ("{ broken", "unreadable state")):
+            if content is None:
+                state.unlink(missing_ok=True)
+            else:
+                state.write_text(content)
+            for cmd in (publish, push, f"python3 ~/.claude/hooks/groundwork_workflows.py publish GW-1",
+                        'groundwork workflow pub""lish GW-1 --json', "groundwork workflow publis\\h GW-1",
+                        'groundwork work""flow publish GW-1', 'python3 ~/.claude/hooks/groundwork_work""flows.py publish GW-1',
+                        "sh -c 'groundwork workflow pu\"\"sh GW-1'"):
+                got = tier(repos["active"], auto, "Bash", {"command": cmd})
+                check(f"Autopilot session, {label}: denied: {cmd[:50]}", got == "deny", got)
+            got = tier(repos["none"], auto, "Bash", {"command": publish})
+            check(f"Autopilot session, {label}, no workflow here: publish denied", got == "deny", got)
+            got = tier(repos["active"], env, "Bash", {"command": publish})
+            check(f"manual session, Autopilot {label}: publish still asks", got == "ask", got)
+        state.write_text('{"state": "paused"}')
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(repos["active"]),
+                   "tool_input": {"command": publish}, "transcript_path": ""}
+        r = subprocess.run(["python3", str(GATE)], input=json.dumps(payload), capture_output=True, text=True,
+                           timeout=30, env=auto)
+        check("pause denial says Autopilot is paused or stopped", "paused or stopped" in r.stdout, r.stdout)
+        state.write_text('{"state": "running"}')
+        got = tier(repos["active"], auto, "Bash", {"command": publish})
+        check("Autopilot running: publish keeps the native prompt", got == "ask", got)
+        got = tier(repos["active"], auto, "Bash", {"command": "git push origin feature/x"})
+        check("Autopilot running: raw git push still denied while the workflow is active", got == "deny", got)
+        got = tier(repos["active"], auto, "Bash", {"command": "gh pr merge 5"})
+        check("Autopilot running: merge still denied", got == "deny", got)
+
+        a, tasks = state_dir, cfg / "groundwork" / "tasks"
+        denied = [f"echo '{{\"state\":\"running\"}}' > {a}/state.json", f"cp /tmp/x {a}/state.json",
+                  f"rm -rf {tasks}", f"rm -rf {cfg}/groundwork", f"cd {a} && touch state.json",
+                  f"python3 -c \"open('{a}/state.json', 'w').write('x')\"", f"tee {a}/state.json < /dev/null",
+                  f"sed -i '' s/paused/running/ {a}/state.json",
+                  "echo x > $CLAUDE_CONFIG_DIR/groundwork/autopilot/state.json",
+                  f"sh -c 'echo x >> {a}/events.jsonl'", f"mv /tmp/x {tasks}/r/GW-1.json",
+                  f"python3 - <<'EOF'\nopen('{tasks}/r/GW-1.json', 'w')\nEOF"]
+        req = cfg.parent / "herdr" / "mods" / "cloudops"
+        req.mkdir(parents=True, exist_ok=True)
+        denied += [f"echo '{{}}' > {req}/plan-request.json", f"cp /tmp/x {req}/autopilot-request.json",
+                   f"cd {req} && touch plan-request.json", f"rm {req}/*", f"tee {req}/enroll-request.json < /dev/null",
+                   "echo x > $HERDR/mods/cloudops/plan-request.json",
+                   f"python3 -c \"open('{req}/plan-request.json', 'w').write('x')\"",
+                   f"echo '{{\"state\":\"running\"}}' > {cfg}/*/autopilot/state.json",
+                   f"echo x > {cfg}/ground*/autopilot/state.json", f"cp /tmp/s.json {cfg}/*/auto*/state.json",
+                   f"sed -i '' s/paused/running/ {cfg}/*/autopilot/state.json",
+                   f"echo x > {cfg}/groundwork/autop*/state.json", f"echo x > {cfg}/groundwork/tas*/r/GW-1.json",
+                   f"rm -rf {cfg}/groundwork/*"]
+        allowed = [f"cat {a}/state.json", f"ls {tasks}", f"jq .state {a}/state.json", f"grep -r GW-1 {tasks}",
+                   "groundwork autopilot pause --request /tmp/p.json", "groundwork autopilot status --json",
+                   "git commit --allow-empty -m 'docs: groundwork/tasks is written by Groundwork only'",
+                   f"cat {req}/plan-request.json", f"ls {req}"]
+        for e, who in ((env, "manual session"), (auto, "Autopilot session")):
+            for cmd in denied:
+                got = tier(repos["none"], e, "Bash", {"command": cmd})
+                check(f"{who}: write denied: {cmd[:60]!r}", got == "deny", got)
+            for cmd in allowed:
+                got = tier(repos["none"], e, "Bash", {"command": cmd})
+                check(f"{who}: not denied: {cmd[:60]!r}", got != "deny", got)
+            for tool in ("Write", "Edit", "NotebookEdit"):
+                got = tier(repos["none"], e, tool, {"file_path": str(state), "notebook_path": str(state),
+                                                   "content": "{}"})
+                check(f"{who}: {tool} to Autopilot state denied", got == "deny", got)
+            for tool in ("Write", "Edit"):
+                got = tier(repos["none"], e, tool, {"file_path": str(req / "plan-request.json"), "content": "{}"})
+                check(f"{who}: {tool} to a Herdr request file denied", got == "deny", got)
+            got = tier(repos["none"], e, "Read", {"file_path": str(state)})
+            check(f"{who}: Read of Autopilot state allowed", got == "allow", got)
+    assert not _FAILURES, "\n".join(_FAILURES)
+
+
 if __name__ == "__main__":
-    for test in (test_permission_boundaries, test_workflow_enforcement):
+    for test in (test_permission_boundaries, test_workflow_enforcement, test_autopilot_boundaries):
         try:
             test()
         except AssertionError:

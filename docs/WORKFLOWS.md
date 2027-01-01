@@ -10,6 +10,7 @@ Optional, reusable workflows that run inside Groundwork's task ledger and permis
 - [Projection](#projection)
 - [Pushing the fix](#pushing-the-fix)
 - [Publishing and idempotency](#publishing-and-idempotency)
+- [Autopilot plan approval](#autopilot-plan-approval)
 - [Security model](#security-model)
 - [Coverage matrix](#coverage-matrix)
 - [Install, upgrade, uninstall](#install-upgrade-uninstall)
@@ -71,6 +72,9 @@ Every command prints one JSON object (pass `--json` for one line). Success exits
 | `finish <ID> [--failed REASON]` | Completes on evidence, or marks the run failed | none |
 | `resume <ID> [--request F]` | Re-checks worktree, origin, branch, that HEAD still contains the start commit, account and the PR, then returns a new `launch` object; the worktree's own uncommitted edits are kept | GitHub reads |
 | `cancel <ID> [--request F]` | Cancel; refused (`cancel_unsafe`) while a publish runs or a reply's outcome is unknown. External writes are not undone; receipts and history are kept | none |
+| `plan <ID> --file <F\|->` | Autopilot workflows only: records the session's plan (1 to 20,000 characters; credential-shaped text is refused). `revision` = first 16 hex digits of the text's SHA-256. A new text is a new revision, clears any decision and moves to `awaiting_plan_approval`; the same text again keeps an approval. See [Autopilot plan approval](#autopilot-plan-approval) | none |
+| `plan-show <ID>` | `{workflow_id, state, revision, text, submitted, approved, decision}`; `no_plan` before the first plan | none |
+| `plan-decision <ID> --request <F\|->` | The owner's decision on the current revision. Owner only: denied to every Claude session by the task gate | none |
 
 An ID is the ledger key (`GW-12`). Outside the worktree, add `--worktree <path>` when the same key exists in two
 repositories.
@@ -90,6 +94,10 @@ this account already answered after their last edit (found by the reply markers 
 workflow is honoured), and items an earlier workflow completed or replied to at the same revision. Oldest first, at
 most 100; the rest is reported as `coverage.overflow`, never dropped silently. Nothing outstanding:
 `nothing_to_address`, and no launch.
+
+An optional `"origin": "autopilot"` marks a workflow started by Autopilot (recorded as `workflow.origin`; any other
+value is `bad_request`). Without it the workflow is manual and behaves exactly as before: no `origin` or `plan` in its
+record or projection, the same brief, the same states and gate decisions.
 
 Resume and cancel requests from a client name the workflow exactly (any other field is rejected;
 `identity_mismatch` when a value differs):
@@ -121,6 +129,9 @@ prompts in its worktree belong to it: task intake records no other task and crea
 queued → investigating → fixing → verifying → awaiting_approval → publishing → completed
                        ↘ (no valid item: fixing skipped)      ↘ partial (some writes done; resume at publish)
 needs_decision (resumable) · failed · cancelled
+
+Autopilot only:  investigating → awaiting_plan_approval → (owner approves) fixing → …
+                 awaiting_plan_approval → (owner requests changes) investigating · (owner rejects) cancelled
 ```
 
 Terminal: `completed`, `failed`, `cancelled`. A terminal workflow frees the PR for a later batch; the ledger task
@@ -245,6 +256,55 @@ and completion and never permits them early.
 - Some writes done and some not: state `partial`, rerun `publish` (no push is repeated; `push` pushes, not
   `publish`). New comments that arrive mid-run are counted, never processed.
 
+## Autopilot plan approval
+
+A workflow started with `"origin": "autopilot"` cannot change code, push, publish or finish until the owner approves
+its current plan. Manual workflows are untouched.
+
+1. The brief tells the session to investigate read-only, write its plan to a file outside the worktree, run
+   `groundwork workflow plan <ID> --file <path>`, and stop.
+2. Until the current revision is approved, the task gate denies Edit, Write, MultiEdit and NotebookEdit on paths in the
+   workflow worktree, every Bash or Monitor command there that may change state (the gate's existing read-only
+   classification; reads, searches and Groundwork's own task and workflow commands still run), PowerShell there, and
+   `groundwork workflow push|publish`. `groundwork autopilot pause|stop` stay allowed. The module also refuses `stage`
+   to `fixing`, `verifying` or `awaiting_approval`, `record --fixed`, `push`, `publish` and `finish`
+   (`plan_not_approved`), and `record` does not advance the state.
+3. The owner reads the plan (`plan-show`) and decides with a request file:
+
+   ```json
+   {"interface": 1, "workflow": "GW-12", "revision": "<16 hex from plan-show>",
+    "decision": "approve|request_changes|reject", "note": "<optional, at most 2,000 characters>"}
+   ```
+
+   `workflow` is the workflow id. A decision on any revision but the current one is `stale_revision` (with `current`),
+   and a decision while the workflow is not waiting is `not_awaiting_plan`. `approve` moves to `fixing`;
+   `request_changes` moves to `investigating`, and `context` returns the owner's note under `plan.decision.note`;
+   `reject` cancels the workflow with `cancel_reason: "plan_rejected"`, and a cancelled workflow is never resumed.
+4. Any new plan text makes a new revision and voids the approval: the gate locks the worktree again until the new
+   revision is approved.
+
+Owner-only actions. In every session and permission mode the task gate denies any Bash or Monitor command that runs
+`groundwork workflow plan-decision` or `groundwork autopilot start|enroll|unenroll`, in any spelling of the CLI
+(`groundwork`, `groundwork_cli.py`, `groundwork_workflows.py`, `groundwork_autopilot.py`, `python3 -m …`), also behind
+wrappers, `xargs`, `find -exec`, `eval`, `sh -c`, substitutions, shell scripts, or named in code the gate cannot
+parse (`python3 -c`, a here-document). A verb the gate cannot read (`c=plan-decision; groundwork workflow $c`) or
+one that `xargs` or `find` supplies counts as owner-only. Herdr's collector run with `--plan-decision`,
+`--autopilot-start`, `--autopilot-enroll` or `--autopilot-unenroll` is denied the same way. Plain readers that only
+mention them (`grep`, `cat`, `git log --grep`) pass. As a second line, `plan-decision` itself refuses to run when
+`CLAUDECODE`, `GROUNDWORK_AUTOPILOT` or `GROUNDWORK_WORKFLOW` is set (a Claude session's environment). The owner decides from Herdr (its collector runs the CLI as a plain process) or
+from their own terminal.
+
+Autopilot state. Any Write, Edit, MultiEdit or NotebookEdit under `$CLAUDE_CONFIG_DIR/groundwork/autopilot/` or to
+Herdr's `cloudops/*-request.json`, and any Bash or Monitor command that may write there or to the task ledger (a path
+word that resolves there, also after a literal `cd` or with a wildcard in any part, the Groundwork folder that holds
+them, or code the gate cannot parse that names them), is denied in every session. Reading them is allowed.
+
+Pause and Stop. In a session whose environment has `GROUNDWORK_AUTOPILOT=1`, `groundwork workflow push|publish` is
+denied unless `$CLAUDE_CONFIG_DIR/groundwork/autopilot/state.json` exists and its `state` is `running` (a missing or
+unreadable file counts as not running). The check reads both the raw text and each parsed command, so quotes or
+escapes inside the words (`pub""lish`) do not hide it. Manual sessions are unaffected. When Autopilot runs, push and publish keep
+the native approval prompt.
+
 ## Security model
 
 | Control | Enforced by |
@@ -261,6 +321,10 @@ and completion and never permits them early.
 | Publish named only in program text (`python3 -c …`, a shell reading stdin) asks where a workflow is active; elsewhere such inert text is no prompt | task gate |
 | Workflows module or workflow record unreadable but the ledger marker `.workflow-active` exists: its worktree is treated as active (GitHub writes and raw pushes denied; the typed push refuses because it cannot read its proof). An empty or unreadable marker makes the gate check by repository, as before | task gate and module |
 | One `publish` per workflow at a time (exclusive lock); each reply is recorded as soon as it is posted | module |
+| Plan decisions and `autopilot start\|enroll\|unenroll`: denied to every Claude session, in every permission mode, also through Herdr's collector; `plan-decision` also refuses in a Claude session's environment | task gate and module |
+| Autopilot workflow without an approved current plan: edits and state-changing commands in its worktree denied; `push`, `publish`, `finish` refused; a new plan text voids an approval | task gate and module |
+| Autopilot state, the task ledger and Herdr's `cloudops/*-request.json`: no direct writes from any Claude session | task gate |
+| Autopilot paused or stopped: push and publish denied in Autopilot sessions | task gate |
 
 Direct `gh` writes are `gh pr comment|review|merge|close|reopen|ready|lock|unlock|update-branch`,
 `gh issue comment|close|reopen|lock|unlock`, `gh api` with a method other than GET, `gh api` with fields or
@@ -334,6 +398,15 @@ read it back; they do not prove GitHub's behaviour.
   counts and the push stays refused.
 - `gh issue create|edit|delete`, `gh release`, `gh label`, `gh workflow run`, `gh repo` and similar writes are not
   classified here (see the [coverage matrix](#coverage-matrix)).
+- Owner-only and Autopilot-state checks read the command text. A program or script file the gate does not read (for
+  example `python3 approve.py` that calls the CLI or writes the ledger) is not recognised, as for other checks; the
+  environment refusal in `plan-decision` and the plan lock (which denies running programs in the worktree before
+  approval) are the backstops. After approval, the gate's usual limits apply. The same holds for a copied or linked
+  CLI under another name and for wrappers the gate does not unwrap (`env -S`, `script`, `parallel`, a git alias).
+- Before approval, tests and other state-changing commands in the worktree are denied as well, so investigation is
+  read-only. A session started outside the worktree is not locked, as for the other active-workflow checks.
+- The hard denies are in the task gate; a profile whose settings disable hooks or set `GROUNDWORK_TASK_GATE=off` has
+  none of them. Autopilot's launch preflight checks for this; it is not part of this module.
 - GitHub writes and pushes were validated against a fixture `gh` and a local bare repository, and once end to end
   on a disposable test PR (2026-12-27). Resume, cancel and the re-click with nothing outstanding are covered by
   automated tests only.
