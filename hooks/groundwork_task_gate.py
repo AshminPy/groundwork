@@ -26,7 +26,9 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1424,10 +1426,35 @@ def under(path: str, base: Path) -> bool:
 
 def on_prompt(data: dict) -> None:
     prompt = str(data.get("prompt") or "")
-    res = gt.intake(data.get("cwd") or os.getcwd(), prompt, str(data.get("session_id") or ""))
+    cwd, session_id = data.get("cwd") or os.getcwd(), str(data.get("session_id") or "")
+    res = gt.intake(cwd, prompt, session_id)
+    try:  # the owner's words, kept on the session's task (or on the task the prompt selected)
+        gt.record_instruction(cwd, session_id, prompt, target=(res or {}).get("select_failed"),
+                              instance=(res or {}).get("select_instance"))
+    except Exception as exc:
+        print(f"Groundwork task gate: instruction not recorded ({type(exc).__name__})", file=sys.stderr)
     if not res:
         return
     root = res["root"]
+    failed, note = res.get("select_failed"), ""
+    if failed and gt.target_closed(root, failed, res.get("select_instance")):
+        kept = gt.bound_task(root, session_id)
+        note = (f"[Groundwork] {failed} was NOT selected: it closed while this prompt was handled. This session's "
+                f"active task is still {kept['key'] if kept else 'none'}, so work done now is recorded there, not on "
+                f"{failed}. This prompt's instruction is held for the closed {failed} and is not moved to any other "
+                f"task. {failed} needs an explicit reopen: ask the owner, and if they want it reopened they name "
+                f"{failed} as the work in a new prompt (that opens a fresh {failed} task); repeat the instruction "
+                "there if it still applies.\n")
+    elif failed:  # every message of this prompt leads with it: emit() ends the hook after one message
+        kept = gt.bound_task(root, session_id)
+        note = (f"[Groundwork] {failed} was NOT selected: the task ledger stayed busy or the task is no longer "
+                f"open. This session's active task is still {kept['key'] if kept else 'none'}, so work done now is "
+                f"recorded there, not on {failed}. This prompt's instruction is held for {failed}. Before working on "
+                f"{failed}, run `groundwork task select {failed}` and check that it reports {failed} as the active "
+                "task.\n")
+
+    def say(text: str) -> None:
+        add_context("UserPromptSubmit", note + text)
     if res["action"] == "created":
         t = res["tasks"][0]
         if t.get("tier") == gt.MATERIAL:
@@ -1443,7 +1470,7 @@ def on_prompt(data: dict) -> None:
             if store:
                 create += (f" This change lives in the OpenSpec store '{store}', outside the repository: pass "
                            f"--store {store} to every openspec command, including the ones /opsx:* runs.")
-            add_context("UserPromptSubmit", (
+            say((
                 f"[Groundwork] {how} {t['key']} as a MATERIAL task (risk {risk.get('level')}: "
                 f"{', '.join(risk.get('categories', []))}). Its OpenSpec change is {gt.plan_rel(root, t)}/ "
                 f"({status}).{create}\n"
@@ -1458,14 +1485,16 @@ def on_prompt(data: dict) -> None:
                 "Archive the change natively when it is done (/opsx:archive or openspec archive).\n"
                 f"Intake checklist:\n{checklist}\n"
                 f"Mission, in the owner's words: {gt.clip(t.get('mission'), 400)}"))
-        add_context("UserPromptSubmit", (
+        say((
             f"[Groundwork] recorded {t['key']} (STANDARD): plan inline, implement and test. When done: "
             f"{gt.task_cli()} complete {t['key']}."))
     tasks = [t for t in res["tasks"] if t]
     if tasks:
         lead = ("[Groundwork] this continues the open task(s) below; no new task was recorded."
                 if res.get("suppressed") else "[Groundwork task ledger]")
-        add_context("UserPromptSubmit", lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
+        say(lead + "\n" + "\n".join(gt.render(root, t) for t in tasks))
+    if note:
+        say("")
 
 
 def config_paths() -> set[str]:
@@ -1482,6 +1511,8 @@ def check_file(tool: str, path: str, cwd: str) -> None:
         path = os.path.join(cwd, path)
     if tool in FILE_TOOLS and under(path, gt.tasks_root()):
         deny("Groundwork: the task ledger is written only by Groundwork (it holds the evidence for each task).")
+    if tool in FILE_TOOLS and under(path, gt.prompts_dir()):
+        deny("Groundwork: the owner's staged prompts are written only by Groundwork's prompt hook.")
     if tool in FILE_TOOLS and (under(path, gt.claude_dir() / "hooks") or os.path.realpath(path) in config_paths()
                                or re.search(r"(^|/)\.claude/settings(\.local)?\.json$", path)):
         ask("this edits Claude Code settings or Groundwork's hooks (it can change what is checked).", path)
@@ -1840,10 +1871,170 @@ def _touches_protected(segs: list[dict], cmd: str, cwd: str, depth: int = 0) -> 
     return False
 
 
+GH_READ_VERBS = {"view", "list", "status", "diff", "checks"}
+OPENSPEC_READ = {"list", "show", "status", "validate", "view", "instructions", "--version", "--help"}
+ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _segment_reads(argv: list[str]) -> bool:
+    """One simple command that only reads (used to decide whether a command is the session's first change)."""
+    name = os.path.basename(argv[0])
+    if name in ("sort", "sed", "find", "git"):
+        return _reads_only(argv)
+    if name in ALWAYS_RO or name in PROTECTED_READERS:
+        return True
+    if name == "gh":
+        words = [w for w in argv[1:] if not w.startswith("-")]
+        return len(words) >= 2 and words[1] in GH_READ_VERBS
+    if name == "openspec":
+        return len(argv) > 1 and argv[1] in OPENSPEC_READ
+    if _task_cli(argv):
+        return True  # Groundwork's own task CLI records work through its own checks; it is not the session's change
+    return False
+
+
+def command_changes_state(cmd: str, depth: int = 0) -> bool:
+    """False only when every part of the command, and every substitution in it, is known to only read. A command
+    that cannot be parsed, or that writes a file through a redirect, may change state."""
+    segs = split_segments(cmd)
+    if segs is None or depth > 3:
+        return True
+    for seg in segs:
+        argv = list(seg["argv"])
+        while argv and ASSIGNMENT_RE.match(argv[0]):
+            argv.pop(0)
+        if seg["writes"] or (argv and not _segment_reads(argv)):
+            return True
+    return any(command_changes_state(sub, depth + 1) for sub in (substitutions(cmd) or []))
+
+
+HOUSEKEEPING_COMMANDS = {"git": {"add", "commit", "push", "tag", "fetch", "status", "log", "diff", "show"},
+                         "openspec": {"archive", "validate", "list", "status", "show"}, "gh": {"pr"}}
+HOUSEKEEPING_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--store"}
+
+
+def housekeeping_command(cmd: str) -> bool:
+    """Every part is closing work on a finished task: commit, push, tag, archive or a pull request (cd allowed)."""
+    segs = split_segments(cmd)
+    if not segs:
+        return False
+    for seg in segs:
+        argv = list(seg["argv"])
+        while argv and ASSIGNMENT_RE.match(argv[0]):
+            argv.pop(0)
+        if not argv or argv[0] == "cd":
+            continue
+        subs = HOUSEKEEPING_COMMANDS.get(os.path.basename(argv[0]))
+        rest, first = argv[1:], None
+        while rest:
+            word = rest.pop(0)
+            if word in HOUSEKEEPING_VALUE_OPTIONS:
+                rest = rest[1:]
+            elif not word.startswith("-"):
+                first = word
+                break
+        if seg["writes"] or not subs or first not in subs:
+            return False
+    return True
+
+
+BIND_BUDGET_S = 3.0  # binding is bookkeeping: it may use this much of PreToolUse's 10 s; the rest is the decision's
+
+
+class BindBudget(BaseException):
+    """Raised when binding runs over BIND_BUDGET_S (a BaseException, so no `except Exception` swallows it)."""
+
+
+@contextlib.contextmanager
+def time_budget(seconds: float):
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def fire(*_):
+        raise BindBudget()
+    old = signal.signal(signal.SIGALRM, fire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def selected_key(cmd: str) -> str | None:
+    """The key of a `groundwork task select KEY` command (the task CLI's own form too), else None."""
+    segs = split_segments(cmd)
+    if not segs or len(segs) != 1:
+        return None
+    argv = list(segs[0]["argv"])
+    tasks_script = {os.path.realpath(str(gt.claude_dir() / "hooks" / "groundwork_tasks.py")), os.path.realpath(gt.__file__)}
+    if not (argv[:2] == ["groundwork", "task"] or (len(argv) >= 2 and os.path.basename(argv[0]).startswith("python")
+            and os.path.realpath(os.path.expanduser(argv[1])) in tasks_script)):
+        return None
+    rest = argv[2:]
+    return rest[1] if len(rest) == 2 and rest[0] == "select" and gt.KEY_SAFE.match(rest[1]) else None
+
+
+def select_for_session(cmd: str, cwd: str, session_id: str) -> str:
+    key = selected_key(cmd)
+    root = gt.repo_root(cwd) if key and session_id else None
+    task = gt.load_task(root, key) if root else None
+    if not task or not gt.is_open(task):
+        return ""
+    if not gt.select_task(root, key, session_id):
+        return (f"[Groundwork] {key} was NOT selected: the task ledger stayed busy. The session keeps its previous "
+                f"task; run `groundwork task select {key}` again.")
+    return f"[Groundwork] {key} is now this session's active task; new instructions and the reload follow it."
+
+
+def bind_before_change(tool: str, ti: dict, cwd: str, session_id: str) -> str:
+    """Before the session's first change in a repository (a file tool on a path in it, or a state-changing
+    command run in it), bind the session to a task, recording a keyless GW-n when none is bound. Reads and pure
+    conversation record nothing. Returns context for Claude when a task was recorded, else ""."""
+    if not session_id:
+        return ""
+    if tool in FILE_TOOLS:
+        path = str(ti.get("file_path") or ti.get("notebook_path") or "")
+        root = gt.repo_root(path if os.path.isabs(path) else os.path.join(cwd, path)) if path else None
+    elif tool in COMMAND_TOOLS and isinstance(ti.get("command"), str) and command_changes_state(ti["command"]):
+        root = gt.repo_root(cwd)
+        if root and housekeeping_command(ti["command"]) and gt.bound_task(root, session_id) is None \
+                and gt.recently_closed(root, session_id):
+            return ""  # archive, commit or push right after closing a task is its housekeeping
+    else:
+        return ""
+    if not root:
+        return ""
+    try:
+        task, created = gt.ensure_bound(root, session_id)
+    except gt.LedgerBusy:
+        print("Groundwork task gate: the task ledger is busy; this call was not bound to a task", file=sys.stderr)
+        return ""
+    if not created or not task:
+        return ""
+    return (f"[Groundwork] recorded {task['key']} for this session's work (no ticket key; bound to this session, "
+            f"branch {task.get('branch') or '?'}). It keeps the owner's instructions word for word. Keep its next "
+            f"step current: {gt.task_cli()} update {task['key']} --next \"…\" (also --constraint, --decision with "
+            f"a link or file:line, --rejected, --progress). Finish with: {gt.task_cli()} complete {task['key']}.")
+
+
 def on_pre(data: dict) -> None:
     tool = str(data.get("tool_name") or "")
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     cwd = data.get("cwd") or os.getcwd()
+    bound = ""
+    try:
+        with time_budget(BIND_BUDGET_S):
+            sid = str(data.get("session_id") or "")
+            if tool in COMMAND_TOOLS and isinstance(ti.get("command"), str) and selected_key(ti["command"]):
+                bound = select_for_session(ti["command"], cwd, sid)
+            else:
+                bound = bind_before_change(tool, ti, cwd, sid)
+    except BindBudget:
+        print("Groundwork task gate: task binding ran over its time budget; this call was not bound", file=sys.stderr)
+    except Exception as exc:  # binding is bookkeeping: it never decides a call
+        print(f"Groundwork task gate: task binding failed ({type(exc).__name__})", file=sys.stderr)
     try:
         if tool in FILE_TOOLS or tool in READ_TOOLS:
             check_file(tool, str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ""), cwd)
@@ -1855,6 +2046,8 @@ def on_pre(data: dict) -> None:
         raise
     except Exception as exc:
         ask(f"an internal error stopped the check of this call ({type(exc).__name__}); confirm it yourself.")
+    if bound:
+        add_context("PreToolUse", bound)
 
 
 CREDENTIAL_FILE_READERS = {"cat", "less", "more", "head", "tail", "grep", "rg", "jq", "yq", "wc", "diff", "stat",

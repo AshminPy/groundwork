@@ -21,6 +21,7 @@ This is a controlled pilot.
 | Step | Who | What Groundwork does |
 |---|---|---|
 | Intake | the prompt hook | A ticket key (`COR-123`) or MATERIAL engineering work becomes a task. Questions, slash commands and keyless STANDARD work do not. MATERIAL when cloud, infrastructure, data, security, production or deployment words appear. MATERIAL tasks get a native OpenSpec change (`openspec new change <key>-<slug>`). Claude is told to plan and implement it the native way. |
+| Bind | the PreToolUse hook | Before a session's first change in a repository (an Edit/Write on a file in it, or a command there that is not known to only read), the session is bound to a task. With no open task bound, a keyless `GW-n` task is recorded. Reads and conversation record nothing. See [Continuity](#continuity). |
 | Plan | Claude, with the owner | The native OpenSpec artifacts are the plan. Add an un-numbered `## Verification` section (in `design.md`, `proposal.md` or `tasks.md`) with one line per command, each starting with the command in backticks (`` - `pytest -q` — unit tests ``). Revise any artifact at any time. Groundwork reads them fresh on every check. |
 | Implement | Claude | Ordinary edits, builds, tests, commits and pushes run without prompts. Sensitive actions show Claude Code's permission prompt (below). |
 | Evidence | the hook | Records each run of a declared verification command (passed or failed, on which version of the code), each foreground review's `REVIEW RESULT`, and each sensitive operation that ran. |
@@ -54,6 +55,7 @@ groundwork task complete COR-123
 groundwork task cancel COR-123
 groundwork task block COR-123 "waiting for the network team"   # or --clear
 groundwork task intake "deploy the cache to production"        # record work the intake missed
+groundwork task update GW-4 --next "run the suite" --decision "ledger first, see hooks/groundwork_tasks.py:120"
 groundwork task note COR-123 "the retry helper has a stale TODO"  # record an unrelated finding; no task, no change
 groundwork task fingerprint     # the content fingerprint a reviewer reports as `Reviewed:` (--commit REV for a commit)
 ```
@@ -63,6 +65,17 @@ since the task started. They are warnings only. A file changed to clear a genuin
 why; otherwise revert it and record it as a note. Running several tasks at once: [COORDINATION.md](COORDINATION.md).
 
 A new session sees each open task as one line: `KEY [phase n/m] title · evidence: … · next: …`.
+
+## Continuity
+
+The task record is the record of a tracked task; the branch is a field, not its key.
+
+- **Owner's words**: each prompt of a bound session is kept word for word. One prompt is cut at 4,000 characters with a visible `[truncated: N more characters not kept]` marker. Past 16,000 characters in all, the oldest are removed and counted; `show` names the count. Prompts before the first change wait (up to 5, in a folder only Groundwork's prompt hook writes) and go into the task the session selects next. Recovered prompts are context, never an approval.
+- **Claude's fields**: `groundwork task update KEY --next "…"` replaces the next step; `--goal`, `--constraint`, `--decision`, `--rejected` and `--progress` record the rest. A decision must cite a link, `file:line` or path, or it is refused.
+- **Next-step ask**: at Stop, a tracked task with no next step is asked for one, once per task. Untracked turns are never asked.
+- **Active task**: each session has one active task per repository: the ticket its prompt last named as the work (the key starts the prompt or a clause, or follows continue, resume, back to, switch to or work on), or the one chosen with `groundwork task select KEY`; a key that is only mentioned never switches or escalates a ticket; else the GW task its first change recorded. A later update to another task never changes it. When the selected task closes, the session has no task until it selects one or its next change records a new one; it never falls back to an older task. A selection that cannot be recorded (ledger busy, or the task is no longer open) says so at once, names the task that stays active and the `groundwork task select KEY` retry, and the prompt waits for that task. After a task closes, only commit, push, tag, archive or pull-request commands skip recording a new task.
+- **Reload**: after compaction (SessionStart `compact`) and on resume (`resume`), the active task is loaded first, at most 1 KB: next step, then the latest instruction (cut with a pointer to the full record), then optional fields, then one line naming the other open tasks. Closed tasks are never loaded. A branch brief that was not imported into the bound task, or that no longer names only that task, is named as history and not loaded; the branch decision log is not part of a task reload. Instructions deferred while the ledger was busy belong to the task they were given for; the reload records them first, or shows them when the ledger is still busy, and they never move to another task. An instruction given while selecting a task that closed meanwhile is held for that closed task, and Claude is told the task needs an explicit reopen.
+- **Brief**: on compact or resume, the branch brief's Goal, Decisions and Next step are imported once into the active task when the brief names its key and no other; a finished workflow's brief, and a brief on a branch whose key had an earlier, closed task, is never imported; the brief hook keeps maintaining and loading the brief. Its retirement waits for the criteria in `openspec/changes/core-task-continuity/design.md`.
 
 ## Where state lives
 
